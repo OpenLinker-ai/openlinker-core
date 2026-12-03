@@ -45,6 +45,30 @@ curl -H "Authorization: Bearer $ADMIN" -d '{"consumer":"core","token_id":"<id>",
 curl -H "Authorization: Bearer $ADMIN" -d '{"kid":"k1","public_key":"<base64 public key>"}' $R/v1/admin/gateways/core/keys
 ```
 
+The Registry knows each signed-in user as `openlinker:<consumer>:<user id>`.
+Namespace roles granted to that subject, and the `ai.openlinker.*` namespace
+the user claimed, belong to the consumer name. Keep `consumer` the same for
+the life of a deployment: pointing Core at a different consumer signs every
+user in as someone else, and their roles stop applying without an error
+(private entries disappear, a registration draft answers 404 `catalog entry
+not found`). To change the token, for example to add `skills:write` for
+`writes` or projection, bind the existing gateway to a new token and then
+update `token` here:
+
+```sh
+curl -H "Authorization: Bearer $ADMIN" -d '{"name":"core-2","scopes":["skills:read","skills:write"]}' $R/v1/admin/tokens
+curl -X PATCH -H "Authorization: Bearer $ADMIN" -d '{"token_id":"<new id>"}' $R/v1/admin/gateways/core
+# after Core runs with the new token:
+curl -X POST -H "Authorization: Bearer $ADMIN" $R/v1/admin/tokens/<old id>/revoke
+```
+
+Between the `PATCH` and Core's restart, Core's old token is an ordinary read
+token: anonymous catalog reads keep working and signed-in reads fail. If a
+deployment already moved to another consumer, move the users' roles with
+`POST $R/v1/admin/gateways/<new consumer>/move-subjects` and
+`{"from":"<old consumer>","dry_run":true}` first, then without `dry_run`
+(Registry README, “The consumer name is part of every user's identity”).
+
 ## Outbound policy
 
 Requests go only to the configured origin. Addresses are checked when the
@@ -165,13 +189,26 @@ truth; Workers keep receiving the same bound versions and Runs never call the
 Registry.
 
 ```bash
-CATALOG_PROJECTION_REGISTRY=public            # a signing entry of CATALOG_REGISTRIES
-CATALOG_PROJECTION_PUBLIC_URL=https://openlinker.example
+CATALOG_PROJECTION_REGISTRY=openlinker                  # a signing entry of CATALOG_REGISTRIES
+CATALOG_PROJECTION_PUBLIC_URL=https://openlinker.example/api/v1
 ```
 
-The Registry gateway must have projection enabled
-(`PATCH /v1/admin/gateways/{consumer}` with `{"projection": true}`). Without
-these variables Core adds no route, starts no worker and behaves as before.
+`CATALOG_PROJECTION_PUBLIC_URL` is Core's public API base, including
+`/api/v1`: projected MCP entries point at
+`<CATALOG_PROJECTION_PUBLIC_URL>/mcp/agents/{id}`. It must be `https`.
+
+The Registry gateway's token must carry `skills:write` and the gateway must
+have projection enabled. Use the gateway Core already reads through, so users
+keep their identity (see Configuration); when its token is read-only, bind
+the gateway to a new token rather than registering a new consumer:
+
+```sh
+curl -X PATCH -H "Authorization: Bearer $ADMIN" -d '{"token_id":"<id of a skills:read+skills:write token>"}' $R/v1/admin/gateways/core
+curl -X PATCH -H "Authorization: Bearer $ADMIN" -d '{"projection":true}' $R/v1/admin/gateways/core
+```
+
+Without these variables Core adds no route, starts no worker and behaves as
+before.
 
 Migration `108` adds a mode row (`local`, `registry`, `draining`), a dirty
 queue, entry and version links, version errors and exclusions. In `local` mode
