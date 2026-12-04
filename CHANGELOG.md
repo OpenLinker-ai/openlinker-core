@@ -281,6 +281,16 @@ runtime protocol, and migration contract are declared stable.
   HTTP outside opt-in loopback development). An endpoint that redirects to
   another origin now receives the request without its token; register the
   final URL.
+- Build with Go 1.26.11 (`toolchain go1.26.11`; the Docker image uses
+  `golang:1.26.11-alpine`), which fixes GO-2026-6859: an HTTP/1 server that
+  uses `MaxBytesReader` could crash. Upgraded the indirect
+  `github.com/go-chi/chi/v5` to v5.4.0 (GHSA-3fxj-6jh8-hvhx,
+  GHSA-j6qf-3m9c-vwj3); both advisories are in chi's middleware package, which
+  Core does not build. `govulncheck` now reports one reachable advisory,
+  GO-2026-6278 in `github.com/gorilla/websocket` v1.5.3, which has no newer
+  tagged fix: it makes the mask key of client frames predictable. Servers do
+  not mask frames, and Core's only WebSocket client is the `runtime-loadtest`
+  tool.
 
 ### Changed
 

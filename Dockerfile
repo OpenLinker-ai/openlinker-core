@@ -1,7 +1,7 @@
 # core-api 独立镜像(开源版,不含 wallet/payment/provider-specific LLM client 等)。
 # build context = openlinker-core/
 
-FROM --platform=$BUILDPLATFORM golang:1.26.10-alpine AS builder
+FROM --platform=$BUILDPLATFORM golang:1.26.11-alpine AS builder
 WORKDIR /app
 RUN apk add --no-cache git ca-certificates
 ARG TARGETOS
