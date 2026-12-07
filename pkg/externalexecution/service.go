@@ -299,6 +299,13 @@ func (s *Service) StartExecution(ctx context.Context, principal *Principal, req 
 		if inputErr := validateExternalExecutionInput(parsed.input, parsed.inputSchema); inputErr != nil {
 			return nil, inputErr
 		}
+		if record.TargetType == TargetTypeWorkflow {
+			var response *ExecutionStartResponse
+			record, response, err = s.recoverExpiredWorkflowLaunch(ctx, record)
+			if err != nil || response != nil {
+				return response, err
+			}
+		}
 	case startStatePending, startStateEvaluating:
 	default:
 		return nil, httpx.Internal("外部执行启动状态无效")
@@ -405,6 +412,26 @@ func (s *Service) StartExecution(ctx context.Context, principal *Principal, req 
 // rejectLaunch records a terminal TARGET_CONTRACT_CHANGED for a launch that
 // Runtime refused. If the launch token is no longer current, the authoritative
 // record answers instead.
+func (s *Service) recoverExpiredWorkflowLaunch(ctx context.Context, record ExecutionRecord) (ExecutionRecord, *ExecutionStartResponse, error) {
+	if record.StartToken == nil || *record.StartToken == uuid.Nil {
+		return ExecutionRecord{}, nil, httpx.Internal("外部执行启动状态无效")
+	}
+	recovered, ok, err := s.store.RecoverExpiredLaunch(ctx, record.CallerServiceID, record.ExternalRequestID, *record.StartToken)
+	if err != nil {
+		return ExecutionRecord{}, nil, httpx.Internal("恢复外部执行启动状态失败")
+	}
+	if ok {
+		return recovered, nil, nil
+	}
+	if rejectionErr := executionStartRejection(recovered); rejectionErr != nil {
+		return ExecutionRecord{}, nil, rejectionErr
+	}
+	if response, complete, replayErr := s.responseForReservedRecord(ctx, recovered); complete || replayErr != nil {
+		return ExecutionRecord{}, response, replayErr
+	}
+	return ExecutionRecord{}, nil, httpx.ServiceUnavailable("外部执行启动状态正在确认，请重试")
+}
+
 func (s *Service) rejectLaunch(ctx context.Context, parsed parsedExecution, launchToken uuid.UUID) (*ExecutionStartResponse, error) {
 	return s.rejectLaunchWithCode(ctx, parsed, launchToken, "TARGET_CONTRACT_CHANGED")
 }
