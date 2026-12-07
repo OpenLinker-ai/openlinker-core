@@ -1,0 +1,82 @@
+[
+  {
+    "name": "output_mapping ignores a skipped sink",
+    "nodes": [{ "key": "a" }, { "key": "b" }],
+    "edges": [{ "from": "a", "to": "b", "when": { "path": ["route"], "op": "eq", "value": "b" } }],
+    "output_mapping": {
+      "version": "v2",
+      "fields": {
+        "answer": { "source": "dependency", "node": "a", "path": ["answer"] },
+        "kind": { "source": "constant", "value": "summary" }
+      }
+    },
+    "agent": { "a": { "answer": 42, "route": "none" } },
+    "expect": { "status": "success", "output": { "answer": 42, "kind": "summary" }, "states": { "a": "success", "b": "skipped" } }
+  },
+  {
+    "name": "output_mapping default for an unavailable sink",
+    "nodes": [{ "key": "a" }, { "key": "b" }],
+    "edges": [{ "from": "a", "to": "b", "when": { "path": ["route"], "op": "eq", "value": "b" } }],
+    "output_mapping": {
+      "version": "v2",
+      "fields": { "from_b": { "source": "dependency", "node": "b", "path": ["v"], "default": null } }
+    },
+    "agent": { "a": { "route": "none" } },
+    "expect": { "status": "success", "output": { "from_b": null }, "states": { "a": "success", "b": "skipped" } }
+  },
+  {
+    "name": "output_mapping that cannot evaluate fails the run",
+    "nodes": [{ "key": "a" }],
+    "edges": [],
+    "output_mapping": {
+      "version": "v2",
+      "fields": { "answer": { "source": "dependency", "node": "a", "path": ["absent"] } }
+    },
+    "agent": { "a": { "answer": 1 } },
+    "expect": { "status": "failed", "output": null, "error_contains": ["output_mapping_failed", "answer"], "states": { "a": "success" } }
+  },
+  {
+    "name": "output_mapping is not evaluated for a failed run",
+    "nodes": [{ "key": "a" }],
+    "edges": [],
+    "output_mapping": {
+      "version": "v2",
+      "fields": { "kind": { "source": "constant", "value": "never" } }
+    },
+    "agent": { "a": "fail" },
+    "expect": { "status": "failed", "output": null, "error_contains": ["node failed"], "error_excludes": ["output_mapping_failed"], "states": { "a": "failed" } }
+  },
+  {
+    "name": "without output_mapping one successful sink is enough",
+    "nodes": [{ "key": "a" }, { "key": "b" }, { "key": "c" }],
+    "edges": [
+      { "from": "a", "to": "b", "when": { "path": ["route"], "op": "eq", "value": "b" } },
+      { "from": "a", "to": "c", "when": { "path": ["route"], "op": "eq", "value": "c" } }
+    ],
+    "agent": { "a": { "route": "c" }, "c": { "done": true } },
+    "expect": {
+      "status": "success",
+      "output": {
+        "done": true,
+        "terminal_nodes": ["c"],
+        "workflow_outputs": { "a": { "route": "c" }, "c": { "done": true } }
+      },
+      "states": { "a": "success", "b": "skipped", "c": "success" }
+    }
+  },
+  {
+    "name": "without output_mapping every sink unusable fails the run",
+    "nodes": [{ "key": "a" }, { "key": "b", "config": { "policy": { "on_failure": "continue" } } }, { "key": "c" }],
+    "edges": [
+      { "from": "a", "to": "b" },
+      { "from": "a", "to": "c", "when": { "path": ["route"], "op": "eq", "value": "c" } }
+    ],
+    "agent": { "a": { "route": "none" }, "b": "fail" },
+    "expect": {
+      "status": "failed",
+      "output": null,
+      "error_contains": ["没有可用的终端输出"],
+      "states": { "a": "success", "b": "failed", "c": "skipped" }
+    }
+  }
+]
