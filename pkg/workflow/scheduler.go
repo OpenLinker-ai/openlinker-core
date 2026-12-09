@@ -413,6 +413,7 @@ func (s *Service) executeWorkflowRun(
 			}
 		}
 		if decision.failed {
+			cancelDrives()
 			abortCalls()
 			wg.Wait()
 			node := snapshot.nodes[decision.failedKey]
