@@ -46,18 +46,26 @@ type Remote struct {
 }
 
 type Draft struct {
-	Registry               string   `json:"registry"`
-	Server                 string   `json:"server"`
-	Version                string   `json:"version"`
-	Status                 string   `json:"status"`
-	Name                   string   `json:"name"`
-	Slug                   string   `json:"slug"`
-	Description            string   `json:"description"`
-	ConnectionMode         string   `json:"connection_mode"`
-	EndpointURL            string   `json:"endpoint_url"`
-	MCPTransport           string   `json:"mcp_transport"`
-	EndpointAuthHeaderName string   `json:"endpoint_auth_header_name"`
-	Remotes                []Remote `json:"remotes"`
+	Registry               string        `json:"registry"`
+	Server                 string        `json:"server"`
+	Version                string        `json:"version"`
+	Status                 string        `json:"status"`
+	Name                   string        `json:"name"`
+	Slug                   string        `json:"slug"`
+	Description            string        `json:"description"`
+	ConnectionMode         string        `json:"connection_mode"`
+	EndpointURL            string        `json:"endpoint_url"`
+	MCPTransport           string        `json:"mcp_transport"`
+	EndpointAuthHeaderName string        `json:"endpoint_auth_header_name"`
+	Remotes                []Remote      `json:"remotes"`
+	PlatformAgentID        string        `json:"platform_agent_id,omitempty"`
+	PlatformTool           *PlatformTool `json:"platform_tool,omitempty"`
+}
+
+type PlatformTool struct {
+	Name        string `json:"name"`
+	Title       string `json:"title"`
+	Description string `json:"description"`
 }
 
 var credentialHeader = regexp.MustCompile(`(?i)(authorization|api[-_]?key|token|secret|password)`)
@@ -194,7 +202,30 @@ func (h *Handler) loadDraft(ctx context.Context, c echo.Context, remote int) (Dr
 		return Draft{}, Registry{}, caller{}, catalogError(http.StatusBadGateway, "CATALOG_UNAVAILABLE", "the catalog returned an invalid response")
 	}
 	d, err := BuildDraft(reg.Name, doc, remote)
+	if err == nil {
+		h.markPlatform(ctx, reg, who, &d)
+	}
 	return d, reg, who, err
+}
+
+func (h *Handler) markPlatform(ctx context.Context, reg Registry, who caller, d *Draft) {
+	if h.platform.prefix == "" || h.bindings == nil || who.user == nil || reg.Name != h.platform.registry {
+		return
+	}
+	rest, ok := strings.CutPrefix(d.EndpointURL, h.platform.prefix)
+	if !ok {
+		return
+	}
+	target, err := uuid.Parse(rest)
+	if err != nil || target.String() != rest {
+		return
+	}
+	tool, err := h.bindings.Lookup(ctx, who.user.ID, target)
+	if err != nil {
+		return
+	}
+	d.PlatformAgentID = target.String()
+	d.PlatformTool = &PlatformTool{Name: tool.ToolName, Title: tool.Title, Description: tool.Description}
 }
 
 func (h *Handler) mcpDraft(c echo.Context) error {

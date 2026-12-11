@@ -207,6 +207,10 @@ func stale() error {
 	return httpx.NewError(409, "MCP_BINDING_STALE", "MCP selection changed; refresh before saving")
 }
 
+func (h *Handler) Lookup(ctx context.Context, owner, target uuid.UUID) (Tool, error) {
+	return Resolve(ctx, h.pool, owner, target, h.digestSecret)
+}
+
 func (h *Handler) Grant(ctx context.Context, tx pgx.Tx, owner, agent, target uuid.UUID, expected string) (Tool, bool, error) {
 	if target == agent {
 		return Tool{}, false, httpx.BadRequest("invalid MCP service")

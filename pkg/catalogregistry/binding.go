@@ -149,6 +149,12 @@ func (h *Handler) bindMCP(c echo.Context) error {
 	if err != nil {
 		return err
 	}
+	if d.PlatformTool != nil {
+		if req.ToolName != d.PlatformTool.Name {
+			return catalogError(http.StatusUnprocessableEntity, "CATALOG_MCP_TOOL_UNKNOWN", "this MCP server does not offer the tool "+req.ToolName)
+		}
+		return h.grantMCP(c, who.user.ID, req, uuid.MustParse(d.PlatformAgentID))
+	}
 	if req.EndpointAuthHeader == "" {
 		var existing uuid.UUID
 		err := h.pool.QueryRow(ctx, `SELECT a.id FROM agents a JOIN agent_catalog_sources s ON s.agent_id=a.id
