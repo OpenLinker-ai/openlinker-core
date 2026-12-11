@@ -289,6 +289,7 @@ func TestServiceCreateTaskBridgesRecommendations(t *testing.T) {
 	require.Equal(t, "mcp-task-agent", resp.Recommendations[0].Agent.Slug)
 	require.Len(t, resp.Recommendations[0].MatchedSkills, 1)
 	require.Equal(t, "data/sql-query", resp.Recommendations[0].MatchedSkills[0].ID)
+	require.Equal(t, "skill", resp.Recommendations[0].MatchKind)
 
 	var storedTools []string
 	err = pool.QueryRow(ctx, `SELECT mcp_tools FROM task_queries WHERE id=$1`, resp.TaskID).Scan(&storedTools)
