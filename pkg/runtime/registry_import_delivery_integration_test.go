@@ -17,6 +17,7 @@ import (
 	"github.com/OpenLinker-ai/openlinker-core/pkg/config"
 	db "github.com/OpenLinker-ai/openlinker-core/pkg/db/generated"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/httpx"
+	"github.com/OpenLinker-ai/openlinker-core/pkg/mcpbinding"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/skillpackage"
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
@@ -60,7 +61,7 @@ func TestRegistryImportedPackageIsDeliveredWithoutTheRegistry(t *testing.T) {
 	packages := skillpackage.NewHandler(pool)
 	packages.Register(api, jwt)
 	catalogregistry.NewHandler(catalogregistry.NewClient(registries, catalogregistry.Options{}), pool, packages,
-		agent.NewService(pool, &config.Config{AllowLocalHTTPEndpoints: true, JWTSecret: "x"})).Register(api, jwt)
+		agent.NewService(pool, &config.Config{AllowLocalHTTPEndpoints: true, JWTSecret: "x"}), mcpbinding.NewHandler(pool, "x")).Register(api, jwt)
 	call := func(method, path string, body any, want int) []byte {
 		t.Helper()
 		raw, _ := json.Marshal(body)

@@ -28,6 +28,7 @@ import (
 	"github.com/OpenLinker-ai/openlinker-core/pkg/catalogregistry"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/config"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/httpx"
+	"github.com/OpenLinker-ai/openlinker-core/pkg/mcpbinding"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/skillpackage"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -255,7 +256,7 @@ func newCore(t *testing.T, registries []catalogregistry.Registry) coreEnv {
 	packages := skillpackage.NewHandler(pool)
 	packages.Register(api, jwt)
 	agents := agent.NewService(pool, &config.Config{AllowLocalHTTPEndpoints: true, JWTSecret: "catalog-test"})
-	catalogregistry.NewHandler(catalogregistry.NewClient(registries, catalogregistry.Options{}), pool, packages, agents).Register(api, jwt)
+	catalogregistry.NewHandler(catalogregistry.NewClient(registries, catalogregistry.Options{}), pool, packages, agents, mcpbinding.NewHandler(pool, "catalog-test-secret")).Register(api, jwt)
 	return coreEnv{t: t, pool: pool, e: e}
 }
 

@@ -393,57 +393,8 @@ func (h *Handler) Bind(c echo.Context) error {
 	if err = readRequest(c, &req); err != nil {
 		return err
 	}
-	ctx := c.Request().Context()
-	err = pgx.BeginFunc(ctx, h.pool, func(tx pgx.Tx) error {
-		mode, err := ownedAgent(ctx, tx, agentID, uid, true)
-		if err != nil {
-			return err
-		}
-		if err := checkBindingExpectation(ctx, tx, agentID, packageID, req.ExpectedBindingID); err != nil {
-			return err
-		}
-		var active bool
-		if err := tx.QueryRow(ctx, `SELECT lifecycle_status='active' FROM agents WHERE id=$1`, agentID).Scan(&active); err != nil {
-			return err
-		}
-		if !active {
-			return packageError("AGENT_DISABLED", "enable the Agent before associating a package")
-		}
-		if mode != "runtime" {
-			return packageError("HOST_INCOMPATIBLE", "this Agent does not support managed skill packages")
-		}
-		var providers []string
-		if err = tx.QueryRow(ctx, `SELECT v.providers FROM skill_package_versions v JOIN skill_packages p ON p.id=v.package_id WHERE p.id=$1 AND p.owner_user_id=$2 AND v.id=$3`, packageID, uid, req.VersionID).Scan(&providers); err != nil {
-			return err
-		}
-		hosts, err := packageHosts(ctx, tx, agentID, false)
-		if err != nil {
-			return err
-		}
-		if !anyPackageHost(hosts, [][]string{providers}) {
-			return packageError("HOST_INCOMPATIBLE", "the Agent's execution environment is incompatible with this version")
-		}
-		requirements, err := packageRequirements(ctx, tx, agentID, packageID)
-		if err != nil {
-			return err
-		}
-		if !anyPackageHost(hosts, append(requirements, providers)) {
-			return packageError("COMBINATION_INCOMPATIBLE", "no single execution session can load the selected package combination")
-		}
-		var count int
-		if err = tx.QueryRow(ctx, `SELECT count(*) FROM agent_skill_package_bindings WHERE agent_id=$1 AND package_id<>$2`, agentID, packageID).Scan(&count); err != nil {
-			return err
-		}
-		if count >= MaxBindings {
-			return packageError("BINDING_LIMIT", "an Agent can bind at most 5 packages")
-		}
-		_, err = tx.Exec(ctx, `INSERT INTO agent_skill_package_bindings(agent_id,package_id,version_id,binding_id) VALUES($1,$2,$3,$4)
-   ON CONFLICT(agent_id,package_id) DO UPDATE SET version_id=EXCLUDED.version_id,binding_id=EXCLUDED.binding_id,status='pending',error_code='',last_run_id=NULL,loaded_at=NULL,updated_at=now()
-   WHERE agent_skill_package_bindings.version_id<>EXCLUDED.version_id`, agentID, packageID, req.VersionID, uuid.New())
+	if _, err = h.BindVersion(c.Request().Context(), uid, agentID, packageID, req.VersionID, req.ExpectedBindingID); err != nil {
 		return err
-	})
-	if err != nil {
-		return databaseError(err)
 	}
 	return h.Bindings(c)
 }
