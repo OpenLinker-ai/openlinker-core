@@ -57,7 +57,9 @@ func (f *fakeSkillRecommender) ListAll(context.Context) ([]db.Skill, error) {
 }
 
 func (f *fakeSkillRecommender) RecommendAgentsBySkills(_ context.Context, skillIDs []string, limit int) ([]task.AgentMatch, error) {
-	f.gotSkillIDs = append([]string{}, skillIDs...)
+	if f.gotSkillIDs == nil {
+		f.gotSkillIDs = append([]string{}, skillIDs...)
+	}
 	out := append([]task.AgentMatch{}, f.matches...)
 	if limit > 0 && len(out) > limit {
 		out = out[:limit]
@@ -281,16 +283,18 @@ func TestRecommendPersistsAndDetailRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEqual(t, uuid.Nil, resp.TaskID)
 	assert.Equal(t, "private", resp.Visibility)
-	require.GreaterOrEqual(t, len(fake.gotSkillIDs), 2)
-	assert.Equal(t, []string{"data/sql-query", "data/analysis"}, fake.gotSkillIDs[:2])
-	require.Len(t, resp.ParsedSkillRefs, len(fake.gotSkillIDs))
+	require.GreaterOrEqual(t, len(resp.ParsedSkills), 2)
+	assert.Equal(t, []string{"data/sql-query", "data/analysis"}, resp.ParsedSkills[:2])
+	assert.Equal(t, []string{"data/sql-query"}, fake.gotSkillIDs)
+	require.Len(t, resp.ParsedSkillRefs, len(resp.ParsedSkills))
 	assert.Equal(t, "SQL 查询", resp.ParsedSkillRefs[0].Name)
 	assert.Equal(t, []string{"create_task", "run_agent"}, resp.MCPTools)
 	require.Len(t, resp.MCPToolRefs, 2)
 	assert.Equal(t, "create_task", resp.MCPToolRefs[0].Name)
 	require.Len(t, resp.Recommendations, 2)
 	assert.Equal(t, firstAgent.String(), resp.Recommendations[0].Agent.ID)
-	assert.InDelta(t, float32(2)/float32(len(fake.gotSkillIDs)), resp.Recommendations[0].MatchScore, 0.001)
+	assert.InDelta(t, float32(2)/float32(len(resp.ParsedSkills)), resp.Recommendations[0].MatchScore, 0.001)
+	assert.Equal(t, "skill", resp.Recommendations[0].MatchKind)
 	assert.Equal(t, []string{"data"}, resp.Recommendations[0].Agent.Tags)
 	require.Len(t, resp.Recommendations[0].MatchedSkills, 2)
 	assert.Equal(t, "data/sql-query", resp.Recommendations[0].MatchedSkills[0].ID)
@@ -311,7 +315,7 @@ func TestRecommendPersistsAndDetailRoundTrip(t *testing.T) {
 
 	detail, err := svc.GetByID(context.Background(), resp.TaskID, userID)
 	require.NoError(t, err)
-	require.Len(t, detail.ParsedSkillRefs, len(fake.gotSkillIDs))
+	require.Len(t, detail.ParsedSkillRefs, len(resp.ParsedSkills))
 	assert.Equal(t, []string{"create_task", "run_agent"}, detail.MCPTools)
 	require.Len(t, detail.MCPToolRefs, 2)
 	require.Len(t, detail.Recommendations, 2)
@@ -465,11 +469,9 @@ func TestTaskTemplatesAndTemplateIDDriveRecommendationSkills(t *testing.T) {
 		Query:      "请复盘这段客服对话，输出问题分类和下一步动作",
 	})
 	require.NoError(t, err)
-	require.GreaterOrEqual(t, len(fake.gotSkillIDs), 2)
-	assert.Equal(t, []string{"content/summarization", "content/structured-data"}, fake.gotSkillIDs[:2])
-	require.Len(t, resp.Recommendations, 1)
-	assert.Equal(t, agentID.String(), resp.Recommendations[0].Agent.ID)
-	require.Len(t, resp.ParsedSkillRefs, len(fake.gotSkillIDs))
+	assert.Equal(t, []string{"content/summarization", "content/structured-data"}, resp.ParsedSkills)
+	assert.Equal(t, []string{"ai/agent-orchestration"}, fake.gotSkillIDs)
+	require.Len(t, resp.ParsedSkillRefs, len(resp.ParsedSkills))
 	assert.Equal(t, "结构化抽取", resp.ParsedSkillRefs[1].Name)
 }
 

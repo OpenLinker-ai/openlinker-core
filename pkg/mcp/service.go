@@ -297,6 +297,7 @@ var mcpTools = []ToolDescriptor{
 							"match_score":    map[string]interface{}{"type": "number", "minimum": 0, "maximum": 1},
 							"why":            map[string]interface{}{"type": "string"},
 							"matched_skills": skillRefsSchema(),
+							"match_kind":     map[string]interface{}{"type": "string", "enum": []string{"skill", "general"}, "description": "skill: matched a specific declared Skill. general: no specific match, a general-purpose Agent that can handle the task."},
 						},
 					},
 				},

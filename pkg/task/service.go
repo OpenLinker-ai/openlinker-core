@@ -6,7 +6,9 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -21,12 +23,25 @@ import (
 )
 
 const (
-	maxTaskSkillRefs      = 5
-	maxTaskMCPTools       = 5
-	maxTaskAgentRefs      = 5
-	skillCatalogTTL       = 5 * time.Minute
-	taskVisibilityPrivate = "private"
+	maxTaskSkillRefs        = 5
+	maxTaskMCPTools         = 5
+	maxTaskAgentRefs        = 5
+	maxTaskRecommendations  = 3
+	recommendCandidateLimit = 10
+	templateAvailabilityTTL = time.Minute
+	skillCatalogTTL         = 5 * time.Minute
+	taskVisibilityPrivate   = "private"
+	generalAgentSkillID     = "ai/agent-orchestration"
+	generalAgentWhy         = "没有专门匹配的 Agent，这个通用 Agent 可以直接处理该任务"
+	matchKindSkill          = "skill"
+	matchKindGeneral        = "general"
 )
+
+var broadSkillIDs = map[string]struct{}{
+	"content/summarization":   {},
+	"content/structured-data": {},
+	"data/analysis":           {},
+}
 
 var explicitSkillIDPattern = regexp.MustCompile(`^[a-z][a-z0-9]*(?:[/_-][a-z0-9]+)*$`)
 
@@ -76,6 +91,10 @@ type Service struct {
 	runner            RuntimeStarter
 	allSkills         []db.Skill
 	allSkillsLoadedAt time.Time
+
+	templateMu       sync.Mutex
+	templateIDs      map[string]struct{}
+	templateLoadedAt time.Time
 }
 
 // NewService 构造 Service，并立即预热 skill catalog。
@@ -180,21 +199,21 @@ func (s *Service) Recommend(ctx context.Context, userID uuid.UUID, req *Recommen
 	if s.llm != nil {
 		out, err := llmParse(ctx, s.llm, query, skills)
 		if err != nil {
-			log.Warn().Err(err).Str("query", query).Msg("task.Recommend: llmParse fallback to rule")
+			log.Warn().Err(err).Str("query", query).Bool("template", tmpl != nil).Msg("task.Recommend: llmParse failed")
 		} else {
 			parsed = out
 		}
 	}
-	if len(parsed) == 0 {
+	if len(parsed) == 0 && tmpl == nil {
 		parsed = ruleParse(query, skills)
 	}
 	parsed = mergeSkillIDs(explicitSkills, parsed, maxTaskSkillRefs)
 	recommendSkillIDs := parsed
-	if hasPendingExplicitSkillID(explicitSkills, skillByID) {
+	pendingExplicit := hasPendingExplicitSkillID(explicitSkills, skillByID)
+	if pendingExplicit {
 		recommendSkillIDs = explicitSkills
 	}
 
-	// 2. 解析空 → 写入 task_query 但 recommendations 为空，便于离线追踪 miss
 	resp := &RecommendResponse{
 		Visibility:      taskVisibilityPrivate,
 		ParsedSkills:    parsed,
@@ -204,93 +223,21 @@ func (s *Service) Recommend(ctx context.Context, userID uuid.UUID, req *Recommen
 		Recommendations: []Recommendation{},
 	}
 
-	if len(recommendSkillIDs) == 0 {
-		taskID, err := s.persist(ctx, userID, query, parsed, mcpTools, nil)
+	reasonCode, reason := "skill_not_identified", "暂未识别到明确的 Skill，任务已保存且仅自己可见"
+	recs := []Recommendation{}
+	if len(recommendSkillIDs) > 0 {
+		recs, reasonCode, reason, err = s.skillRecommendations(ctx, recommendSkillIDs, preferredSlugs)
 		if err != nil {
 			return nil, err
 		}
-		resp.TaskID = taskID
-		resp.NextAction = nextActionForNeedsAgent(query, parsed, "skill_not_identified", "暂未识别到明确的 Skill，任务已保存且仅自己可见")
-		return resp, nil
 	}
-
-	// 3. 调 skill 推荐器
-	matches, err := s.skillSvc.RecommendAgentsBySkills(ctx, recommendSkillIDs, 3)
-	if err != nil {
-		log.Error().Err(err).Strs("skills", recommendSkillIDs).Msg("task.Recommend: RecommendAgentsBySkills")
-		return nil, httpx.Internal("推荐 Agent 失败")
-	}
-
-	preferredAgentIDs, err := s.preferredAgentIDsBySlug(ctx, preferredSlugs)
-	if err != nil {
-		return nil, err
-	}
-	orderedAgentIDs := mergePreferredAndMatchedAgentIDs(preferredAgentIDs, matches, 3)
-
-	if len(orderedAgentIDs) == 0 {
-		taskID, err := s.persist(ctx, userID, query, parsed, mcpTools, nil)
+	if len(recs) == 0 && !pendingExplicit {
+		recs, err = s.generalAgentRecommendations(ctx)
 		if err != nil {
 			return nil, err
 		}
-		resp.TaskID = taskID
-		resp.NextAction = nextActionForNeedsAgent(query, parsed, "no_public_agent", "已识别 Skill，但当前市场没有可直接调用的匹配 Agent")
-		return resp, nil
 	}
 
-	// 4. 回填 Agent 详情
-	rows, err := s.queries.GetAgentsByIDs(ctx, orderedAgentIDs)
-	if err != nil {
-		log.Error().Err(err).Msg("task.Recommend: GetAgentsByIDs")
-		return nil, httpx.Internal("加载 Agent 详情失败")
-	}
-	byID := make(map[uuid.UUID]*db.GetAgentsByIDsRow, len(rows))
-	for i := range rows {
-		byID[rows[i].ID] = &rows[i]
-	}
-
-	parsedCount := float32(len(recommendSkillIDs))
-	matchCountByAgentID := make(map[uuid.UUID]int32, len(matches))
-	for i := range matches {
-		matchCountByAgentID[matches[i].AgentID] = matches[i].MatchCount
-	}
-	preferredAgentIDSet := make(map[uuid.UUID]struct{}, len(preferredAgentIDs))
-	for i := range preferredAgentIDs {
-		preferredAgentIDSet[preferredAgentIDs[i]] = struct{}{}
-	}
-
-	recs := make([]Recommendation, 0, len(orderedAgentIDs))
-	for i := range orderedAgentIDs {
-		agentID := orderedAgentIDs[i]
-		row, ok := byID[agentID]
-		if !ok {
-			// 推荐了但回填不到（可能被下架）→ 跳过
-			continue
-		}
-		matchedSkills, err := s.matchedSkillRefs(ctx, agentID, recommendSkillIDs)
-		if err != nil {
-			log.Error().Err(err).Str("agent_id", agentID.String()).Msg("task.Recommend: ListAgentSkills")
-			return nil, httpx.Internal("加载 Agent Skill 详情失败")
-		}
-		matchCount := matchCountByAgentID[agentID]
-		if matchCount == 0 {
-			matchCount = int32(len(matchedSkills))
-		}
-		if _, preferred := preferredAgentIDSet[agentID]; preferred && matchCount == 0 {
-			continue
-		}
-		score := float32(matchCount) / parsedCount
-		if score > 1 {
-			score = 1
-		}
-		recs = append(recs, Recommendation{
-			Agent:         toAgentSummary(row),
-			MatchScore:    score,
-			Why:           buildWhy(matchedSkills),
-			MatchedSkills: matchedSkills,
-		})
-	}
-
-	// 5. 持久化（用回填后实际有效的 agent_id 顺序）
 	storedIDs := make([]uuid.UUID, 0, len(recs))
 	for i := range recs {
 		id, _ := uuid.Parse(recs[i].Agent.ID)
@@ -303,9 +250,161 @@ func (s *Service) Recommend(ctx context.Context, userID uuid.UUID, req *Recommen
 	resp.TaskID = taskID
 	resp.Recommendations = recs
 	if len(recs) == 0 {
-		resp.NextAction = nextActionForNeedsAgent(query, parsed, "candidates_unavailable", "候选 Agent 当前不可调用或已不可用")
+		resp.NextAction = nextActionForNeedsAgent(query, parsed, reasonCode, reason)
 	}
 	return resp, nil
+}
+
+func (s *Service) skillRecommendations(ctx context.Context, recommendSkillIDs, preferredSlugs []string) ([]Recommendation, string, string, error) {
+	if s.skillSvc == nil {
+		return []Recommendation{}, "no_public_agent", "已识别 Skill，但当前市场没有可直接调用的匹配 Agent", nil
+	}
+	var matches []AgentMatch
+	if specific := specificSkillIDs(recommendSkillIDs); len(specific) > 0 {
+		var err error
+		matches, err = s.skillSvc.RecommendAgentsBySkills(ctx, specific, recommendCandidateLimit)
+		if err != nil {
+			log.Error().Err(err).Strs("skills", specific).Msg("task.Recommend: RecommendAgentsBySkills")
+			return nil, "", "", httpx.Internal("推荐 Agent 失败")
+		}
+	}
+
+	preferredAgentIDs, err := s.preferredAgentIDsBySlug(ctx, preferredSlugs)
+	if err != nil {
+		return nil, "", "", err
+	}
+	orderedAgentIDs := mergePreferredAndMatchedAgentIDs(preferredAgentIDs, matches, recommendCandidateLimit)
+	if len(orderedAgentIDs) == 0 {
+		return []Recommendation{}, "no_public_agent", "已识别 Skill，但当前市场没有可直接调用的匹配 Agent", nil
+	}
+
+	rows, err := s.queries.GetAgentsByIDs(ctx, orderedAgentIDs)
+	if err != nil {
+		log.Error().Err(err).Msg("task.Recommend: GetAgentsByIDs")
+		return nil, "", "", httpx.Internal("加载 Agent 详情失败")
+	}
+	byID := make(map[uuid.UUID]*db.GetAgentsByIDsRow, len(rows))
+	for i := range rows {
+		byID[rows[i].ID] = &rows[i]
+	}
+
+	preferred := make(map[uuid.UUID]struct{}, len(preferredAgentIDs))
+	for _, id := range preferredAgentIDs {
+		preferred[id] = struct{}{}
+	}
+	parsedCount := float32(len(recommendSkillIDs))
+	recs := make([]Recommendation, 0, len(orderedAgentIDs))
+	preferredCount := 0
+	for _, agentID := range orderedAgentIDs {
+		row, ok := byID[agentID]
+		if !ok {
+			continue
+		}
+		matchedSkills, err := s.matchedSkillRefs(ctx, agentID, recommendSkillIDs)
+		if err != nil {
+			log.Error().Err(err).Str("agent_id", agentID.String()).Msg("task.Recommend: ListAgentSkills")
+			return nil, "", "", httpx.Internal("加载 Agent Skill 详情失败")
+		}
+		if len(matchedSkills) == 0 {
+			continue
+		}
+		score := float32(len(matchedSkills)) / parsedCount
+		if score > 1 {
+			score = 1
+		}
+		if _, ok := preferred[agentID]; ok {
+			preferredCount++
+		}
+		recs = append(recs, Recommendation{
+			Agent:         toAgentSummary(row),
+			MatchScore:    score,
+			Why:           buildWhy(matchedSkills),
+			MatchedSkills: matchedSkills,
+			MatchKind:     matchKindSkill,
+		})
+	}
+	if len(recs) == 0 {
+		return recs, "candidates_unavailable", "候选 Agent 当前不可调用或已不可用", nil
+	}
+	matched := recs[preferredCount:]
+	sort.SliceStable(matched, func(i, j int) bool { return matched[i].MatchScore > matched[j].MatchScore })
+	if len(recs) > maxTaskRecommendations {
+		recs = recs[:maxTaskRecommendations]
+	}
+	return recs, "", "", nil
+}
+
+func (s *Service) generalAgentRecommendations(ctx context.Context) ([]Recommendation, error) {
+	if s.skillSvc == nil {
+		return []Recommendation{}, nil
+	}
+	matches, err := s.skillSvc.RecommendAgentsBySkills(ctx, []string{generalAgentSkillID}, maxTaskRecommendations)
+	if err != nil {
+		log.Error().Err(err).Msg("task.Recommend: general RecommendAgentsBySkills")
+		return nil, httpx.Internal("推荐 Agent 失败")
+	}
+	if len(matches) == 0 {
+		return []Recommendation{}, nil
+	}
+	ids := mergePreferredAndMatchedAgentIDs(nil, matches, maxTaskRecommendations)
+	rows, err := s.queries.GetAgentsByIDs(ctx, ids)
+	if err != nil {
+		log.Error().Err(err).Msg("task.Recommend: general GetAgentsByIDs")
+		return nil, httpx.Internal("加载 Agent 详情失败")
+	}
+	byID := make(map[uuid.UUID]*db.GetAgentsByIDsRow, len(rows))
+	for i := range rows {
+		byID[rows[i].ID] = &rows[i]
+	}
+	recs := make([]Recommendation, 0, len(ids))
+	for _, id := range ids {
+		row, ok := byID[id]
+		if !ok {
+			continue
+		}
+		recs = append(recs, generalAgentRecommendation(row))
+	}
+	return recs, nil
+}
+
+func generalAgentRecommendation(row *db.GetAgentsByIDsRow) Recommendation {
+	return Recommendation{
+		Agent:         toAgentSummary(row),
+		Why:           generalAgentWhy,
+		MatchedSkills: []SkillRef{},
+		MatchKind:     matchKindGeneral,
+	}
+}
+
+func hasSpecificSkillRef(refs []SkillRef) bool {
+	for _, ref := range refs {
+		if _, broad := broadSkillIDs[ref.ID]; !broad {
+			return true
+		}
+	}
+	return false
+}
+
+func specificSkillIDs(ids []string) []string {
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if _, broad := broadSkillIDs[id]; !broad {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+func (s *Service) hasCallableAgent(ctx context.Context, skillIDs []string) (bool, error) {
+	if len(skillIDs) == 0 || s.skillSvc == nil {
+		return false, nil
+	}
+	matches, err := s.skillSvc.RecommendAgentsBySkills(ctx, skillIDs, 1)
+	if err != nil {
+		log.Error().Err(err).Strs("skills", skillIDs).Msg("task.hasCallableAgent: RecommendAgentsBySkills")
+		return false, httpx.Internal("加载任务模板失败")
+	}
+	return len(matches) > 0, nil
 }
 
 // Choose 用户在推荐里选定一个 Agent。校验：
@@ -589,6 +688,17 @@ func (s *Service) detailFromTask(ctx context.Context, t *db.TaskQuery) (*DetailR
 			log.Error().Err(err).Str("agent_id", aid.String()).Msg("task.GetByID: ListAgentSkills")
 			return nil, httpx.Internal("加载 Agent Skill 详情失败")
 		}
+		if !hasSpecificSkillRef(matchedSkills) {
+			general, err := s.matchedSkillRefs(ctx, aid, []string{generalAgentSkillID})
+			if err != nil {
+				log.Error().Err(err).Str("agent_id", aid.String()).Msg("task.GetByID: ListAgentSkills")
+				return nil, httpx.Internal("加载 Agent Skill 详情失败")
+			}
+			if len(general) > 0 {
+				resp.Recommendations = append(resp.Recommendations, generalAgentRecommendation(row))
+				continue
+			}
+		}
 		score := float32(len(matchedSkills)) / parsedCount
 		if score > 1 {
 			score = 1
@@ -598,6 +708,7 @@ func (s *Service) detailFromTask(ctx context.Context, t *db.TaskQuery) (*DetailR
 			MatchScore:    score,
 			Why:           buildWhy(matchedSkills),
 			MatchedSkills: matchedSkills,
+			MatchKind:     matchKindSkill,
 		})
 	}
 	if len(resp.Recommendations) == 0 {

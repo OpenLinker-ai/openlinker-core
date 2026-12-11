@@ -3,6 +3,7 @@ package task
 import (
 	"context"
 	"strings"
+	"time"
 
 	db "github.com/OpenLinker-ai/openlinker-core/pkg/db/generated"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/httpx"
@@ -132,11 +133,51 @@ func (s *Service) ListTaskTemplates(ctx context.Context) ([]TaskTemplateResponse
 		return nil, err
 	}
 	skillByID := skillCatalogByID(skills)
+	available, err := s.availableTemplateIDs(ctx)
+	if err != nil {
+		return nil, err
+	}
 	items := make([]TaskTemplateResponse, 0, len(taskTemplateCatalog))
 	for _, tmpl := range taskTemplateCatalog {
-		items = append(items, taskTemplateResponse(tmpl, skillByID))
+		if _, ok := available[tmpl.ID]; ok {
+			items = append(items, taskTemplateResponse(tmpl, skillByID))
+		}
 	}
 	return items, nil
+}
+
+func (s *Service) availableTemplateIDs(ctx context.Context) (map[string]struct{}, error) {
+	s.templateMu.Lock()
+	defer s.templateMu.Unlock()
+	if s.templateIDs != nil && time.Since(s.templateLoadedAt) < templateAvailabilityTTL {
+		return s.templateIDs, nil
+	}
+	ids := make(map[string]struct{}, len(taskTemplateCatalog))
+	if s.skillSvc == nil {
+		for _, tmpl := range taskTemplateCatalog {
+			ids[tmpl.ID] = struct{}{}
+		}
+		return ids, nil
+	}
+	generalAvailable, err := s.hasCallableAgent(ctx, []string{generalAgentSkillID})
+	if err != nil {
+		return nil, err
+	}
+	for _, tmpl := range taskTemplateCatalog {
+		if !generalAvailable {
+			ok, err := s.hasCallableAgent(ctx, specificSkillIDs(tmpl.RequiredSkillIDs))
+			if err != nil {
+				return nil, err
+			}
+			if !ok {
+				continue
+			}
+		}
+		ids[tmpl.ID] = struct{}{}
+	}
+	s.templateIDs = ids
+	s.templateLoadedAt = time.Now()
+	return ids, nil
 }
 
 func (s *Service) taskTemplateByID(ctx context.Context, id string) (*taskTemplate, error) {
