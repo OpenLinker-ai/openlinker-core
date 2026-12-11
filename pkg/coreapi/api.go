@@ -210,13 +210,14 @@ func Register(rootCtx context.Context, e *echo.Echo, pool *pgxpool.Pool, cfg *co
 	skillPackages := skillpackage.NewHandler(pool)
 	skillPackages.Register(api, jwtMiddleware, hybridMw)
 	skillPackages.RegisterPublic(api)
-	mcpbinding.NewHandler(pool, cfg.EffectiveRuntimeMasterSecret()).Register(api, jwtMiddleware)
+	mcpBindings := mcpbinding.NewHandler(pool, cfg.EffectiveRuntimeMasterSecret())
+	mcpBindings.Register(api, jwtMiddleware)
 	catalogRegistries, err := catalogregistry.Parse(cfg.CatalogRegistries)
 	if err != nil {
 		panic(err)
 	}
 	catalogClient := catalogregistry.NewClient(catalogRegistries, catalogregistry.Options{})
-	catalogregistry.NewHandler(catalogClient, pool, skillPackages, agentSvc).Register(api, jwtMiddleware)
+	catalogregistry.NewHandler(catalogClient, pool, skillPackages, agentSvc, mcpBindings).Register(api, jwtMiddleware)
 	if cfg.CatalogProjectionRegistry != "" {
 		projector, err := registryprojection.New(pool, catalogClient, cfg.CatalogProjectionRegistry, cfg.CatalogProjectionPublicURL)
 		if err != nil {

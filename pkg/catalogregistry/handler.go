@@ -14,6 +14,7 @@ import (
 
 	"github.com/OpenLinker-ai/openlinker-core/pkg/agent"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/httpx"
+	"github.com/OpenLinker-ai/openlinker-core/pkg/mcpbinding"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/skillpackage"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -23,6 +24,7 @@ import (
 
 type AgentCreator interface {
 	CreateAgentWithin(ctx context.Context, creatorID uuid.UUID, req *agent.CreateAgentRequest, within func(context.Context, pgx.Tx, uuid.UUID) error) (*agent.AgentResponse, error)
+	DiscoverMCPTools(ctx context.Context, creatorID uuid.UUID, req *agent.DiscoverMCPToolsRequest) (*agent.DiscoverMCPToolsResponse, error)
 }
 
 type Handler struct {
@@ -30,12 +32,13 @@ type Handler struct {
 	pool     *pgxpool.Pool
 	packages *skillpackage.Handler
 	agents   AgentCreator
+	bindings *mcpbinding.Handler
 	now      func() time.Time
 	limiter  writeLimiter
 }
 
-func NewHandler(client *Client, pool *pgxpool.Pool, packages *skillpackage.Handler, agents AgentCreator) *Handler {
-	return &Handler{client: client, pool: pool, packages: packages, agents: agents, now: time.Now}
+func NewHandler(client *Client, pool *pgxpool.Pool, packages *skillpackage.Handler, agents AgentCreator, bindings *mcpbinding.Handler) *Handler {
+	return &Handler{client: client, pool: pool, packages: packages, agents: agents, bindings: bindings, now: time.Now}
 }
 
 var (
@@ -79,6 +82,8 @@ func (h *Handler) Register(api *echo.Group, jwt echo.MiddlewareFunc) {
 	g.GET("/registries/:registry/mcp/servers/:ns/:name/versions/:version", h.getMCPVersion)
 	g.GET("/registries/:registry/mcp/servers/:ns/:name/versions/:version/registration-draft", h.mcpDraft)
 	g.POST("/registries/:registry/mcp/servers/:ns/:name/versions/:version/registrations", h.registerMCP)
+	g.POST("/registries/:registry/skills/:ns/:name/versions/:version/bindings", h.bindSkill)
+	g.POST("/registries/:registry/mcp/servers/:ns/:name/versions/:version/bindings", h.bindMCP)
 	h.registerWrites(g)
 	api.POST("/creator/skill-packages/registry-imports", h.importSkill, jwt, noStore)
 }
@@ -451,77 +456,11 @@ func (h *Handler) importSkill(c echo.Context) error {
 		return catalogError(http.StatusBadRequest, "SKILL_PACKAGE_REQUEST_INVALID", "registry, namespace, name, version and a sha256 digest are required")
 	}
 	ctx := c.Request().Context()
-	base := "/v1/skills/" + url.PathEscape(req.Namespace) + "/" + url.PathEscape(req.Name) + "/versions/" + url.PathEscape(req.Version)
-	res, err := h.client.Get(ctx, reg.Name, base, who.user, []string{"read"})
+	entry, err := h.fetchSkillVersion(ctx, reg, who, req.Namespace, req.Name, req.Version, req.Digest)
 	if err != nil {
-		return upstreamError(err)
+		return err
 	}
-	if res.Status == http.StatusNotFound {
-		return httpx.NotFound("catalog entry not found")
-	}
-	if res.Status != http.StatusOK {
-		return catalogError(http.StatusBadGateway, "CATALOG_UNAVAILABLE", "the catalog is unavailable right now")
-	}
-	var detail versionDetail
-	if err := json.Unmarshal(res.Body, &detail); err != nil {
-		return catalogError(http.StatusBadGateway, "CATALOG_UNAVAILABLE", "the catalog returned an invalid response")
-	}
-	if len(detail.Yanked) > 0 && string(detail.Yanked) != "null" {
-		return catalogError(http.StatusConflict, "SKILL_PACKAGE_SOURCE_YANKED", "this version was withdrawn from the catalog")
-	}
-	if !detail.CoreCompatible {
-		return catalogError(http.StatusUnprocessableEntity, "SKILL_PACKAGE_INCOMPATIBLE", "this catalog entry does not meet the Core package limits")
-	}
-	if detail.Artifact.Digest != req.Digest {
-		return catalogError(http.StatusConflict, "SKILL_PACKAGE_DIGEST_MISMATCH", "the catalog version does not match the expected digest")
-	}
-	var acts []string
-	if reg.CanSign() {
-		acts = []string{"read", "import"}
-	}
-	art, err := h.client.GetArtifact(ctx, reg.Name, base+"/artifact?purpose=import", who.user, acts)
-	if err != nil {
-		return upstreamError(err)
-	}
-	switch art.Status {
-	case http.StatusOK:
-	case http.StatusForbidden:
-		return catalogError(http.StatusConflict, "SKILL_PACKAGE_SOURCE_UNAVAILABLE", "the catalog cannot hand this content to this Core; import it from its source")
-	case http.StatusConflict:
-		return catalogError(http.StatusConflict, "SKILL_PACKAGE_SOURCE_CHANGED", "the source of this catalog entry changed or is unavailable")
-	case http.StatusGone:
-		return catalogError(http.StatusConflict, "SKILL_PACKAGE_SOURCE_YANKED", "this version was withdrawn from the catalog")
-	case http.StatusNotFound:
-		return httpx.NotFound("catalog entry not found")
-	default:
-		return catalogError(http.StatusBadGateway, "CATALOG_UNAVAILABLE", "the catalog is unavailable right now")
-	}
-	sum := sha256.Sum256(art.Body)
-	if "sha256:"+hex.EncodeToString(sum[:]) != req.Digest {
-		return catalogError(http.StatusConflict, "SKILL_PACKAGE_DIGEST_MISMATCH", "the catalog returned bytes that do not match the digest")
-	}
-	decoded, err := DecodeArtifact(detail.Artifact.Type, art.Body)
-	if err != nil {
-		return catalogError(http.StatusUnprocessableEntity, "SKILL_PACKAGE_INCOMPATIBLE", "this catalog entry is not a valid Core skill package")
-	}
-	ir := skillpackage.ImportRequest{Version: req.Version, Files: decoded.Files, Providers: req.Providers, CapabilityIDs: req.CapabilityIDs, RequiredCommands: req.RequiredCommands}
-	if len(ir.Providers) == 0 {
-		ir.Providers = decoded.Providers
-	}
-	if len(ir.CapabilityIDs) == 0 {
-		ir.CapabilityIDs = decoded.CapabilityIDs
-	}
-	if len(ir.RequiredCommands) == 0 {
-		ir.RequiredCommands = decoded.RequiredCommands
-	}
-	mode := detail.Mode
-	if mode != "hosted" && mode != "indexed" {
-		mode = "indexed"
-	}
-	src := skillpackage.RegistrySource{URL: reg.URL, Entry: req.Namespace + "/" + req.Name, Version: req.Version, Digest: req.Digest, Mode: mode,
-		License:         licenseLabel(detail.License.Kind, detail.License.ID),
-		Redistributable: detail.License.Kind == "spdx" || (detail.License.Kind == "custom" && detail.License.Approved), CheckedAt: h.now().UTC()}
-	result, err := h.packages.ImportFromRegistry(ctx, who.user.ID, ir, src)
+	result, src, err := h.importSkillVersion(ctx, reg, who, entry, req, nil)
 	if err != nil {
 		return err
 	}
@@ -531,4 +470,101 @@ func (h *Handler) importSkill(c echo.Context) error {
 	}
 	return c.JSON(status, map[string]any{"id": result.PackageID, "version_id": result.VersionID, "digest": result.Digest,
 		"source": map[string]any{"registry": reg.Name, "entry": src.Entry, "version": src.Version, "license": src.License, "redistributable": src.Redistributable}})
+}
+
+type skillVersion struct {
+	base   string
+	detail versionDetail
+}
+
+func (h *Handler) fetchSkillVersion(ctx context.Context, reg Registry, who caller, ns, name, ver, digest string) (skillVersion, error) {
+	base := "/v1/skills/" + url.PathEscape(ns) + "/" + url.PathEscape(name) + "/versions/" + url.PathEscape(ver)
+	res, err := h.client.Get(ctx, reg.Name, base, who.user, []string{"read"})
+	if err != nil {
+		return skillVersion{}, upstreamError(err)
+	}
+	if res.Status == http.StatusNotFound {
+		return skillVersion{}, httpx.NotFound("catalog entry not found")
+	}
+	if res.Status != http.StatusOK {
+		return skillVersion{}, catalogError(http.StatusBadGateway, "CATALOG_UNAVAILABLE", "the catalog is unavailable right now")
+	}
+	var detail versionDetail
+	if err := json.Unmarshal(res.Body, &detail); err != nil {
+		return skillVersion{}, catalogError(http.StatusBadGateway, "CATALOG_UNAVAILABLE", "the catalog returned an invalid response")
+	}
+	if len(detail.Yanked) > 0 && string(detail.Yanked) != "null" {
+		return skillVersion{}, catalogError(http.StatusConflict, "SKILL_PACKAGE_SOURCE_YANKED", "this version was withdrawn from the catalog")
+	}
+	if !detail.CoreCompatible {
+		return skillVersion{}, catalogError(http.StatusUnprocessableEntity, "SKILL_PACKAGE_INCOMPATIBLE", "this catalog entry does not meet the Core package limits")
+	}
+	if detail.Artifact.Digest != digest {
+		return skillVersion{}, catalogError(http.StatusConflict, "SKILL_PACKAGE_DIGEST_MISMATCH", "the catalog version does not match the expected digest")
+	}
+	return skillVersion{base: base, detail: detail}, nil
+}
+
+func (h *Handler) importSkillVersion(ctx context.Context, reg Registry, who caller, entry skillVersion, req importRequest, fallbackProviders []string) (skillpackage.ImportResult, skillpackage.RegistrySource, error) {
+	var acts []string
+	if reg.CanSign() {
+		acts = []string{"read", "import"}
+	}
+	art, err := h.client.GetArtifact(ctx, reg.Name, entry.base+"/artifact?purpose=import", who.user, acts)
+	if err != nil {
+		return skillpackage.ImportResult{}, skillpackage.RegistrySource{}, upstreamError(err)
+	}
+	fail := func(err error) (skillpackage.ImportResult, skillpackage.RegistrySource, error) {
+		return skillpackage.ImportResult{}, skillpackage.RegistrySource{}, err
+	}
+	switch art.Status {
+	case http.StatusOK:
+	case http.StatusForbidden:
+		return fail(catalogError(http.StatusConflict, "SKILL_PACKAGE_SOURCE_UNAVAILABLE", "the catalog cannot hand this content to this Core; import it from its source"))
+	case http.StatusConflict:
+		return fail(catalogError(http.StatusConflict, "SKILL_PACKAGE_SOURCE_CHANGED", "the source of this catalog entry changed or is unavailable"))
+	case http.StatusGone:
+		return fail(catalogError(http.StatusConflict, "SKILL_PACKAGE_SOURCE_YANKED", "this version was withdrawn from the catalog"))
+	case http.StatusNotFound:
+		return fail(httpx.NotFound("catalog entry not found"))
+	default:
+		return fail(catalogError(http.StatusBadGateway, "CATALOG_UNAVAILABLE", "the catalog is unavailable right now"))
+	}
+	sum := sha256.Sum256(art.Body)
+	if "sha256:"+hex.EncodeToString(sum[:]) != req.Digest {
+		return fail(catalogError(http.StatusConflict, "SKILL_PACKAGE_DIGEST_MISMATCH", "the catalog returned bytes that do not match the digest"))
+	}
+	decoded, err := DecodeArtifact(entry.detail.Artifact.Type, art.Body)
+	if err != nil {
+		return fail(catalogError(http.StatusUnprocessableEntity, "SKILL_PACKAGE_INCOMPATIBLE", "this catalog entry is not a valid Core skill package"))
+	}
+	ir := skillpackage.ImportRequest{Version: req.Version, Files: decoded.Files, Providers: req.Providers, CapabilityIDs: req.CapabilityIDs, RequiredCommands: req.RequiredCommands}
+	if len(ir.Providers) == 0 {
+		ir.Providers = decoded.Providers
+	}
+	if len(ir.Providers) == 0 {
+		ir.Providers = fallbackProviders
+	}
+	if len(ir.CapabilityIDs) == 0 {
+		ir.CapabilityIDs = decoded.CapabilityIDs
+	}
+	if len(ir.RequiredCommands) == 0 {
+		ir.RequiredCommands = decoded.RequiredCommands
+	}
+	src := h.skillSource(reg, req.Namespace+"/"+req.Name, req.Version, req.Digest, entry.detail)
+	result, err := h.packages.ImportFromRegistry(ctx, who.user.ID, ir, src)
+	if err != nil {
+		return fail(err)
+	}
+	return result, src, nil
+}
+
+func (h *Handler) skillSource(reg Registry, entry, ver, digest string, detail versionDetail) skillpackage.RegistrySource {
+	mode := detail.Mode
+	if mode != "hosted" && mode != "indexed" {
+		mode = "indexed"
+	}
+	return skillpackage.RegistrySource{URL: reg.URL, Entry: entry, Version: ver, Digest: digest, Mode: mode,
+		License:         licenseLabel(detail.License.Kind, detail.License.ID),
+		Redistributable: detail.License.Kind == "spdx" || (detail.License.Kind == "custom" && detail.License.Approved), CheckedAt: h.now().UTC()}
 }

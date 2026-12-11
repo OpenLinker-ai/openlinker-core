@@ -1,6 +1,7 @@
 package mcpbinding
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -161,43 +162,11 @@ func (h *Handler) edit(c echo.Context, remove bool) error {
 	ctx := c.Request().Context()
 	var result Tool
 	err = pgx.BeginFunc(ctx, h.pool, func(tx pgx.Tx) error {
-		var mode string
-		if e := tx.QueryRow(ctx, `SELECT connection_mode FROM agents WHERE id=$1 AND creator_id=$2 FOR UPDATE`, agent, owner).Scan(&mode); e != nil {
-			return e
-		}
-		if !remove && mode != "runtime" {
-			return httpx.BadRequest("Only Runtime Agents can load MCP tools")
-		}
-		var current string
-		e := tx.QueryRow(ctx, `SELECT binding_id::text FROM agent_mcp_bindings WHERE agent_id=$1 AND target_agent_id=$2`, agent, target).Scan(&current)
-		if e != nil && !errors.Is(e, pgx.ErrNoRows) {
-			return e
-		}
-		if current != req.Expected {
-			return httpx.NewError(409, "MCP_BINDING_STALE", "MCP selection changed; refresh before saving")
-		}
 		if remove {
-			_, e = tx.Exec(ctx, `DELETE FROM agent_mcp_bindings WHERE agent_id=$1 AND target_agent_id=$2`, agent, target)
-			return e
+			return revoke(ctx, tx, owner, agent, target, req.Expected)
 		}
-		var count int
-		if e = tx.QueryRow(ctx, `SELECT count(*) FROM agent_mcp_bindings WHERE agent_id=$1`, agent).Scan(&count); e != nil {
-			return e
-		}
-		if current == "" && count >= MaxBindings {
-			return httpx.NewError(400, "MCP_BINDING_LIMIT", "At most 16 MCP tools can be selected")
-		}
-		result, e = Resolve(ctx, tx, owner, target, h.digestSecret)
-		if e != nil {
-			return e
-		}
-		if result.Digest != req.ExpectedToolDigest {
-			return httpx.NewError(409, "MCP_SERVICE_CHANGED", "MCP service changed; review its current tool before saving")
-		}
-		result.BindingID = uuid.New()
-		raw, _ := json.Marshal(result)
-		_, e = tx.Exec(ctx, `INSERT INTO agent_mcp_bindings(agent_id,target_agent_id,binding_id,owner_user_id,digest,tool) VALUES($1,$2,$3,$4,$5,$6)
- ON CONFLICT(agent_id,target_agent_id) DO UPDATE SET binding_id=EXCLUDED.binding_id,owner_user_id=EXCLUDED.owner_user_id,digest=EXCLUDED.digest,tool=EXCLUDED.tool,status='pending',last_run_id=NULL,updated_at=now()`, agent, target, result.BindingID, owner, result.Digest, raw)
+		var e error
+		result, _, e = h.grant(ctx, tx, owner, agent, target, req.Expected, &req.ExpectedToolDigest)
 		return e
 	})
 	if err != nil {
@@ -207,6 +176,74 @@ func (h *Handler) edit(c echo.Context, remove bool) error {
 		return c.NoContent(http.StatusNoContent)
 	}
 	return c.JSON(http.StatusOK, result)
+}
+
+func lockAgent(ctx context.Context, tx pgx.Tx, owner, agent, target uuid.UUID) (string, string, error) {
+	var mode string
+	if e := tx.QueryRow(ctx, `SELECT connection_mode FROM agents WHERE id=$1 AND creator_id=$2 FOR UPDATE`, agent, owner).Scan(&mode); e != nil {
+		return "", "", e
+	}
+	var current string
+	e := tx.QueryRow(ctx, `SELECT binding_id::text FROM agent_mcp_bindings WHERE agent_id=$1 AND target_agent_id=$2`, agent, target).Scan(&current)
+	if e != nil && !errors.Is(e, pgx.ErrNoRows) {
+		return "", "", e
+	}
+	return mode, current, nil
+}
+
+func revoke(ctx context.Context, tx pgx.Tx, owner, agent, target uuid.UUID, expected string) error {
+	_, current, e := lockAgent(ctx, tx, owner, agent, target)
+	if e != nil {
+		return e
+	}
+	if current != expected {
+		return stale()
+	}
+	_, e = tx.Exec(ctx, `DELETE FROM agent_mcp_bindings WHERE agent_id=$1 AND target_agent_id=$2`, agent, target)
+	return e
+}
+
+func stale() error {
+	return httpx.NewError(409, "MCP_BINDING_STALE", "MCP selection changed; refresh before saving")
+}
+
+func (h *Handler) Grant(ctx context.Context, tx pgx.Tx, owner, agent, target uuid.UUID, expected string) (Tool, bool, error) {
+	if target == agent {
+		return Tool{}, false, httpx.BadRequest("invalid MCP service")
+	}
+	return h.grant(ctx, tx, owner, agent, target, expected, nil)
+}
+
+func (h *Handler) grant(ctx context.Context, tx pgx.Tx, owner, agent, target uuid.UUID, expected string, expectedDigest *string) (Tool, bool, error) {
+	mode, current, e := lockAgent(ctx, tx, owner, agent, target)
+	if e != nil {
+		return Tool{}, false, e
+	}
+	if mode != "runtime" {
+		return Tool{}, false, httpx.BadRequest("Only Runtime Agents can load MCP tools")
+	}
+	if current != expected {
+		return Tool{}, false, stale()
+	}
+	var count int
+	if e = tx.QueryRow(ctx, `SELECT count(*) FROM agent_mcp_bindings WHERE agent_id=$1`, agent).Scan(&count); e != nil {
+		return Tool{}, false, e
+	}
+	if current == "" && count >= MaxBindings {
+		return Tool{}, false, httpx.NewError(400, "MCP_BINDING_LIMIT", "At most 16 MCP tools can be selected")
+	}
+	result, e := Resolve(ctx, tx, owner, target, h.digestSecret)
+	if e != nil {
+		return Tool{}, false, e
+	}
+	if expectedDigest != nil && result.Digest != *expectedDigest {
+		return Tool{}, false, httpx.NewError(409, "MCP_SERVICE_CHANGED", "MCP service changed; review its current tool before saving")
+	}
+	result.BindingID = uuid.New()
+	raw, _ := json.Marshal(result)
+	_, e = tx.Exec(ctx, `INSERT INTO agent_mcp_bindings(agent_id,target_agent_id,binding_id,owner_user_id,digest,tool) VALUES($1,$2,$3,$4,$5,$6)
+ ON CONFLICT(agent_id,target_agent_id) DO UPDATE SET binding_id=EXCLUDED.binding_id,owner_user_id=EXCLUDED.owner_user_id,digest=EXCLUDED.digest,tool=EXCLUDED.tool,status='pending',last_run_id=NULL,updated_at=now()`, agent, target, result.BindingID, owner, result.Digest, raw)
+	return result, current == "", e
 }
 
 func (h *Handler) Preview(c echo.Context) error {
