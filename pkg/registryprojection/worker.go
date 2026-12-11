@@ -511,7 +511,9 @@ func mcpDocument(publicURL string, subject uuid.UUID, d mcpDesired) ([]byte, str
 		description = "MCP service"
 	}
 	server := map[string]any{"description": description,
-		"remotes": []map[string]string{{"type": "streamable-http", "url": publicURL + "/mcp/agents/" + subject.String()}}}
+		"remotes": []map[string]any{{"type": "streamable-http", "url": publicURL + "/mcp/agents/" + subject.String(),
+			"headers": []map[string]any{{"name": "Authorization", "description": "Bearer ol_user_... (OpenLinker User Token)",
+				"isRequired": true, "isSecret": true}}}}}
 	if title != "" {
 		server["title"] = title
 	}

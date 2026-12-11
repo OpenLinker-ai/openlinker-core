@@ -352,6 +352,30 @@ func TestProjectionThroughRealRegistry(t *testing.T) {
 		raw, _ := json.Marshal(body)
 		require.Contains(t, string(raw), "https://openlinker.example/mcp/agents/"+agent.String())
 		require.NotContains(t, string(raw), "mcp.example/mcp")
+		var listed struct {
+			Servers []struct {
+				Server struct {
+					Remotes []struct {
+						URL     string `json:"url"`
+						Headers []struct {
+							Name        string `json:"name"`
+							Description string `json:"description"`
+							IsRequired  bool   `json:"isRequired"`
+							IsSecret    bool   `json:"isSecret"`
+						} `json:"headers"`
+					} `json:"remotes"`
+				} `json:"server"`
+			} `json:"servers"`
+		}
+		require.NoError(t, json.Unmarshal(raw, &listed))
+		require.Len(t, listed.Servers, 1)
+		require.Len(t, listed.Servers[0].Server.Remotes, 1)
+		headers := listed.Servers[0].Server.Remotes[0].Headers
+		require.Len(t, headers, 1)
+		require.Equal(t, "Authorization", headers[0].Name)
+		require.True(t, headers[0].IsRequired)
+		require.True(t, headers[0].IsSecret)
+		require.Contains(t, headers[0].Description, "ol_user_")
 	})
 
 	t.Run("declared licenses and display names are kept", func(t *testing.T) {
