@@ -217,7 +217,9 @@ func Register(rootCtx context.Context, e *echo.Echo, pool *pgxpool.Pool, cfg *co
 		panic(err)
 	}
 	catalogClient := catalogregistry.NewClient(catalogRegistries, catalogregistry.Options{})
-	catalogregistry.NewHandler(catalogClient, pool, skillPackages, agentSvc, mcpBindings).Register(api, jwtMiddleware)
+	catalogHandler := catalogregistry.NewHandler(catalogClient, pool, skillPackages, agentSvc, mcpBindings)
+	catalogHandler.SetPlatformMCP(cfg.CatalogProjectionRegistry, cfg.CatalogProjectionPublicURL)
+	catalogHandler.Register(api, jwtMiddleware)
 	if cfg.CatalogProjectionRegistry != "" {
 		projector, err := registryprojection.New(pool, catalogClient, cfg.CatalogProjectionRegistry, cfg.CatalogProjectionPublicURL)
 		if err != nil {

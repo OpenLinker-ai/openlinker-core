@@ -35,6 +35,21 @@ type Handler struct {
 	bindings *mcpbinding.Handler
 	now      func() time.Time
 	limiter  writeLimiter
+	platform platformMCP
+}
+
+type platformMCP struct {
+	registry string
+	prefix   string
+}
+
+func (h *Handler) SetPlatformMCP(registry, publicURL string) {
+	registry, publicURL = strings.TrimSpace(registry), strings.TrimRight(strings.TrimSpace(publicURL), "/")
+	if registry == "" || publicURL == "" {
+		h.platform = platformMCP{}
+		return
+	}
+	h.platform = platformMCP{registry: registry, prefix: publicURL + "/mcp/agents/"}
 }
 
 func NewHandler(client *Client, pool *pgxpool.Pool, packages *skillpackage.Handler, agents AgentCreator, bindings *mcpbinding.Handler) *Handler {
