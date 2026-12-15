@@ -305,6 +305,10 @@ runtime protocol, and migration contract are declared stable.
 
 ### Fixed
 
+- Task recommendation measures the 4-500 limit of `query` in characters, not
+  bytes, so a Chinese description of up to 500 characters is accepted.
+- Comparing two workflow runs with no changed steps returns
+  `changed_node_keys: []` instead of `null`.
 - Server-Sent Event streams (Run events, A2A `message/stream` and
   `tasks/resubscribe`) are no longer cut off after the server's 120-second
   write timeout. Each write now moves the connection write deadline forward
