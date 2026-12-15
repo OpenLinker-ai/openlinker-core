@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -161,10 +162,9 @@ func (s *Service) Recommend(ctx context.Context, userID uuid.UUID, req *Recommen
 	if req == nil {
 		return nil, httpx.Unprocessable("请求体不能为空")
 	}
-	query := req.Query
-	query = strings.TrimSpace(query)
-	if n := len(query); n < 4 || n > 500 {
-		return nil, httpx.Unprocessable("query 长度需在 4-500 字符之间")
+	query := strings.TrimSpace(req.Query)
+	if err := validateRecommendQuery(query); err != nil {
+		return nil, err
 	}
 
 	tmpl, err := s.taskTemplateByID(ctx, req.TemplateID)
@@ -581,6 +581,13 @@ func normalizeTaskHistoryPage(page, size int32) (int32, int32) {
 		size = 50
 	}
 	return page, size
+}
+
+func validateRecommendQuery(query string) error {
+	if n := utf8.RuneCountInString(strings.TrimSpace(query)); n < 4 || n > 500 {
+		return httpx.Unprocessable("query 长度需在 4-500 字符之间")
+	}
+	return nil
 }
 
 func normalizeTaskHistoryQuery(query string) string {

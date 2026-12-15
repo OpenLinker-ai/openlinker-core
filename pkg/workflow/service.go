@@ -2129,12 +2129,13 @@ func compareWorkflowRuns(baseRun, candidateRun db.WorkflowRun, baseSteps, candid
 	baseByKey := latestWorkflowStepByNodeKey(baseSteps)
 	candidateByKey := latestWorkflowStepByNodeKey(candidateSteps)
 	resp := WorkflowRunComparisonResponse{
-		BaseRunID:      baseRun.ID.String(),
-		CandidateRunID: candidateRun.ID.String(),
-		WorkflowID:     baseRun.WorkflowID.String(),
-		StatusChanged:  baseRun.Status != candidateRun.Status,
-		OutputChanged:  !jsonBytesEqual(baseRun.Output, candidateRun.Output),
-		Steps:          []WorkflowRunStepCompareResponse{},
+		BaseRunID:       baseRun.ID.String(),
+		CandidateRunID:  candidateRun.ID.String(),
+		WorkflowID:      baseRun.WorkflowID.String(),
+		StatusChanged:   baseRun.Status != candidateRun.Status,
+		OutputChanged:   !jsonBytesEqual(baseRun.Output, candidateRun.Output),
+		ChangedNodeKeys: []string{},
+		Steps:           []WorkflowRunStepCompareResponse{},
 	}
 	for _, key := range orderedWorkflowStepKeys(baseSteps, candidateSteps) {
 		baseStep, hasBase := baseByKey[key]
