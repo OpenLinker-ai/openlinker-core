@@ -120,6 +120,7 @@ func (s *Service) CreateWorkflow(ctx context.Context, userID uuid.UUID, req *Cre
 		return nil, httpx.Internal("workflow 存储未配置")
 	}
 	var workflowID uuid.UUID
+	var written workflowVersionDefinition
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		created, err := s.queries.WithTx(tx).CreateWorkflow(ctx, db.CreateWorkflowParams{
 			UserID:      userID,
@@ -131,12 +132,16 @@ func (s *Service) CreateWorkflow(ctx context.Context, userID uuid.UUID, req *Cre
 			return err
 		}
 		workflowID = created.ID
-		return writeWorkflowVersion(ctx, tx, created.ID, userID, def)
+		if err := writeWorkflowVersion(ctx, tx, created.ID, userID, def); err != nil {
+			return err
+		}
+		written, err = loadWorkflowVersion(ctx, tx, created.ID, nil)
+		return err
 	})
 	if err != nil {
 		return nil, workflowWriteError(err, "workflow.CreateWorkflow", workflowID)
 	}
-	return s.GetWorkflow(ctx, userID, workflowID)
+	return s.workflowResponseForVersion(written), nil
 }
 
 func (s *Service) GetWorkflow(ctx context.Context, userID, workflowID uuid.UUID) (*WorkflowResponse, error) {
@@ -272,15 +277,16 @@ func (s *Service) RunWorkflow(ctx context.Context, userID, workflowID uuid.UUID,
 	if err != nil {
 		return nil, err
 	}
-	versionID, err := s.requestedWorkflowVersionID(ctx, workflowID, req)
-	if err != nil {
-		return nil, err
-	}
-	run, err := s.queries.CreateWorkflowRun(ctx, db.CreateWorkflowRunParams{
-		WorkflowID:        workflowID,
-		UserID:            userID,
-		Input:             inputJSON,
-		WorkflowVersionID: versionID,
+	var run db.WorkflowRun
+	err = s.admitWorkflowRun(ctx, workflowID, req, func(q *db.Queries, versionID *uuid.UUID) error {
+		var createErr error
+		run, createErr = q.CreateWorkflowRun(ctx, db.CreateWorkflowRunParams{
+			WorkflowID:        workflowID,
+			UserID:            userID,
+			Input:             inputJSON,
+			WorkflowVersionID: versionID,
+		})
+		return createErr
 	})
 	if err = workflowRunCreateError(err); err != nil {
 		if !isWorkflowHTTPError(err) {
@@ -321,16 +327,17 @@ func (s *Service) StartWorkflowRun(ctx context.Context, userID, workflowID uuid.
 	if err != nil {
 		return nil, err
 	}
-	versionID, err := s.requestedWorkflowVersionID(ctx, workflowID, req)
-	if err != nil {
-		return nil, err
-	}
-	run, err := s.queries.CreatePendingWorkflowRun(ctx, db.CreatePendingWorkflowRunParams{
-		WorkflowID:        workflowID,
-		UserID:            userID,
-		Input:             inputJSON,
-		MaxAttempts:       maxAttempts,
-		WorkflowVersionID: versionID,
+	var run db.WorkflowRun
+	err = s.admitWorkflowRun(ctx, workflowID, req, func(q *db.Queries, versionID *uuid.UUID) error {
+		var createErr error
+		run, createErr = q.CreatePendingWorkflowRun(ctx, db.CreatePendingWorkflowRunParams{
+			WorkflowID:        workflowID,
+			UserID:            userID,
+			Input:             inputJSON,
+			MaxAttempts:       maxAttempts,
+			WorkflowVersionID: versionID,
+		})
+		return createErr
 	})
 	if err = workflowRunCreateError(err); err != nil {
 		if !isWorkflowHTTPError(err) {
@@ -2129,12 +2136,13 @@ func compareWorkflowRuns(baseRun, candidateRun db.WorkflowRun, baseSteps, candid
 	baseByKey := latestWorkflowStepByNodeKey(baseSteps)
 	candidateByKey := latestWorkflowStepByNodeKey(candidateSteps)
 	resp := WorkflowRunComparisonResponse{
-		BaseRunID:      baseRun.ID.String(),
-		CandidateRunID: candidateRun.ID.String(),
-		WorkflowID:     baseRun.WorkflowID.String(),
-		StatusChanged:  baseRun.Status != candidateRun.Status,
-		OutputChanged:  !jsonBytesEqual(baseRun.Output, candidateRun.Output),
-		Steps:          []WorkflowRunStepCompareResponse{},
+		BaseRunID:       baseRun.ID.String(),
+		CandidateRunID:  candidateRun.ID.String(),
+		WorkflowID:      baseRun.WorkflowID.String(),
+		StatusChanged:   baseRun.Status != candidateRun.Status,
+		OutputChanged:   !jsonBytesEqual(baseRun.Output, candidateRun.Output),
+		ChangedNodeKeys: []string{},
+		Steps:           []WorkflowRunStepCompareResponse{},
 	}
 	for _, key := range orderedWorkflowStepKeys(baseSteps, candidateSteps) {
 		baseStep, hasBase := baseByKey[key]
