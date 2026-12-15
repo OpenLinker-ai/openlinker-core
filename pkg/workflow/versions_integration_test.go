@@ -311,6 +311,8 @@ func TestWorkflowRunAdmissionHoldsTheWorkflowUntilTheRunIsCreated(t *testing.T) 
 	defer func() { _ = gate.Rollback(context.Background()) }()
 	_, err = gate.Exec(ctx, `SELECT 1 FROM workflow_admission WHERE singleton FOR UPDATE`)
 	require.NoError(t, err)
+	var gatePID int32
+	require.NoError(t, gate.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&gatePID))
 
 	runDone := make(chan error, 1)
 	var run *workflow.WorkflowRunResponse
@@ -319,24 +321,18 @@ func TestWorkflowRunAdmissionHoldsTheWorkflowUntilTheRunIsCreated(t *testing.T) 
 		run, runErr = f.svc.StartWorkflowRun(ctx, f.ownerID, f.workflowID, &workflow.RunWorkflowRequest{ExpectedCurrentVersion: 1})
 		runDone <- runErr
 	}()
-	require.Eventually(t, func() bool {
-		var waiting int
-		_ = f.pool.QueryRow(ctx, `
-			SELECT count(*) FROM pg_stat_activity
-			WHERE wait_event_type = 'Lock' AND query LIKE '%INSERT INTO workflow_runs%'
-		`).Scan(&waiting)
-		return waiting > 0
-	}, 5*time.Second, 20*time.Millisecond, "the run waits on admission while holding the workflow")
+	runPID := backendBlockedBy(ctx, t, f, gatePID, "the run waits on admission while holding the workflow")
 
 	saveDone := make(chan error, 1)
 	go func() {
 		_, saveErr := f.svc.UpdateWorkflow(ctx, f.ownerID, f.workflowID, 1, renamedDefinition(f, "renamed"))
 		saveDone <- saveErr
 	}()
+	backendBlockedBy(ctx, t, f, runPID, "the save waits for the run being admitted")
 	select {
 	case err := <-saveDone:
 		t.Fatalf("the save finished while the run was being admitted: %v", err)
-	case <-time.After(300 * time.Millisecond):
+	default:
 	}
 
 	require.NoError(t, gate.Commit(ctx))
@@ -355,4 +351,18 @@ func TestWorkflowRunAdmissionHoldsTheWorkflowUntilTheRunIsCreated(t *testing.T) 
 	got, err := f.svc.GetWorkflowRun(context.Background(), f.ownerID, uuid.MustParse(run.ID))
 	require.NoError(t, err)
 	require.EqualValues(t, 1, got.WorkflowVersion)
+}
+
+func backendBlockedBy(ctx context.Context, t *testing.T, f *engineFixture, blocker int32, message string) int32 {
+	t.Helper()
+	var blocked int32
+	require.Eventually(t, func() bool {
+		err := f.pool.QueryRow(ctx, `
+			SELECT pid FROM pg_stat_activity
+			WHERE $1::int = ANY(pg_blocking_pids(pid))
+			ORDER BY pid LIMIT 1
+		`, blocker).Scan(&blocked)
+		return err == nil
+	}, 10*time.Second, 20*time.Millisecond, message)
+	return blocked
 }
