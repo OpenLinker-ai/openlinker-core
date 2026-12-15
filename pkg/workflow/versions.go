@@ -499,6 +499,45 @@ func (s *Service) requestedWorkflowVersionID(ctx context.Context, workflowID uui
 	return &id, nil
 }
 
+func (s *Service) admitWorkflowRun(ctx context.Context, workflowID uuid.UUID, req *RunWorkflowRequest, create func(*db.Queries, *uuid.UUID) error) error {
+	if req == nil || req.ExpectedCurrentVersion <= 0 {
+		versionID, err := s.requestedWorkflowVersionID(ctx, workflowID, req)
+		if err != nil {
+			return err
+		}
+		return create(s.queries, versionID)
+	}
+	if req.Version > 0 && req.Version != req.ExpectedCurrentVersion {
+		return httpx.Unprocessable("version 与 expected_current_version 不一致")
+	}
+	if s.pool == nil {
+		return httpx.Internal("workflow 存储未配置")
+	}
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		var currentID uuid.UUID
+		var current int32
+		if err := tx.QueryRow(ctx, `
+			SELECT current_version_id FROM workflows WHERE id = $1 FOR SHARE
+		`, workflowID).Scan(&currentID); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return httpx.NotFound("workflow 不存在")
+			}
+			return err
+		}
+		if err := tx.QueryRow(ctx, `
+			SELECT version FROM workflow_versions WHERE id = $1
+		`, currentID).Scan(&current); err != nil {
+			return err
+		}
+		if current != req.ExpectedCurrentVersion {
+			e := httpx.NewError(409, workflowVersionConflictCode, "workflow 已有更新的版本，请载入最新版本后再运行")
+			e.Details = map[string]any{"current_version": current}
+			return e
+		}
+		return create(s.queries.WithTx(tx), &currentID)
+	})
+}
+
 // workflowRunCreateError maps run creation results: no row while draining,
 // a NULL version (the not-null violation) when the workflow is archived.
 func workflowRunCreateError(err error) error {

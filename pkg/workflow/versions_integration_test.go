@@ -191,3 +191,81 @@ func TestExternalExecutionTargetVersionKeepsItsContract(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, first.ContractHash, pinned.ContractHash)
 }
+
+func TestWorkflowRunRefusesAStaleExpectedCurrentVersion(t *testing.T) {
+	f := okAgentFixture(t)
+	dropQueuedWorkflowRuns(t, f)
+	ctx := context.Background()
+
+	queued, err := f.svc.StartWorkflowRun(ctx, f.ownerID, f.workflowID, &workflow.RunWorkflowRequest{ExpectedCurrentVersion: 1})
+	require.NoError(t, err)
+	got, err := f.svc.GetWorkflowRun(ctx, f.ownerID, uuid.MustParse(queued.ID))
+	require.NoError(t, err)
+	require.EqualValues(t, 1, got.WorkflowVersion)
+
+	_, err = f.svc.UpdateWorkflow(ctx, f.ownerID, f.workflowID, 1, renamedDefinition(f, "renamed"))
+	require.NoError(t, err)
+
+	var before int
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT count(*) FROM workflow_runs WHERE workflow_id = $1`, f.workflowID).Scan(&before))
+	_, err = f.svc.StartWorkflowRun(ctx, f.ownerID, f.workflowID, &workflow.RunWorkflowRequest{ExpectedCurrentVersion: 1})
+	requireWorkflowErrorCode(t, err, http.StatusConflict, "WORKFLOW_VERSION_CONFLICT")
+	_, err = f.svc.StartWorkflowRun(ctx, f.ownerID, f.workflowID, &workflow.RunWorkflowRequest{Version: 1, ExpectedCurrentVersion: 1})
+	requireWorkflowErrorCode(t, err, http.StatusConflict, "WORKFLOW_VERSION_CONFLICT")
+	_, err = f.svc.RunWorkflow(ctx, f.ownerID, f.workflowID, &workflow.RunWorkflowRequest{ExpectedCurrentVersion: 1})
+	requireWorkflowErrorCode(t, err, http.StatusConflict, "WORKFLOW_VERSION_CONFLICT")
+	var after int
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT count(*) FROM workflow_runs WHERE workflow_id = $1`, f.workflowID).Scan(&after))
+	require.Equal(t, before, after)
+
+	_, err = f.svc.StartWorkflowRun(ctx, f.ownerID, f.workflowID, &workflow.RunWorkflowRequest{Version: 1, ExpectedCurrentVersion: 2})
+	requireWorkflowErrorCode(t, err, http.StatusUnprocessableEntity, string(httpx.CodeUnprocessable))
+
+	current, err := f.svc.StartWorkflowRun(ctx, f.ownerID, f.workflowID, &workflow.RunWorkflowRequest{ExpectedCurrentVersion: 2})
+	require.NoError(t, err)
+	got, err = f.svc.GetWorkflowRun(ctx, f.ownerID, uuid.MustParse(current.ID))
+	require.NoError(t, err)
+	require.EqualValues(t, 2, got.WorkflowVersion)
+
+	historical, err := f.svc.StartWorkflowRun(ctx, f.ownerID, f.workflowID, &workflow.RunWorkflowRequest{Version: 1})
+	require.NoError(t, err)
+	got, err = f.svc.GetWorkflowRun(ctx, f.ownerID, uuid.MustParse(historical.ID))
+	require.NoError(t, err)
+	require.EqualValues(t, 1, got.WorkflowVersion)
+}
+
+func TestWorkflowRunExpectedVersionCheckHoldsOffAConcurrentSave(t *testing.T) {
+	f := okAgentFixture(t)
+	dropQueuedWorkflowRuns(t, f)
+	ctx := context.Background()
+	for round := int32(1); round <= 6; round++ {
+		var wg sync.WaitGroup
+		var runErr, saveErr error
+		var run *workflow.WorkflowRunResponse
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			run, runErr = f.svc.StartWorkflowRun(ctx, f.ownerID, f.workflowID, &workflow.RunWorkflowRequest{ExpectedCurrentVersion: round})
+		}()
+		go func() {
+			defer wg.Done()
+			_, saveErr = f.svc.UpdateWorkflow(ctx, f.ownerID, f.workflowID, round, renamedDefinition(f, "concurrent"))
+		}()
+		wg.Wait()
+		require.NoError(t, saveErr)
+		if runErr != nil {
+			requireWorkflowErrorCode(t, runErr, http.StatusConflict, "WORKFLOW_VERSION_CONFLICT")
+			continue
+		}
+		got, err := f.svc.GetWorkflowRun(ctx, f.ownerID, uuid.MustParse(run.ID))
+		require.NoError(t, err)
+		require.EqualValues(t, round, got.WorkflowVersion)
+	}
+}
+
+func dropQueuedWorkflowRuns(t *testing.T, f *engineFixture) {
+	t.Cleanup(func() {
+		_, err := f.pool.Exec(context.Background(), `DELETE FROM workflow_runs WHERE workflow_id = $1 AND status = 'pending'`, f.workflowID)
+		require.NoError(t, err)
+	})
+}

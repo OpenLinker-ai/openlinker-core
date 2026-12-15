@@ -272,15 +272,16 @@ func (s *Service) RunWorkflow(ctx context.Context, userID, workflowID uuid.UUID,
 	if err != nil {
 		return nil, err
 	}
-	versionID, err := s.requestedWorkflowVersionID(ctx, workflowID, req)
-	if err != nil {
-		return nil, err
-	}
-	run, err := s.queries.CreateWorkflowRun(ctx, db.CreateWorkflowRunParams{
-		WorkflowID:        workflowID,
-		UserID:            userID,
-		Input:             inputJSON,
-		WorkflowVersionID: versionID,
+	var run db.WorkflowRun
+	err = s.admitWorkflowRun(ctx, workflowID, req, func(q *db.Queries, versionID *uuid.UUID) error {
+		var createErr error
+		run, createErr = q.CreateWorkflowRun(ctx, db.CreateWorkflowRunParams{
+			WorkflowID:        workflowID,
+			UserID:            userID,
+			Input:             inputJSON,
+			WorkflowVersionID: versionID,
+		})
+		return createErr
 	})
 	if err = workflowRunCreateError(err); err != nil {
 		if !isWorkflowHTTPError(err) {
@@ -321,16 +322,17 @@ func (s *Service) StartWorkflowRun(ctx context.Context, userID, workflowID uuid.
 	if err != nil {
 		return nil, err
 	}
-	versionID, err := s.requestedWorkflowVersionID(ctx, workflowID, req)
-	if err != nil {
-		return nil, err
-	}
-	run, err := s.queries.CreatePendingWorkflowRun(ctx, db.CreatePendingWorkflowRunParams{
-		WorkflowID:        workflowID,
-		UserID:            userID,
-		Input:             inputJSON,
-		MaxAttempts:       maxAttempts,
-		WorkflowVersionID: versionID,
+	var run db.WorkflowRun
+	err = s.admitWorkflowRun(ctx, workflowID, req, func(q *db.Queries, versionID *uuid.UUID) error {
+		var createErr error
+		run, createErr = q.CreatePendingWorkflowRun(ctx, db.CreatePendingWorkflowRunParams{
+			WorkflowID:        workflowID,
+			UserID:            userID,
+			Input:             inputJSON,
+			MaxAttempts:       maxAttempts,
+			WorkflowVersionID: versionID,
+		})
+		return createErr
 	})
 	if err = workflowRunCreateError(err); err != nil {
 		if !isWorkflowHTTPError(err) {

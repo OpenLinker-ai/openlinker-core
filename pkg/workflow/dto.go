@@ -30,7 +30,8 @@ type RunWorkflowRequest struct {
 	MaxAttempts int32                  `json:"max_attempts,omitempty" validate:"omitempty,min=1,max=10"`
 	// Version runs a specific definition version (queued runs only); the
 	// default is the current version.
-	Version int32 `json:"version,omitempty" validate:"omitempty,min=1"`
+	Version                int32 `json:"version,omitempty" validate:"omitempty,min=1"`
+	ExpectedCurrentVersion int32 `json:"expected_current_version,omitempty" validate:"omitempty,min=1"`
 }
 
 // ExternalExecutionTargetValidation is the narrow Core result consumed by an
