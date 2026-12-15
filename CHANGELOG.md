@@ -315,6 +315,9 @@ runtime protocol, and migration contract are declared stable.
   first (the run is refused with `409 WORKFLOW_VERSION_CONFLICT` and
   `details.current_version`) or waits for the run. A `version` that differs
   from it is rejected with 422. Without it nothing changes.
+- Creating or updating a workflow returns the version that request wrote,
+  read inside the same transaction, instead of whatever version is current
+  by the time the response is built.
 - Server-Sent Event streams (Run events, A2A `message/stream` and
   `tasks/resubscribe`) are no longer cut off after the server's 120-second
   write timeout. Each write now moves the connection write deadline forward

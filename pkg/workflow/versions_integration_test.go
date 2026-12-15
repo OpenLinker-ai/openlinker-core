@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
@@ -268,4 +269,90 @@ func dropQueuedWorkflowRuns(t *testing.T, f *engineFixture) {
 		_, err := f.pool.Exec(context.Background(), `DELETE FROM workflow_runs WHERE workflow_id = $1 AND status = 'pending'`, f.workflowID)
 		require.NoError(t, err)
 	})
+}
+
+func TestWorkflowUpdateReturnsTheVersionItWrote(t *testing.T) {
+	f := okAgentFixture(t)
+	ctx := context.Background()
+	for round := int32(1); round <= 8; round += 2 {
+		var wg sync.WaitGroup
+		var mine *workflow.WorkflowResponse
+		var mineErr, theirsErr error
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			mine, mineErr = f.svc.UpdateWorkflow(ctx, f.ownerID, f.workflowID, round, renamedDefinition(f, "mine"))
+		}()
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 200; i++ {
+				_, theirsErr = f.svc.UpdateWorkflow(ctx, f.ownerID, f.workflowID, round+1, renamedDefinition(f, "theirs"))
+				if theirsErr == nil {
+					return
+				}
+			}
+		}()
+		wg.Wait()
+		require.NoError(t, mineErr)
+		require.NoError(t, theirsErr)
+		require.EqualValues(t, round+1, mine.Version)
+		require.Equal(t, "mine", mine.Nodes[0].Key)
+	}
+}
+
+func TestWorkflowRunAdmissionHoldsTheWorkflowUntilTheRunIsCreated(t *testing.T) {
+	f := okAgentFixture(t)
+	dropQueuedWorkflowRuns(t, f)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	gate, err := f.pool.Begin(ctx)
+	require.NoError(t, err)
+	defer func() { _ = gate.Rollback(context.Background()) }()
+	_, err = gate.Exec(ctx, `SELECT 1 FROM workflow_admission WHERE singleton FOR UPDATE`)
+	require.NoError(t, err)
+
+	runDone := make(chan error, 1)
+	var run *workflow.WorkflowRunResponse
+	go func() {
+		var runErr error
+		run, runErr = f.svc.StartWorkflowRun(ctx, f.ownerID, f.workflowID, &workflow.RunWorkflowRequest{ExpectedCurrentVersion: 1})
+		runDone <- runErr
+	}()
+	require.Eventually(t, func() bool {
+		var waiting int
+		_ = f.pool.QueryRow(ctx, `
+			SELECT count(*) FROM pg_stat_activity
+			WHERE wait_event_type = 'Lock' AND query LIKE '%INSERT INTO workflow_runs%'
+		`).Scan(&waiting)
+		return waiting > 0
+	}, 5*time.Second, 20*time.Millisecond, "the run waits on admission while holding the workflow")
+
+	saveDone := make(chan error, 1)
+	go func() {
+		_, saveErr := f.svc.UpdateWorkflow(ctx, f.ownerID, f.workflowID, 1, renamedDefinition(f, "renamed"))
+		saveDone <- saveErr
+	}()
+	select {
+	case err := <-saveDone:
+		t.Fatalf("the save finished while the run was being admitted: %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+
+	require.NoError(t, gate.Commit(ctx))
+	select {
+	case err := <-runDone:
+		require.NoError(t, err)
+	case <-ctx.Done():
+		t.Fatal("the run did not finish")
+	}
+	select {
+	case err := <-saveDone:
+		require.NoError(t, err)
+	case <-ctx.Done():
+		t.Fatal("the save did not finish")
+	}
+	got, err := f.svc.GetWorkflowRun(context.Background(), f.ownerID, uuid.MustParse(run.ID))
+	require.NoError(t, err)
+	require.EqualValues(t, 1, got.WorkflowVersion)
 }

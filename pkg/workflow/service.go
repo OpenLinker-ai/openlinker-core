@@ -120,6 +120,7 @@ func (s *Service) CreateWorkflow(ctx context.Context, userID uuid.UUID, req *Cre
 		return nil, httpx.Internal("workflow 存储未配置")
 	}
 	var workflowID uuid.UUID
+	var written workflowVersionDefinition
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		created, err := s.queries.WithTx(tx).CreateWorkflow(ctx, db.CreateWorkflowParams{
 			UserID:      userID,
@@ -131,12 +132,16 @@ func (s *Service) CreateWorkflow(ctx context.Context, userID uuid.UUID, req *Cre
 			return err
 		}
 		workflowID = created.ID
-		return writeWorkflowVersion(ctx, tx, created.ID, userID, def)
+		if err := writeWorkflowVersion(ctx, tx, created.ID, userID, def); err != nil {
+			return err
+		}
+		written, err = loadWorkflowVersion(ctx, tx, created.ID, nil)
+		return err
 	})
 	if err != nil {
 		return nil, workflowWriteError(err, "workflow.CreateWorkflow", workflowID)
 	}
-	return s.GetWorkflow(ctx, userID, workflowID)
+	return s.workflowResponseForVersion(written), nil
 }
 
 func (s *Service) GetWorkflow(ctx context.Context, userID, workflowID uuid.UUID) (*WorkflowResponse, error) {

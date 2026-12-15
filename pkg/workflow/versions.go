@@ -340,6 +340,7 @@ func (s *Service) UpdateWorkflow(ctx context.Context, userID, workflowID uuid.UU
 	if err != nil {
 		return nil, err
 	}
+	var written workflowVersionDefinition
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		var owner uuid.UUID
 		var status string
@@ -362,12 +363,17 @@ func (s *Service) UpdateWorkflow(ctx context.Context, userID, workflowID uuid.UU
 			e.Details = map[string]any{"current_version": current}
 			return e
 		}
-		return writeWorkflowVersion(ctx, tx, workflowID, userID, def)
+		if err := writeWorkflowVersion(ctx, tx, workflowID, userID, def); err != nil {
+			return err
+		}
+		var readErr error
+		written, readErr = loadWorkflowVersion(ctx, tx, workflowID, nil)
+		return readErr
 	})
 	if err != nil {
 		return nil, workflowWriteError(err, "workflow.UpdateWorkflow", workflowID)
 	}
-	return s.GetWorkflow(ctx, userID, workflowID)
+	return s.workflowResponseForVersion(written), nil
 }
 
 // DuplicateWorkflow creates a new workflow whose version 1 copies the
