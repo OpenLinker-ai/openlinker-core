@@ -2,6 +2,8 @@ package db
 
 import (
 	"context"
+	"errors"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -47,6 +49,62 @@ func TestHasActiveRuntimeSessionForAgentUsesDurableSupportedTruth(t *testing.T) 
 	}
 }
 
+func TestAgentSessionFeatureCountsShareTheDurableTruth(t *testing.T) {
+	agentIDs := []uuid.UUID{uuid.New(), uuid.New()}
+	unavailable := errors.New("database is away")
+	dbtx := &signalQueryDBTX{queryFailure: unavailable}
+	counts, err := New(dbtx).ListAgentSessionFeatureCounts(context.Background(), ListAgentSessionFeatureCountsParams{
+		AgentIDs: agentIDs, Feature: "session_isolation.v1",
+	})
+	if !errors.Is(err, unavailable) || counts != nil {
+		t.Fatalf("ListAgentSessionFeatureCounts = %#v, %v", counts, err)
+	}
+	requireSignalQueryName(t, dbtx.querySQL, "ListAgentSessionFeatureCounts")
+	if !reflect.DeepEqual(dbtx.queryArgs, []any{agentIDs, "session_isolation.v1"}) {
+		t.Fatalf("ListAgentSessionFeatureCounts args = %#v", dbtx.queryArgs)
+	}
+	source, err := os.ReadFile("../queries/runtime_nodes.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	normalize := func(statement string) string {
+		return strings.Join(strings.Fields(statement), "")
+	}
+	documented := func(name string) string {
+		_, rest, found := strings.Cut(string(source), "-- name: "+name+"\n")
+		if !found {
+			t.Fatalf("no query %s", name)
+		}
+		for strings.HasPrefix(rest, "--") {
+			_, rest, _ = strings.Cut(rest, "\n")
+		}
+		statement, _, _ := strings.Cut(rest, ";")
+		return normalize(statement)
+	}
+	implemented := func(statement string) string {
+		_, body, _ := strings.Cut(statement, "\n")
+		return normalize(body)
+	}
+	if got, want := implemented(hasActiveRuntimeSessionForAgent), documented("HasActiveRuntimeSessionForAgent :one"); got != want {
+		t.Fatalf("HasActiveRuntimeSessionForAgent differs from its query file:\n%s\n%s", got, want)
+	}
+	if got, want := implemented(dbtx.querySQL), documented("ListAgentSessionFeatureCounts :many"); got != want {
+		t.Fatalf("ListAgentSessionFeatureCounts differs from its query file:\n%s\n%s", got, want)
+	}
+	truth := func(statement, agent string) string {
+		_, rest, found := strings.Cut(statement, "FROMruntime_sessionss")
+		filter, _, closed := strings.Cut(rest, "attachment.detached_atISNULL)")
+		if !found || !closed || strings.Count(filter, "s.agent_id="+agent) != 1 {
+			t.Fatalf("no session filter for %s in %s", agent, statement)
+		}
+		return strings.Replace(filter, "s.agent_id="+agent, "s.agent_id=AGENT", 1)
+	}
+	one, many := truth(implemented(hasActiveRuntimeSessionForAgent), "$1"), truth(implemented(dbtx.querySQL), "a.id")
+	if one != many {
+		t.Fatalf("session filters differ:\n%s\n%s", many, one)
+	}
+}
+
 func TestRetryRuntimeSignalSchedulesWithDatabaseClock(t *testing.T) {
 	now := time.Date(2026, 7, 12, 1, 0, 0, 0, time.UTC)
 	id, agentID, owner := uuid.New(), uuid.New(), uuid.New()
@@ -84,14 +142,19 @@ type signalQueryDBTX struct {
 	queryRowSQL  string
 	queryRowArgs []any
 	row          pgx.Row
+	querySQL     string
+	queryArgs    []any
+	queryFailure error
 }
 
 func (*signalQueryDBTX) Exec(context.Context, string, ...interface{}) (pgconn.CommandTag, error) {
 	return pgconn.CommandTag{}, nil
 }
 
-func (*signalQueryDBTX) Query(context.Context, string, ...interface{}) (pgx.Rows, error) {
-	return nil, nil
+func (f *signalQueryDBTX) Query(_ context.Context, sql string, args ...interface{}) (pgx.Rows, error) {
+	f.querySQL = sql
+	f.queryArgs = append([]any(nil), args...)
+	return nil, f.queryFailure
 }
 
 func (f *signalQueryDBTX) QueryRow(_ context.Context, sql string, args ...interface{}) pgx.Row {

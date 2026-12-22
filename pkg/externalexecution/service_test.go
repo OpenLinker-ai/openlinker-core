@@ -100,6 +100,46 @@ func TestValidateTargetChecksListingInputAgainstAgentCapability(t *testing.T) {
 	}
 }
 
+func TestValidateTargetReportsSessionIsolationOnlyForExecutableTargets(t *testing.T) {
+	ownerID, targetID := uuid.New(), uuid.New()
+	hash, err := executioncontract.AgentHash(executioncontract.Agent{ID: "workflow-isolation", ConnectionMode: "runtime"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	validate := func(svc *Service, targetType string) *TargetValidationResponse {
+		t.Helper()
+		resp, err := svc.ValidateTarget(context.Background(), testPrincipal(ownerID), &TargetValidationRequest{
+			TargetType: targetType, TargetID: targetID.String(),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+	for _, status := range []string{"reported", "not_reported", "unknown", "not_applicable"} {
+		agents := callableAgent(targetID)
+		agents.response.SessionIsolation = status
+		workflows := &fakeWorkflowService{validation: &WorkflowTargetValidation{
+			Executable: true, TargetName: "Workflow", ContractHash: hash, SessionIsolation: status,
+		}}
+		svc := NewService(agents, &fakeRuntimeService{}, workflows, newMemoryStore(ownerID))
+		if resp := validate(svc, TargetTypeAgent); !resp.Executable || resp.SessionIsolation != status {
+			t.Fatalf("Agent target = %#v, want %s", resp, status)
+		}
+		if resp := validate(svc, TargetTypeWorkflow); !resp.Executable || resp.SessionIsolation != status {
+			t.Fatalf("Workflow target = %#v, want %s", resp, status)
+		}
+		agents.response.Visibility = "private"
+		if resp := validate(svc, TargetTypeAgent); resp.Executable || resp.SessionIsolation != "" {
+			t.Fatalf("unavailable Agent target = %#v", resp)
+		}
+		workflows.validation.Executable, workflows.validation.UnavailableReason, workflows.validation.ContractHash = false, "not_active", ""
+		if resp := validate(svc, TargetTypeWorkflow); resp.Executable || resp.SessionIsolation != "" {
+			t.Fatalf("unavailable Workflow target = %#v", resp)
+		}
+	}
+}
+
 func TestStartExecutionIsIdempotentAndRejectsSemanticReuse(t *testing.T) {
 	requestID, actorID, ownerID, targetID, runID := uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
 	agents := callableAgent(targetID)

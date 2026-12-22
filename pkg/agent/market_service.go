@@ -280,6 +280,7 @@ func (s *MarketService) detailResponseFromSlugRow(ctx context.Context, r db.GetA
 		ConnectionMode:    r.ConnectionMode,
 		MCPToolName:       r.MCPToolName,
 		Availability:      s.agentAvailability(ctx, r.ID, r.ConnectionMode),
+		SessionIsolation:  currentAgentSessionIsolation(ctx, s.queries, r.ID, r.ConnectionMode),
 	}
 	if r.CertifiedAt != nil {
 		s := r.CertifiedAt.UTC().Format(time.RFC3339)
