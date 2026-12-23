@@ -718,6 +718,18 @@ func (s *Service) ListMyAgentsPage(ctx context.Context, creatorID uuid.UUID, opt
 	for i := range rows {
 		out = append(out, s.agentListRowToResponse(&rows[i]))
 	}
+	if s.agentPresenceEnabled() {
+		targets := make([]connectionStateTarget, 0, len(out))
+		for i := range out {
+			item := &out[i]
+			targets = append(targets, connectionStateTarget{
+				agentID:        rows[i].ID,
+				connectionMode: item.ConnectionMode,
+				assign:         func(state string) { item.ConnectionState = state },
+			})
+		}
+		attachConnectionStates(ctx, s.queries, targets)
+	}
 	return &AgentListResponse{
 		Items:  out,
 		Total:  total,
@@ -748,6 +760,13 @@ func (s *Service) GetMyAgent(ctx context.Context, agentID, creatorID uuid.UUID) 
 		return nil, httpx.Internal("查询 Agent 失败")
 	}
 	resp := s.toAgentResponseWithReadiness(ctx, &a)
+	if s.agentPresenceEnabled() {
+		attachConnectionStates(ctx, s.queries, []connectionStateTarget{{
+			agentID:        a.ID,
+			connectionMode: a.ConnectionMode,
+			assign:         func(state string) { resp.ConnectionState = state },
+		}})
+	}
 	return &resp, nil
 }
 

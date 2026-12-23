@@ -7,6 +7,29 @@ runtime protocol, and migration contract are declared stable.
 
 ## Unreleased
 
+### Agent presence and notifications
+
+- `AGENT_PRESENCE_ENABLED` (default `false`) turns on four things: a
+  `connection_state` (`available`, `full`, `draining`, `offline`) on Runtime
+  Agents in the Agent detail and list responses; a `waiting_reason` in the
+  first dispatch event of a Run, in the creation response and in the Run
+  detail; a per-Agent `offline_wait_seconds` (default 600, 60 to 86400) used
+  as the dispatch window only when an asynchronous `POST /api/v1/runs` finds
+  the Agent offline; and an `agent_run_waiting` notification for the Agent's
+  creator when someone else waits for the offline Agent.
+- New routes, registered only while the switch is on:
+  `GET` and `PUT /api/v1/creator/agents/:id/owner-settings`,
+  `GET /api/v1/notifications` and `POST /api/v1/notifications/:id/read`. The
+  notification routes accept a web login only.
+- Migration `109` adds `agent_owner_settings` and `notifications` and a
+  trigger that mirrors every availability alert into one notification by alert
+  id, including alerts written by older Core releases; existing alerts are
+  backfilled. No existing table gains a column and the Runtime schema contract
+  stays at `100`.
+- With the switch off, existing responses, events, windows and routes are
+  unchanged; `/.well-known/openlinker.json` gains `features.agent_presence`.
+  See `docs/agent-presence.md`.
+
 ### Registry catalog
 
 - Optional `CATALOG_REGISTRIES` connects Core to openlinker-registry

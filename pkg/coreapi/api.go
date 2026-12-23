@@ -31,6 +31,7 @@ import (
 	corellm "github.com/OpenLinker-ai/openlinker-core/pkg/llm"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/mcp"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/mcpbinding"
+	"github.com/OpenLinker-ai/openlinker-core/pkg/notification"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/registry"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/registryprojection"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/runtime"
@@ -97,6 +98,7 @@ func RegisterRuntimeAttachOnly(
 	opts Options,
 ) *Services {
 	_ = rootCtx // Kept in the signature to make the lifecycle boundary explicit.
+	cfg = runtimeAttachOnlyConfig(cfg)
 	e.GET(
 		"/.well-known/openlinker.json",
 		discovery.ServeOpenLinkerManifestWithRuntimeTransportPolicy(
@@ -138,6 +140,15 @@ func RegisterRuntimeAttachOnly(
 	}
 }
 
+func runtimeAttachOnlyConfig(cfg *config.Config) *config.Config {
+	if cfg == nil {
+		return nil
+	}
+	restricted := *cfg
+	restricted.AgentPresenceEnabled = false
+	return &restricted
+}
+
 // Register mounts all core-owned HTTP routes and starts core-owned workers.
 func Register(rootCtx context.Context, e *echo.Echo, pool *pgxpool.Pool, cfg *config.Config, opts Options) *Services {
 	e.GET("/.well-known/openlinker.json", discovery.ServeOpenLinkerManifest(cfg))
@@ -172,6 +183,7 @@ func Register(rootCtx context.Context, e *echo.Echo, pool *pgxpool.Pool, cfg *co
 	runUpdates := runtime.NewRunUpdateHub(eventWake)
 
 	agentMarketSvc := agent.NewMarketService(pool)
+	agentMarketSvc.SetAgentPresenceEnabled(cfg.AgentPresenceOn())
 	agentMarketHandler := agent.NewMarketHandler(agentMarketSvc)
 	agentMarketHandler.Register(api)
 	agentMarketHandler.RegisterProtected(api, jwtMiddleware)
@@ -182,6 +194,10 @@ func Register(rootCtx context.Context, e *echo.Echo, pool *pgxpool.Pool, cfg *co
 	agentHandler.RegisterProtected(api, jwtMiddleware)
 	if opts.AdminMiddleware != nil {
 		agentHandler.RegisterAdmin(api, jwtMiddleware, opts.AdminMiddleware)
+	}
+	if cfg.SharedPhaseEndpointsEnabled() {
+		agentHandler.RegisterOwnerSettings(api, jwtMiddleware)
+		notification.NewHandler(notification.NewService(pool)).Register(api, jwtMiddleware)
 	}
 
 	registrationSvc := agent.NewRegistrationService(pool, cfg)

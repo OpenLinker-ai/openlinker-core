@@ -174,6 +174,7 @@ make bootstrap-admin
 - `OAUTH_SESSION_SECRET`
 - `GOOGLE_OAUTH_CLIENT_ID` / `GITHUB_OAUTH_CLIENT_ID`（OAuth 登录）
 - `GOOGLE_OAUTH_CLIENT_SECRET` / `GITHUB_OAUTH_CLIENT_SECRET`
+- `AGENT_PRESENCE_ENABLED` — 默认 `false`；开启后提供 Agent 连接状态、Run 等待原因、每个 Agent 的离线等待时长和通知接口（见 [Agent presence](docs/agent-presence.md)）
 - `ALLOW_LOCAL_HTTP_ENDPOINTS` — 本地开发请设为 `true`
 - `RUNTIME_ENDPOINT_RUN_*` — run 超时 worker 参数
 

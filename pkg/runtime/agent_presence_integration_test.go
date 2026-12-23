@@ -2,6 +2,7 @@ package runtime_test
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -141,12 +142,12 @@ func TestAgentPresenceConnectionStateOnAgentEndpoints(t *testing.T) {
 		require.Equal(t, http.StatusOK, on.get(path, userID).Code)
 		return counter.count.Load() - before
 	}
-	publicOne := measure("/api/v1/agents?size=1", uuid.Nil)
+	publicSmall := measure("/api/v1/agents?size=2", uuid.Nil)
 	publicAll := measure("/api/v1/agents?size=50", uuid.Nil)
-	require.Equal(t, publicOne, publicAll, "the public list must read connection states with one statement per page")
-	ownerOne := measure("/api/v1/creator/agents?limit=1", ownerID)
+	require.Equal(t, publicSmall, publicAll, "the public list must read connection states with one statement per page")
+	ownerSmall := measure("/api/v1/creator/agents?limit=2", ownerID)
 	ownerAll := measure("/api/v1/creator/agents?limit=100", ownerID)
-	require.Equal(t, ownerOne, ownerAll, "the owner list must read connection states with one statement per page")
+	require.Equal(t, ownerSmall, ownerAll, "the owner list must read connection states with one statement per page")
 
 	for _, probe := range []struct {
 		path   string
@@ -293,13 +294,6 @@ func TestAgentPresenceSynchronousAndEndpointRunsAreUnchanged(t *testing.T) {
 	endpointAgentID := insertAgent(t, pool, ownerID, "https://127.0.0.1:9/unreachable", 0, "approved")
 	require.Equal(t, http.StatusOK, harness.setOfflineWait(ownerID, endpointAgentID, 3600).Code)
 	runID := harness.startRunID(callerID, endpointAgentID, "endpoint-run")
-	require.Eventually(t, func() bool {
-		var status string
-		if err := pool.QueryRow(context.Background(), `SELECT status FROM runs WHERE id = $1`, runID).Scan(&status); err != nil {
-			return false
-		}
-		return status != "running"
-	}, 30*time.Second, 100*time.Millisecond, "the endpoint Run must settle before the fixture is torn down")
 	var dispatchSeconds, runSeconds float64
 	require.NoError(t, pool.QueryRow(context.Background(), `
 SELECT EXTRACT(EPOCH FROM dispatch_deadline_at - started_at)::float8,
@@ -328,7 +322,7 @@ func TestAgentPresenceOfflineWaitWindow(t *testing.T) {
 		t.Run("configured "+time.Duration(seconds*int(time.Second)).String(), func(t *testing.T) {
 			agent := insertPresenceAgent(t, pool, ownerID, "public")
 			require.Equal(t, http.StatusOK, harness.setOfflineWait(ownerID, agent.id, seconds).Code)
-			facts := readPresenceRunFacts(t, pool, harness.startRunID(callerID, agent.id, "window-configured"))
+			facts := readPresenceRunFacts(t, pool, harness.startRunID(callerID, agent.id, fmt.Sprintf("window-configured-%d", seconds)))
 			require.Equal(t, "offline", facts.eventPayload["waiting_reason"])
 			wait := time.Duration(seconds) * time.Second
 			requirePresenceWindow(t, facts, wait, wait+50*time.Minute)

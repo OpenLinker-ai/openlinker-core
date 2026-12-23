@@ -98,3 +98,37 @@ func TestAgentPresenceSwitchRejectsInvalidValue(t *testing.T) {
 		t.Fatal("AGENT_PRESENCE_ENABLED=sometimes must fail configuration loading")
 	}
 }
+
+func TestRuntimeAttachOnlyDoesNotAdvertiseAgentPresence(t *testing.T) {
+	cfg, err := loadAgentPresenceConfig(t, "true", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := echo.New()
+	RegisterRuntimeAttachOnly(context.Background(), e, nil, cfg, Options{})
+	if !cfg.AgentPresenceEnabled {
+		t.Fatal("the restricted mode must not change the caller's configuration")
+	}
+	routes := routeSet(e)
+	for _, route := range []string{
+		"GET /api/v1/notifications",
+		"POST /api/v1/notifications/:id/read",
+		"PUT /api/v1/creator/agents/:id/owner-settings",
+		"GET /api/v1/creator/agents/:id/owner-settings",
+	} {
+		if routes[route] {
+			t.Fatalf("attach-only mode must not mount %s", route)
+		}
+	}
+	response := httptest.NewRecorder()
+	e.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/.well-known/openlinker.json", nil))
+	var manifest struct {
+		Features map[string]any `json:"features"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &manifest); err != nil {
+		t.Fatal(err)
+	}
+	if enabled, present := manifest.Features["agent_presence"]; !present || enabled != false {
+		t.Fatalf("attach-only features.agent_presence = %v (present=%t), want false", enabled, present)
+	}
+}

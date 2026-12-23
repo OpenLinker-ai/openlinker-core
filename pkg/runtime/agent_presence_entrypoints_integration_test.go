@@ -19,6 +19,7 @@ import (
 	"github.com/OpenLinker-ai/openlinker-core/pkg/runtime"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/skillpackage"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/task"
+	"github.com/OpenLinker-ai/openlinker-core/pkg/usertoken"
 )
 
 func latestPresenceRun(t *testing.T, pool *pgxpool.Pool, userID, agentID uuid.UUID) uuid.UUID {
@@ -86,9 +87,14 @@ VALUES($1,'{"type":"object","properties":{"text":{"type":"string"}},"additionalP
 			},
 		}})
 		require.NoError(t, err)
-		rec := harness.do(presenceCall{
-			method: http.MethodPost, path: "/api/v1/mcp", token: presenceJWT(t, callerID), body: string(raw),
+		token, err := usertoken.NewService(pool).Create(ctx, callerID, &usertoken.CreateRequest{
+			Name: "presence mcp entry", Scopes: []string{"agents:run", "runs:read"},
 		})
+		require.NoError(t, err)
+		rec := harness.do(presenceCall{
+			method: http.MethodPost, path: "/api/v1/mcp", token: token.PlaintextToken, body: string(raw),
+		})
+		require.NotContains(t, rec.Body.String(), `"isError":true`, rec.Body.String())
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 		requireUnchanged(t, latestPresenceRun(t, pool, callerID, target.id))
 	})
@@ -116,18 +122,35 @@ VALUES ($1,$2,'synthetic task',ARRAY[]::text[],ARRAY[]::text[],$3,$4,clock_times
 			agent.NewService(pool, harness.cfg), svc, agentTargetsOnlyWorkflows{}, externalexecution.NewSQLStore(pool),
 		)
 		schema := json.RawMessage(`{"type":"object","properties":{"text":{"type":"string"}},"additionalProperties":false}`)
+		session := insertPresenceSession(t, pool, target, freePresenceSession())
 		validation, err := external.ValidateTarget(ctx, &externalexecution.Principal{CallerServiceID: "openlinker-cloud", ActorUserID: ownerID},
 			&externalexecution.TargetValidationRequest{TargetType: "agent", TargetID: target.id.String(), InputSchema: schema})
 		require.NoError(t, err)
-		requestID := uuid.NewString()
-		started, err := external.StartExecution(ctx, &externalexecution.Principal{CallerServiceID: "openlinker-cloud", ActorUserID: buyerID},
-			&externalexecution.ExecutionRequest{
-				ExternalRequestID: requestID, TargetType: "agent", TargetID: target.id.String(),
-				Input: map[string]any{"text": "order wait"}, TraceID: "trace-" + requestID[:8],
-				ExpectedContractHash: validation.ContractHash, InputSchema: schema,
-			})
+		require.True(t, validation.Executable, validation.UnavailableReason)
+		order := func() (*externalexecution.ExecutionStartResponse, error) {
+			requestID := uuid.NewString()
+			return external.StartExecution(ctx, &externalexecution.Principal{CallerServiceID: "openlinker-cloud", ActorUserID: buyerID},
+				&externalexecution.ExecutionRequest{
+					ExternalRequestID: requestID, TargetType: "agent", TargetID: target.id.String(),
+					Input: map[string]any{"text": "order wait"}, TraceID: "trace-" + requestID[:8],
+					ExpectedContractHash: validation.ContractHash, InputSchema: schema,
+				})
+		}
+		started, err := order()
 		require.NoError(t, err)
-		requireUnchanged(t, uuid.MustParse(started.ExecutionID))
+		online := readPresenceRunFacts(t, pool, uuid.MustParse(started.ExecutionID))
+		require.Equal(t, "run.dispatch.pending", online.eventType)
+		requirePresenceWindow(t, online, presenceDefaultDispatchWindow, presenceDefaultRunWindow)
+
+		disconnectPresenceSession(t, pool, session)
+		before := countPresenceRuns(t, pool, buyerID)
+		_, err = order()
+		var unavailable *httpx.HTTPError
+		require.ErrorAs(t, err, &unavailable, "a service order to an offline Agent is still rejected")
+		require.Equal(t, before, countPresenceRuns(t, pool, buyerID))
+		for _, item := range listPresenceNotifications(t, pool, ownerID) {
+			require.NotEqual(t, target.id, item.resourceID, "a rejected service order must not notify the owner")
+		}
 	})
 
 	t.Run("direct StartRun callers", func(t *testing.T) {
