@@ -200,7 +200,6 @@ jobs:
     env:
       BASELINE_COMMIT: 148f4709f7c67792af8cc400de751956feaaef41
       COMPAT_ADMIN_DATABASE_URL: postgres://openlinker_test:openlinker_test@localhost:5432/openlinker_compat?sslmode=disable
-      COMPAT_OUTPUT_DIR: ${{ runner.temp }}/baseline-compat
     steps:
       - uses: actions/checkout@v4
         with:
@@ -210,6 +209,8 @@ jobs:
           go-version-file: go.mod
           cache: true
       - name: Run the baseline suites and the baseline api against a database migrated by this commit
+        env:
+          COMPAT_OUTPUT_DIR: ${{ runner.temp }}/baseline-compat
         run: ./scripts/test-baseline-core-compat.sh
       - name: Upload the compatibility evidence
         if: always()
