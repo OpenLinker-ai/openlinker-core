@@ -152,6 +152,23 @@ func forgetMirror(t *testing.T, pool *pgxpool.Pool) {
 	mustExec(t, pool, `DELETE FROM notifications WHERE source_alert_id IS NOT NULL`)
 }
 
+func mirrorContent(t *testing.T, pool *pgxpool.Pool) string {
+	t.Helper()
+	var content *string
+	if err := pool.QueryRow(context.Background(), `
+SELECT string_agg(concat_ws('|', source_alert_id, user_id, kind, resource_type, resource_id, merge_key,
+                            payload::text, occurrence_count, last_occurred_at,
+                            coalesce(read_at::text, 'unread'), created_at), E'\n' ORDER BY source_alert_id)
+FROM notifications
+WHERE source_alert_id IS NOT NULL`).Scan(&content); err != nil {
+		t.Fatal(err)
+	}
+	if content == nil {
+		t.Fatal("no alert is mirrored")
+	}
+	return *content
+}
+
 func requireCompleteMirror(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	if missing := mustCount(t, pool, `
@@ -198,6 +215,7 @@ INSERT INTO agent_availability_alerts (
 	insert(readAlert, agents[0], ownerID, "availability_failed", &readAt, created, created.Add(5*time.Hour))
 	insert(unreadAlert, agents[0], ownerID, "availability_failed", nil, created.Add(6*time.Hour), created.Add(7*time.Hour))
 	insert(recoveredAlert, otherAgents[0], otherOwnerID, "availability_recovered", nil, created.Add(time.Hour), created.Add(time.Hour))
+	writtenByTrigger := mirrorContent(t, pool)
 	forgetMirror(t, pool)
 
 	result, err := alertmirror.Backfill(ctx, pool, alertmirror.Options{})
@@ -208,6 +226,9 @@ INSERT INTO agent_availability_alerts (
 		t.Fatalf("inserted %d notifications, want 3", result.Inserted)
 	}
 	requireCompleteMirror(t, pool)
+	if writtenByBackfill := mirrorContent(t, pool); writtenByBackfill != writtenByTrigger {
+		t.Fatalf("the backfill must write what the trigger writes for the same alerts\ntrigger:\n%s\nbackfill:\n%s", writtenByTrigger, writtenByBackfill)
+	}
 
 	type mirrored struct {
 		userID       uuid.UUID
