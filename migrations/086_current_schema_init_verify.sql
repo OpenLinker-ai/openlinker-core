@@ -373,11 +373,6 @@ BEGIN
           AND trigger_row.tgname = 'agent_availability_alerts_mirror_notification'
           AND trigger_row.tgenabled = 'O'
           AND NOT trigger_row.tgisinternal
-       )
-       OR EXISTS (
-        SELECT 1
-        FROM public.agent_availability_alerts alert
-        WHERE NOT EXISTS (SELECT 1 FROM public.notifications mirrored WHERE mirrored.source_alert_id = alert.id)
        ) THEN
         RAISE EXCEPTION 'Core initializer is missing the notification mirror of availability alerts';
     END IF;

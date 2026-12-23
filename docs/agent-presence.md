@@ -87,7 +87,8 @@ by a trigger on `agent_availability_alerts`, one notification per alert id:
   also when the call is repeated.
 
 Because this is a trigger, alerts written by a Core release that predates the
-feature are mirrored as well. Existing alerts are backfilled by the migration.
+feature are mirrored as well. Alerts that existed before migration `109` are
+mirrored by a separate backfill step, described under "Migration 109" below.
 The mirrored payload holds the alert type, severity, availability status and
 failure count. It never holds the alert's title, message, repair hints or
 `last_error`; the original alert endpoints keep returning those to the owner.
@@ -115,16 +116,49 @@ notification; the lock order is always alert first.
 `POST /api/v1/creator/availability-alerts/:alertID/read` are unchanged in every
 switch state.
 
+## Turning the switch off
+
+Stored settings, notifications and events are kept. A `waiting_reason` that was
+recorded while the switch was on stays in the stored event, and Core leaves it
+out of everything it sends while the switch is off: the Run detail, the event
+list, the event stream, the A2A and MCP event views, and task callback bodies,
+including deliveries that were queued earlier. Turning the switch on again
+shows it again.
+
 ## Migration 109
 
 `109_agent_presence_notifications` adds `agent_owner_settings`,
 `notifications`, the function `notifications_mirror_availability_alert` and
-the trigger `agent_availability_alerts_mirror_notification`, then backfills
-existing alerts. It adds no column to an existing table and changes no
-existing trigger function or constraint. The Runtime schema contract stays at
-`100`.
+the trigger `agent_availability_alerts_mirror_notification`. It adds no column
+to an existing table and changes no existing trigger function or constraint.
+The Runtime schema contract stays at `100`.
+
+The migration is one short transaction and writes no notification. Alerts that
+already exist are mirrored afterwards by a backfill that runs outside the
+migration, so alert writers are not held up while history is copied:
+
+- It inserts the missing notifications in batches of 500 alerts. Each batch is
+  one statement in its own transaction, uses the same value rules as the
+  trigger and skips alerts that already have a notification.
+- It is idempotent and resumable: a run that is interrupted keeps the batches
+  it committed, and the next run continues with what is still missing.
+- Several Core replicas may run it at the same time, and an older Core may
+  keep writing, reading and deleting alerts while it runs. An alert that
+  changes during the backfill is handled by the trigger.
+- `api migrate up` runs it on every invocation once the schema is current, so
+  repeating the command finishes an interrupted backfill. It never leaves a
+  dirty migration state. If the backfill fails, the command exits non-zero and
+  does not print `migrate up: ok`.
+- The API also runs it at startup before the routes on this page are
+  registered. When nothing is missing this is one read. With the switch on, a
+  failure stops startup; with the switch off it is logged and startup
+  continues. The attach-only mode does not run it.
+- It runs whatever the value of `AGENT_PRESENCE_ENABLED`.
+
+`api migrate check` and the schema fingerprint describe the catalog only and do
+not depend on the backfill.
 
 The down script is for disposable databases. It refuses while owner settings
 or notifications that do not come from an alert exist, because dropping them
 would lose data that cannot be rebuilt; alert notifications are rebuilt by the
-backfill when the migration is applied again.
+backfill after the migration is applied again.

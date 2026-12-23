@@ -23,12 +23,15 @@ runtime protocol, and migration contract are declared stable.
   notification routes accept a web login only.
 - Migration `109` adds `agent_owner_settings` and `notifications` and a
   trigger that mirrors every availability alert into one notification by alert
-  id, including alerts written by older Core releases; existing alerts are
-  backfilled. No existing table gains a column and the Runtime schema contract
-  stays at `100`.
+  id, including alerts written by older Core releases. The migration writes no
+  rows; existing alerts are mirrored by a batched, resumable backfill that
+  `api migrate up` runs on every invocation and the API runs at startup. No
+  existing table gains a column and the Runtime schema contract stays at `100`.
 - With the switch off, existing responses, events, windows and routes are
-  unchanged; `/.well-known/openlinker.json` gains `features.agent_presence`.
-  See `docs/agent-presence.md`.
+  unchanged, including for Runs created while it was on: a recorded
+  `waiting_reason` is left out of the event list, the event stream, the A2A and
+  MCP event views and task callback bodies. `/.well-known/openlinker.json`
+  gains `features.agent_presence`. See `docs/agent-presence.md`.
 
 ### Registry catalog
 

@@ -3,6 +3,8 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -158,7 +160,8 @@ func (h *Handler) UpdateOwnerSettings(c echo.Context) error {
 		}
 		return httpx.BadRequest("请求体格式错误")
 	}
-	if decoder.More() {
+	var trailing json.RawMessage
+	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
 		return httpx.BadRequest("请求体格式错误")
 	}
 	svc, ok := h.svc.(ownerSettingsService)

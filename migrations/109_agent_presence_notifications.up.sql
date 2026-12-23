@@ -70,27 +70,4 @@ CREATE TRIGGER agent_availability_alerts_mirror_notification
     AFTER INSERT OR UPDATE ON public.agent_availability_alerts
     FOR EACH ROW EXECUTE FUNCTION public.notifications_mirror_availability_alert();
 
-INSERT INTO public.notifications (
-    user_id, kind, resource_type, resource_id, merge_key, payload,
-    occurrence_count, last_occurred_at, read_at, source_alert_id, created_at
-)
-SELECT alert.creator_id,
-       'agent_' || alert.alert_type,
-       'agent',
-       alert.agent_id,
-       'alert:' || alert.id::text,
-       jsonb_build_object(
-           'alert_type', alert.alert_type,
-           'severity', alert.severity,
-           'availability_status', alert.availability_status,
-           'consecutive_failures', alert.consecutive_failures
-       ),
-       1,
-       CASE WHEN alert.read_at IS NULL THEN alert.updated_at ELSE alert.created_at END,
-       alert.read_at,
-       alert.id,
-       alert.created_at
-FROM public.agent_availability_alerts alert
-ON CONFLICT (source_alert_id) DO NOTHING;
-
 COMMIT;
