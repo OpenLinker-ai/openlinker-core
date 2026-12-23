@@ -280,11 +280,11 @@ func TestCoreFoundationalInitializerContainsPredecessorContracts(t *testing.T) {
 func TestCoreInitializerVerifierCoversCatalogAndSeedState(t *testing.T) {
 	verify := readInitializer(t, "../../migrations/086_current_schema_init_verify.sql")
 	for _, fragment := range []string{
-		"public_tables <> 104",
-		"public_constraints <> 817",
-		"public_indexes <> 333",
-		"public_triggers <> 85",
-		"public_functions <> 79",
+		"public_tables <> 106",
+		"public_constraints <> 829",
+		"public_indexes <> 339",
+		"public_triggers <> 86",
+		"public_functions <> 80",
 		"NOT IN ('schema_migrations', 'schema_migrations_cloud')",
 		"Core initializer built-in skills are incomplete",
 		"Core Runtime schema contract initialization is inconsistent",

@@ -317,20 +317,25 @@ VALUES ($1, $2, 'availability_failed', 'warning', 'degraded', 'alert', 'alert')`
 	if _, err := conn.Exec(ctx, `INSERT INTO agent_owner_settings (agent_id, offline_wait_seconds) VALUES ($1, 900)`, agentID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := conn.Exec(ctx, string(down)); err == nil || !strings.Contains(err.Error(), "owner settings exist") {
-		t.Fatalf("down migration with owner settings: %v", err)
+	refused := func(reason string) {
+		t.Helper()
+		if _, err := conn.Exec(ctx, string(down)); err == nil || !strings.Contains(err.Error(), reason) {
+			t.Fatalf("down migration must refuse because %s: %v", reason, err)
+		}
+		if _, err := conn.Exec(ctx, `ROLLBACK`); err != nil {
+			t.Fatal(err)
+		}
 	}
+	refused("owner settings exist")
 	if _, err := conn.Exec(ctx, `DELETE FROM agent_owner_settings`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := conn.Exec(ctx, `
 INSERT INTO notifications (user_id, kind, resource_type, resource_id, merge_key, payload)
-VALUES ($1, 'agent_run_waiting', 'agent', $2, 'agent:' || $2::text || ':offline', '{"waiting_reason":"offline"}'::jsonb)`, ownerID, agentID); err != nil {
+VALUES ($1, 'agent_run_waiting', 'agent', $2::uuid, 'agent:' || $3::text || ':offline', '{"waiting_reason":"offline"}'::jsonb)`, ownerID, agentID, agentID.String()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := conn.Exec(ctx, string(down)); err == nil || !strings.Contains(err.Error(), "notifications exist") {
-		t.Fatalf("down migration with non-alert notifications: %v", err)
-	}
+	refused("notifications exist")
 	if _, err := conn.Exec(ctx, `DELETE FROM notifications WHERE source_alert_id IS NULL`); err != nil {
 		t.Fatal(err)
 	}

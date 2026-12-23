@@ -226,3 +226,25 @@ not be redistributed, an index on the Registry source, and
 `agent_catalog_sources` for Agents registered from a Registry MCP entry.
 Existing rows keep `NULL` sources and are unchanged. The down script refuses
 while any source record exists.
+
+## Agent presence and notifications (109)
+
+Migration `109` adds `agent_owner_settings` (one row per Agent, created on the
+first owner write) and `notifications`, plus the trigger
+`agent_availability_alerts_mirror_notification` on `agent_availability_alerts`
+and its function. The trigger keeps one notification per alert id, so alerts
+written by a Core release that predates `109` are mirrored too; existing alerts
+are backfilled after the trigger is installed. No existing table gains a
+column and no existing trigger function or constraint changes, so Core
+releases that read these tables with fixed column lists keep working. The
+Runtime schema contract stays at `100` with 13 records.
+
+The down script refuses while `agent_owner_settings` has rows or while
+notifications that do not come from an alert exist. Rollback to the exact `108`
+fingerprint and reapplication are tested.
+
+PostgreSQL 16 measured shape: 106 tables, 829 constraints, 339 indexes,
+86 triggers, 80 functions, 13 Runtime schema records; digest
+`7c3480b9bb47b269d2f9281e27df1596746be6de8919b9f5194c0017ca654ca7`.
+The exact `108` predecessor retains 104/817/333/85 and digest
+`ec366f14eb5007a3b94e0ffffb6623c7e85a88ffce225b5a043583d8e6c91ca7`.
