@@ -82,6 +82,8 @@ jobs:
           grep -q -- '--- PASS: TestRuntimeSignalRetentionIndexRejectsInterruptedBuild ' /tmp/migrationinit.log
           grep -q -- '--- PASS: TestAgentMCPTransportMigrationDefaultsChecksAndGuardedRollback ' /tmp/migrationinit.log
           grep -q -- '--- PASS: TestBrowserObservationMigrationConvergesFromFreshReviewedBridgeAndVersion91/version-100 ' /tmp/migrationinit.log
+          grep -q -- '--- PASS: TestAgentPresenceMigrationBackfillsAlertsAndKeepsExistingObjects ' /tmp/migrationinit.log
+          grep -q -- '--- PASS: TestAgentPresenceMigrationRollbackAndReapply ' /tmp/migrationinit.log
       - name: Prove CLI authorization against PostgreSQL
         shell: bash
         run: |
@@ -100,6 +102,21 @@ jobs:
           fi
           for name in TestMCPBindingOwnerGrantDispatchAndRevocation TestMCPBindingOfflineQueue TestSkillPlatformClientAuthorityIntegration TestSkillPackageLifecycle TestSkillPackageOfflineQueue TestSkillPackageBindingConcurrency TestSkillPackageSessionCompatibility TestSkillPackagePublicationAndImport TestAgentScopedMCPEndpoint TestResourceMetadataPublicationPrivacyAndDirectory TestMCPRuntimeCreatesTrustedConversation TestMCPRuntimeReplaysPreContextIdentity TestMCPConversationDefaultsPreserveOtherEntrypoints TestMCPRuntimeConcurrentContextCreation TestEntrypointsWithoutConversationReceiveCoreOwnedContext TestHostedServiceOrderRuntimeRunReceivesCoreOwnedContext TestPrivateTaskRunsReceiveIndependentCoreOwnedContexts TestRuntimeDeadLetterReplayIsAppendOnlyAndIdempotent TestRuntimeDeadLetterReplayKeepsExplicitContextInput; do
             grep -q -- "--- PASS: ${name} " /tmp/resource-contracts.log
+          done
+
+      - name: Prove Agent presence, waiting reasons, offline window and notifications against PostgreSQL
+        shell: bash
+        run: |
+          set -euo pipefail
+          names="TestAgentPresenceConnectionStates TestAgentPresenceConnectionStateOnAgentEndpoints TestAgentPresenceWaitingReasons TestAgentPresenceSynchronousAndEndpointRunsAreUnchanged TestAgentPresenceOfflineWaitWindow TestAgentPresenceIdempotentRetry TestAgentPresenceSwitchOffIsUnchanged TestAgentPresenceOtherEntrypointsKeepWindows TestAgentPresenceReplayKeepsItsRules TestAgentPresenceKeepsBrowserAndSkillAdmission TestNotificationsMirrorAvailabilityAlerts TestNotificationsMergeWaitingRuns TestNotificationEndpoints TestAgentOwnerSettingsEndpoint TestAvailabilityAlertStatementsMatchTheBaselineProgram TestBaselineAlertStatementsProduceNotifications TestRegisterMountsSharedPhaseRoutesOnlyWhenAgentPresenceIsEnabled TestAgentPresenceSwitchRejectsInvalidValue TestManifestFeaturesDefaultToOff"
+          pattern="^($(echo "$names" | tr ' ' '|'))$"
+          go test -p 1 -race -v ./pkg/runtime ./pkg/db/generated ./pkg/coreapi ./pkg/discovery -run "$pattern" -count=1 -timeout=15m | tee /tmp/agent-presence.log
+          if grep -q -- '--- SKIP:' /tmp/agent-presence.log; then
+            echo "Agent presence PostgreSQL contracts must not skip" >&2
+            exit 1
+          fi
+          for name in $names; do
+            grep -q -- "--- PASS: ${name} " /tmp/agent-presence.log
           done
 
       - name: Prove dispatch without a compensation worker

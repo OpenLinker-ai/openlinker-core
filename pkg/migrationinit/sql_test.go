@@ -22,6 +22,8 @@ func TestCoreMigrationDirectoryContainsCurrentInitializerAndSupportedForwardMigr
 		"101_runtime_signal_outbox_retention.up.sql":   true,
 		"101_runtime_signal_outbox_retention.down.sql": true,
 		"100_runtime_mtls_transition.up.sql":           true,
+		"109_agent_presence_notifications.up.sql":      true,
+		"109_agent_presence_notifications.down.sql":    true,
 		"108_registry_projection.up.sql":               true,
 		"108_registry_projection.down.sql":             true,
 		"107_registry_catalog_sources.up.sql":          true,

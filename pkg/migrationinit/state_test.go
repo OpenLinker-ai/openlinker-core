@@ -14,6 +14,10 @@ func TestValidateCoreUp(t *testing.T) {
 	}{
 		{name: "fresh", snapshot: Snapshot{}},
 		{name: "current", snapshot: currentCoreSnapshot(), wantNoop: true},
+		{name: "agent presence predecessor", snapshot: agentPresencePredecessorCoreSnapshot()},
+		{name: "agent presence predecessor drift", snapshot: withCoreDigest(agentPresencePredecessorCoreSnapshot(), "wrong"), wantError: "fingerprint mismatch"},
+		{name: "current version with agent presence predecessor shape", snapshot: withCoreShape(currentCoreSnapshot(), agentPresencePredecessorCoreSnapshot().CoreShape), wantError: "fingerprint mismatch"},
+		{name: "agent presence predecessor with current shape", snapshot: withCoreState(currentCoreSnapshot(), MigrationTableState{Exists: true, Rows: 1, Version: 108}), wantError: "fingerprint mismatch"},
 		{name: "registry projection predecessor", snapshot: registryProjectionPredecessorCoreSnapshot()},
 		{name: "registry projection predecessor drift", snapshot: withCoreDigest(registryProjectionPredecessorCoreSnapshot(), "wrong"), wantError: "fingerprint mismatch"},
 		{name: "current version with registry projection predecessor shape", snapshot: withCoreShape(currentCoreSnapshot(), registryProjectionPredecessorCoreSnapshot().CoreShape), wantError: "fingerprint mismatch"},
@@ -215,6 +219,18 @@ func workflowRevisionPredecessorCoreSnapshot() Snapshot {
 	s.CoreShape.Indexes = 322
 	s.NonBookkeepingObjects = 96
 	s.CoreShape.Triggers = 80
+	return s
+}
+
+func agentPresencePredecessorCoreSnapshot() Snapshot {
+	s := currentCoreSnapshot()
+	s.Core.Version = 108
+	s.CoreShape.Digest = "ec366f14eb5007a3b94e0ffffb6623c7e85a88ffce225b5a043583d8e6c91ca7"
+	s.CoreShape.Tables = 104
+	s.CoreShape.Constraints = 817
+	s.CoreShape.Indexes = 333
+	s.CoreShape.Triggers = 85
+	s.NonBookkeepingObjects = 104
 	return s
 }
 
