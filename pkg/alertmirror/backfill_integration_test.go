@@ -394,6 +394,7 @@ func TestBackfillToleratesAlertWritersAndDeletes(t *testing.T) {
 	live, doomed := agents[:80], agents[80:]
 	stop := make(chan struct{})
 	writerDone := make(chan error, 1)
+	var written atomic.Int64
 	go func() {
 		step := 0
 		for {
@@ -423,16 +424,31 @@ WHERE id = $1 AND creator_id = $2`, alerts[(step/3)%len(live)], ownerID)
 				return
 			}
 			step++
+			written.Add(1)
 		}
 	}()
+	for deadline := time.Now().Add(10 * time.Second); written.Load() < 9; {
+		if time.Now().After(deadline) {
+			t.Fatal("the alert writer did not start")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	writtenBefore := written.Load()
 
 	result, backfillErr := alertmirror.Backfill(ctx, pool, alertmirror.Options{BatchSize: 3})
+	writtenDuring := written.Load() - writtenBefore
 	close(stop)
 	if err := <-writerDone; err != nil {
 		t.Fatalf("an alert writer failed while the backfill was running: %v", err)
 	}
 	if backfillErr != nil {
 		t.Fatalf("the backfill failed while alerts were written and deleted: %+v %v", result, backfillErr)
+	}
+	if writtenDuring < 3 {
+		t.Fatalf("only %d alert writes overlapped the backfill; the test did not exercise concurrency", writtenDuring)
+	}
+	if result.Batches < 20 {
+		t.Fatalf("the backfill ran %d batches; the fixture is too small to overlap writers", result.Batches)
 	}
 	if _, err := alertmirror.Backfill(ctx, pool, alertmirror.Options{BatchSize: 50}); err != nil {
 		t.Fatal(err)
