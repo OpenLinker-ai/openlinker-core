@@ -79,18 +79,37 @@ func TestBaselineAlertStatementsProduceNotifications(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer pool.Close()
+	t.Cleanup(pool.Close)
 
 	ownerID, agentID := uuid.New(), uuid.New()
 	suffix := ownerID.String()[:8]
+	t.Cleanup(func() {
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cleanupCancel()
+		for _, cleanup := range []struct {
+			statement string
+			id        uuid.UUID
+		}{
+			{`DELETE FROM agents WHERE id = $1`, agentID},
+			{`DELETE FROM users WHERE id = $1`, ownerID},
+		} {
+			if _, err := pool.Exec(cleanupCtx, cleanup.statement, cleanup.id); err != nil {
+				t.Errorf("cleanup %q: %v", cleanup.statement, err)
+			}
+		}
+		var left int
+		if err := pool.QueryRow(cleanupCtx, `
+SELECT (SELECT count(*) FROM notifications WHERE user_id = $1)
+     + (SELECT count(*) FROM agent_availability_alerts WHERE creator_id = $1)
+     + (SELECT count(*) FROM agents WHERE creator_id = $1)
+     + (SELECT count(*) FROM users WHERE id = $1)`, ownerID).Scan(&left); err != nil || left != 0 {
+			t.Errorf("cleanup left %d rows behind: %v", left, err)
+		}
+	})
 	if _, err := pool.Exec(ctx, `INSERT INTO users (id, email, password_hash, display_name, is_creator)
 VALUES ($1, $2, 'hash', 'Baseline alert owner', TRUE)`, ownerID, "baseline-alert-"+suffix+"@example.test"); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
-		_, _ = pool.Exec(context.Background(), `DELETE FROM agents WHERE id = $1`, agentID)
-		_, _ = pool.Exec(context.Background(), `DELETE FROM users WHERE id = $1`, ownerID)
-	})
 	if _, err := pool.Exec(ctx, `INSERT INTO agents (id, creator_id, slug, name, description, endpoint_url, price_per_call_cents)
 VALUES ($1, $2, $3, 'Baseline alert agent', 'fixture', 'https://example.test/baseline-alert', 0)`,
 		agentID, ownerID, "baseline-alert-"+suffix); err != nil {

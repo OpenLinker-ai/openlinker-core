@@ -408,3 +408,30 @@ func TestAgentMCPTransportMigrationIsBoundedAndGuarded(t *testing.T) {
 		t.Fatalf("102 rollback must bound its lock wait:\n%s", down)
 	}
 }
+
+func TestAgentPresenceMigrationIsSchemaOnly(t *testing.T) {
+	up := readInitializer(t, "../../migrations/109_agent_presence_notifications.up.sql")
+	for _, fragment := range []string{
+		"SET LOCAL lock_timeout = '5s'",
+		"CREATE TABLE public.agent_owner_settings",
+		"CREATE TABLE public.notifications",
+		"CREATE FUNCTION public.notifications_mirror_availability_alert()",
+		"CREATE TRIGGER agent_availability_alerts_mirror_notification",
+	} {
+		if !strings.Contains(up, fragment) {
+			t.Fatalf("109 up migration missing %q", fragment)
+		}
+	}
+	for _, forbidden := range []string{
+		"FROM public.agent_availability_alerts",
+		"ON CONFLICT (source_alert_id) DO NOTHING",
+	} {
+		if strings.Contains(up, forbidden) {
+			t.Fatalf("109 up migration must not backfill inside its transaction; found %q", forbidden)
+		}
+	}
+	verify := readInitializer(t, "../../migrations/086_current_schema_init_verify.sql")
+	if strings.Contains(verify, "FROM public.agent_availability_alerts") {
+		t.Fatal("the catalog verifier must not depend on the backfill having finished")
+	}
+}

@@ -378,6 +378,22 @@ func TestAgentOwnerSettingsEndpoint(t *testing.T) {
 	require.Contains(t, []int{http.StatusBadRequest, http.StatusUnprocessableEntity}, put(ownerJWT, `not json`))
 	value, _ := stored()
 	require.Equal(t, 86400, value, "a rejected write stores nothing")
+	for _, malformed := range []string{
+		`{"offline_wait_seconds":900}]`,
+		`{"offline_wait_seconds":900}}`,
+		`{"offline_wait_seconds":900} trailing`,
+		`{"offline_wait_seconds":900}{"offline_wait_seconds":1200}`,
+		`{"offline_wait_seconds":900} {}`,
+		`{"offline_wait_seconds":900},`,
+		`[{"offline_wait_seconds":900}]`,
+	} {
+		rec := harness.do(presenceCall{method: http.MethodPut, path: path, token: ownerJWT, body: malformed})
+		require.Equal(t, http.StatusBadRequest, rec.Code, "body %q: %s", malformed, rec.Body.String())
+		value, _ = stored()
+		require.Equal(t, 86400, value, "body %q must leave the previous setting", malformed)
+	}
+	accepted := harness.do(presenceCall{method: http.MethodPut, path: path, token: ownerJWT, body: "  {\"offline_wait_seconds\":86400}\n\t "})
+	require.Equal(t, http.StatusOK, accepted.Code, "surrounding whitespace is still valid JSON: %s", accepted.Body.String())
 
 	require.Equal(t, http.StatusNotFound, put(presenceJWT(t, strangerID), map[string]any{"offline_wait_seconds": 900}))
 	require.Equal(t, http.StatusNotFound, harness.get(path, strangerID).Code)

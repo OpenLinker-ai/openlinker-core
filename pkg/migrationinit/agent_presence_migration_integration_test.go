@@ -87,7 +87,7 @@ func catalogObjectOwners(definitions map[string]string, kind string) []string {
 	return out
 }
 
-func TestAgentPresenceMigrationBackfillsAlertsAndKeepsExistingObjects(t *testing.T) {
+func TestAgentPresenceMigrationInstallsTheMirrorWithoutBackfillAndKeepsExistingObjects(t *testing.T) {
 	baseURL := os.Getenv("TEST_DATABASE_URL")
 	if baseURL == "" {
 		t.Skip("TEST_DATABASE_URL is required")
@@ -208,54 +208,25 @@ INSERT INTO agent_availability_alerts (
 		t.Fatalf("migration 109 added %d triggers and %d functions, want one each: %v", newTriggers, newFunctions, added)
 	}
 
-	type backfilled struct {
-		userID       uuid.UUID
-		kind         string
-		resourceType string
-		resourceID   uuid.UUID
-		count        int
-		readAt       *time.Time
-		createdAt    time.Time
-		lastOccurred time.Time
-		payload      string
-	}
-	read := func(alertID uuid.UUID) backfilled {
-		t.Helper()
-		var item backfilled
-		if err := conn.QueryRow(ctx, `
-SELECT user_id, kind, resource_type, resource_id, occurrence_count, read_at, created_at, last_occurred_at, payload::text
-FROM notifications WHERE source_alert_id = $1`, alertID).Scan(
-			&item.userID, &item.kind, &item.resourceType, &item.resourceID, &item.count,
-			&item.readAt, &item.createdAt, &item.lastOccurred, &item.payload); err != nil {
-			t.Fatalf("alert %s was not backfilled: %v", alertID, err)
-		}
-		return item
-	}
 	var total int
-	if err := conn.QueryRow(ctx, `SELECT count(*) FROM notifications`).Scan(&total); err != nil || total != 3 {
-		t.Fatalf("backfilled %d notifications, want 3: %v", total, err)
+	if err := conn.QueryRow(ctx, `SELECT count(*) FROM notifications`).Scan(&total); err != nil || total != 0 {
+		t.Fatalf("the migration itself must not backfill: %d notifications, %v", total, err)
 	}
-	unread := read(unreadAlert)
-	if unread.userID != firstOwner || unread.kind != "agent_availability_failed" || unread.resourceType != "agent" ||
-		unread.resourceID != firstAgent || unread.count != 1 || unread.readAt != nil ||
-		!unread.createdAt.Equal(created.Add(6*time.Hour)) || !unread.lastOccurred.Equal(created.Add(7*time.Hour)) {
-		t.Fatalf("unread alert backfill = %+v", unread)
+	type mirrored struct {
+		count  int
+		readAt *time.Time
 	}
-	alreadyRead := read(readAlert)
-	if alreadyRead.readAt == nil || !alreadyRead.readAt.Equal(readAt) || alreadyRead.count != 1 ||
-		!alreadyRead.createdAt.Equal(created) || !alreadyRead.lastOccurred.Equal(created) {
-		t.Fatalf("read alert backfill = %+v", alreadyRead)
-	}
-	recovered := read(recoveredAlert)
-	if recovered.userID != secondOwner || recovered.kind != "agent_availability_recovered" || recovered.resourceID != secondAgent {
-		t.Fatalf("recovered alert backfill = %+v", recovered)
-	}
-	for _, item := range []backfilled{unread, alreadyRead, recovered} {
-		for _, marker := range []string{"EXISTING-TITLE", "EXISTING-MESSAGE", "EXISTING-SENSITIVE-ERROR", "EXISTING-HINT"} {
-			if strings.Contains(item.payload, marker) {
-				t.Fatalf("backfilled payload carries %s: %s", marker, item.payload)
-			}
+	read := func(alertID uuid.UUID) (mirrored, bool) {
+		t.Helper()
+		var item mirrored
+		err := conn.QueryRow(ctx, `SELECT occurrence_count, read_at FROM notifications WHERE source_alert_id = $1`, alertID).Scan(&item.count, &item.readAt)
+		if err == pgx.ErrNoRows {
+			return item, false
 		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return item, true
 	}
 
 	if _, err := conn.Exec(ctx, `
@@ -265,11 +236,34 @@ ON CONFLICT (agent_id, alert_type) WHERE read_at IS NULL DO UPDATE
 SET consecutive_failures = EXCLUDED.consecutive_failures, updated_at = NOW()`, firstAgent, firstOwner); err != nil {
 		t.Fatal(err)
 	}
-	if again := read(unreadAlert); again.count != 2 || !again.lastOccurred.After(unread.lastOccurred) {
-		t.Fatalf("a backfilled alert that recurs must update its notification: %+v", again)
+	if recurred, ok := read(unreadAlert); !ok || recurred.count != 1 || recurred.readAt != nil {
+		t.Fatalf("an alert that recurs before the backfill reaches it must get its notification from the trigger: %+v found=%t", recurred, ok)
 	}
-	if err := conn.QueryRow(ctx, `SELECT count(*) FROM notifications`).Scan(&total); err != nil || total != 3 {
-		t.Fatalf("recurrence created a duplicate: %d %v", total, err)
+	if _, err := conn.Exec(ctx, `UPDATE agent_availability_alerts SET read_at = COALESCE(read_at, NOW()), updated_at = NOW() WHERE id = $1`, recoveredAlert); err != nil {
+		t.Fatal(err)
+	}
+	if marked, ok := read(recoveredAlert); !ok || marked.readAt == nil {
+		t.Fatalf("an alert that is read before the backfill reaches it must be mirrored as read: %+v found=%t", marked, ok)
+	}
+	if _, ok := read(readAlert); ok {
+		t.Fatal("an untouched alert is left for the backfill step")
+	}
+	if err := conn.QueryRow(ctx, `SELECT count(*) FROM notifications`).Scan(&total); err != nil || total != 2 {
+		t.Fatalf("the trigger mirrored %d alerts, want the 2 that were written: %v", total, err)
+	}
+	snapshot, err = Inspect(ctx, databaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current, err := snapshot.ValidateCoreUp(); err != nil || !current {
+		t.Fatalf("an incomplete mirror must not change the schema state: current=%v err=%v", current, err)
+	}
+	verify, err := os.ReadFile("../../migrations/086_current_schema_init_verify.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(ctx, string(verify)); err != nil {
+		t.Fatalf("the catalog verifier must pass while the mirror is incomplete: %v", err)
 	}
 }
 
@@ -367,7 +361,10 @@ VALUES ($1, 'agent_run_waiting', 'agent', $2::uuid, 'agent:' || $3::text || ':of
 		t.Fatalf("reapply preflight: noop=%t err=%v", noop, err)
 	}
 	var mirrored int
-	if err := conn.QueryRow(ctx, `SELECT count(*) FROM notifications WHERE source_alert_id IS NOT NULL`).Scan(&mirrored); err != nil || mirrored != 1 {
-		t.Fatalf("reapply must backfill the alert exactly once: %d %v", mirrored, err)
+	if err := conn.QueryRow(ctx, `SELECT count(*) FROM notifications WHERE source_alert_id IS NOT NULL`).Scan(&mirrored); err != nil || mirrored != 0 {
+		t.Fatalf("reapplying the migration must not backfill: %d %v", mirrored, err)
+	}
+	if err := conn.QueryRow(ctx, `SELECT count(*) FROM agent_availability_alerts`).Scan(&alerts); err != nil || alerts != 1 {
+		t.Fatalf("reapply must keep alerts: %d %v", alerts, err)
 	}
 }
