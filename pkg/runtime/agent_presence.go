@@ -18,7 +18,7 @@ const (
 	RunWaitingReasonFull     = "full"
 	RunWaitingReasonDraining = "draining"
 
-	runWaitingReasonPayloadKey = "waiting_reason"
+	runWaitingReasonPayloadKey = agentpresence.WaitingReasonKey
 
 	defaultOfflineWaitWindow     = 10 * time.Minute
 	offlineWaitRunWindowHeadroom = 50 * time.Minute
@@ -98,4 +98,10 @@ func (s *Service) attachRunWaitingReason(ctx context.Context, runID uuid.UUID, r
 		return
 	}
 	resp.WaitingReason = reason
+}
+
+func (s *Service) runEventResponse(event db.RunEvent) RunEventResponse {
+	response := runEventToResponse(event)
+	agentpresence.HideWaitingReason(s.agentPresenceEnabled(), response.EventType, response.Payload)
+	return response
 }

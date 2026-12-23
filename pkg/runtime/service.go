@@ -2304,7 +2304,7 @@ func (s *Service) ListRunEvents(ctx context.Context, userID, runID uuid.UUID, af
 	}
 	resp := make([]RunEventResponse, 0, len(events))
 	for _, event := range events {
-		resp = append(resp, runEventToResponse(event))
+		resp = append(resp, s.runEventResponse(event))
 	}
 	return resp, nil
 }
