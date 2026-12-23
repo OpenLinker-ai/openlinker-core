@@ -181,6 +181,44 @@ jobs:
           done
 
 
+  baseline-compatibility:
+    name: Baseline Core against the candidate schema
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: openlinker_test
+          POSTGRES_PASSWORD: openlinker_test
+          POSTGRES_DB: openlinker_compat
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U openlinker_test -d openlinker_compat"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      BASELINE_COMMIT: 148f4709f7c67792af8cc400de751956feaaef41
+      COMPAT_ADMIN_DATABASE_URL: postgres://openlinker_test:openlinker_test@localhost:5432/openlinker_compat?sslmode=disable
+      COMPAT_OUTPUT_DIR: ${{ runner.temp }}/baseline-compat
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Run the baseline suites and the baseline api against a database migrated by this commit
+        run: ./scripts/test-baseline-core-compat.sh
+      - name: Upload the compatibility evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: baseline-compatibility
+          path: ${{ runner.temp }}/baseline-compat
+          if-no-files-found: error
+
   node-upgrade:
     name: Controlled Node migration, lifecycle and capacity
     runs-on: ubuntu-24.04

@@ -81,6 +81,21 @@ TEST_REDIS_URL=redis://…/0
 Each database must be disposable and at the current schema; the last two are
 truncated and rewritten by the tests that use them.
 
+A migration must keep the previous release working against the new schema.
+`scripts/test-baseline-core-compat.sh` checks that: it exports the baseline
+commit, migrates fresh databases with the current tree, runs the baseline's own
+Run-related suites against them, then builds the baseline `api`, starts it on a
+migrated database and drives an ordinary Run through its HTTP API (create,
+detail, events, completion, idempotent retry, cancel) against a local stub
+endpoint. It fails if any selected test fails or is skipped and writes its
+versions, commands and results to `COMPAT_OUTPUT_DIR`.
+
+```bash
+COMPAT_ADMIN_DATABASE_URL=postgres://…/postgres \
+BASELINE_COMMIT=<commit of the release to stay compatible with> \
+./scripts/test-baseline-core-compat.sh
+```
+
 ## Migrations
 
 - Add forward and rollback migrations together.
