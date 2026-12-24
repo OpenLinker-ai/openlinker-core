@@ -14,6 +14,10 @@ func TestValidateCoreUp(t *testing.T) {
 	}{
 		{name: "fresh", snapshot: Snapshot{}},
 		{name: "current", snapshot: currentCoreSnapshot(), wantNoop: true},
+		{name: "agent presence predecessor", snapshot: agentPresencePredecessorCoreSnapshot()},
+		{name: "agent presence predecessor drift", snapshot: withCoreDigest(agentPresencePredecessorCoreSnapshot(), "wrong"), wantError: "fingerprint mismatch"},
+		{name: "current version with agent presence predecessor shape", snapshot: withCoreShape(currentCoreSnapshot(), agentPresencePredecessorCoreSnapshot().CoreShape), wantError: "fingerprint mismatch"},
+		{name: "agent presence predecessor with current shape", snapshot: withCoreState(currentCoreSnapshot(), MigrationTableState{Exists: true, Rows: 1, Version: CoreAgentPresencePredecessorVersion}), wantError: "fingerprint mismatch"},
 		{name: "registry projection predecessor", snapshot: registryProjectionPredecessorCoreSnapshot()},
 		{name: "registry projection predecessor drift", snapshot: withCoreDigest(registryProjectionPredecessorCoreSnapshot(), "wrong"), wantError: "fingerprint mismatch"},
 		{name: "current version with registry projection predecessor shape", snapshot: withCoreShape(currentCoreSnapshot(), registryProjectionPredecessorCoreSnapshot().CoreShape), wantError: "fingerprint mismatch"},
@@ -98,7 +102,7 @@ func TestValidateCloudUp(t *testing.T) {
 	current := fresh
 	current.Cloud = MigrationTableState{Exists: true, Rows: 1, Version: CloudVersion}
 	current.CloudShape = currentCloudShape()
-	current.NonBookkeepingObjects = 111
+	current.NonBookkeepingObjects = 113
 
 	tests := []struct {
 		name      string
@@ -152,7 +156,7 @@ func currentCoreSnapshot() Snapshot {
 	return Snapshot{
 		Core:                    MigrationTableState{Exists: true, Rows: 1, Version: CoreVersion},
 		CoreShape:               currentCoreShape(),
-		NonBookkeepingObjects:   104,
+		NonBookkeepingObjects:   106,
 		CallbackOwnerIndexValid: true,
 	}
 }
@@ -160,10 +164,10 @@ func currentCoreSnapshot() Snapshot {
 func currentCoreShape() SchemaShape {
 	return SchemaShape{
 		Digest:            CoreSchemaDigest,
-		Tables:            104,
-		Constraints:       817,
-		Indexes:           333,
-		Triggers:          85,
+		Tables:            106,
+		Constraints:       829,
+		Indexes:           339,
+		Triggers:          86,
 		CoreIdentities:    1,
 		RuntimeControls:   1,
 		RuntimeSchemas:    13,
@@ -215,6 +219,18 @@ func workflowRevisionPredecessorCoreSnapshot() Snapshot {
 	s.CoreShape.Indexes = 322
 	s.NonBookkeepingObjects = 96
 	s.CoreShape.Triggers = 80
+	return s
+}
+
+func agentPresencePredecessorCoreSnapshot() Snapshot {
+	s := currentCoreSnapshot()
+	s.Core.Version = CoreAgentPresencePredecessorVersion
+	s.CoreShape.Digest = CoreAgentPresencePredecessorDigest
+	s.CoreShape.Tables = 104
+	s.CoreShape.Constraints = 817
+	s.CoreShape.Indexes = 333
+	s.CoreShape.Triggers = 85
+	s.NonBookkeepingObjects = 104
 	return s
 }
 

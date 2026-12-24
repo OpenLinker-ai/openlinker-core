@@ -22,6 +22,8 @@ func TestCoreMigrationDirectoryContainsCurrentInitializerAndSupportedForwardMigr
 		"101_runtime_signal_outbox_retention.up.sql":   true,
 		"101_runtime_signal_outbox_retention.down.sql": true,
 		"100_runtime_mtls_transition.up.sql":           true,
+		"109_agent_presence_notifications.up.sql":      true,
+		"109_agent_presence_notifications.down.sql":    true,
 		"108_registry_projection.up.sql":               true,
 		"108_registry_projection.down.sql":             true,
 		"107_registry_catalog_sources.up.sql":          true,
@@ -278,11 +280,11 @@ func TestCoreFoundationalInitializerContainsPredecessorContracts(t *testing.T) {
 func TestCoreInitializerVerifierCoversCatalogAndSeedState(t *testing.T) {
 	verify := readInitializer(t, "../../migrations/086_current_schema_init_verify.sql")
 	for _, fragment := range []string{
-		"public_tables <> 104",
-		"public_constraints <> 817",
-		"public_indexes <> 333",
-		"public_triggers <> 85",
-		"public_functions <> 79",
+		"public_tables <> 106",
+		"public_constraints <> 829",
+		"public_indexes <> 339",
+		"public_triggers <> 86",
+		"public_functions <> 80",
 		"NOT IN ('schema_migrations', 'schema_migrations_cloud')",
 		"Core initializer built-in skills are incomplete",
 		"Core Runtime schema contract initialization is inconsistent",
@@ -404,5 +406,32 @@ func TestAgentMCPTransportMigrationIsBoundedAndGuarded(t *testing.T) {
 	}
 	if !strings.Contains(down, "SET LOCAL lock_timeout = '5s'") {
 		t.Fatalf("102 rollback must bound its lock wait:\n%s", down)
+	}
+}
+
+func TestAgentPresenceMigrationIsSchemaOnly(t *testing.T) {
+	up := readInitializer(t, "../../migrations/109_agent_presence_notifications.up.sql")
+	for _, fragment := range []string{
+		"SET LOCAL lock_timeout = '5s'",
+		"CREATE TABLE public.agent_owner_settings",
+		"CREATE TABLE public.notifications",
+		"CREATE FUNCTION public.notifications_mirror_availability_alert()",
+		"CREATE TRIGGER agent_availability_alerts_mirror_notification",
+	} {
+		if !strings.Contains(up, fragment) {
+			t.Fatalf("109 up migration missing %q", fragment)
+		}
+	}
+	for _, forbidden := range []string{
+		"FROM public.agent_availability_alerts",
+		"ON CONFLICT (source_alert_id) DO NOTHING",
+	} {
+		if strings.Contains(up, forbidden) {
+			t.Fatalf("109 up migration must not backfill inside its transaction; found %q", forbidden)
+		}
+	}
+	verify := readInitializer(t, "../../migrations/086_current_schema_init_verify.sql")
+	if strings.Contains(verify, "FROM public.agent_availability_alerts") {
+		t.Fatal("the catalog verifier must not depend on the backfill having finished")
 	}
 }

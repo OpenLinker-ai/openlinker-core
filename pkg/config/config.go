@@ -172,6 +172,16 @@ type Config struct {
 	CatalogRegistries          string `envconfig:"CATALOG_REGISTRIES"`
 	CatalogProjectionRegistry  string `envconfig:"CATALOG_PROJECTION_REGISTRY"`
 	CatalogProjectionPublicURL string `envconfig:"CATALOG_PROJECTION_PUBLIC_URL"`
+
+	AgentPresenceEnabled bool `envconfig:"AGENT_PRESENCE_ENABLED" default:"false"`
+}
+
+func (cfg *Config) AgentPresenceOn() bool {
+	return cfg != nil && cfg.AgentPresenceEnabled
+}
+
+func (cfg *Config) SharedPhaseEndpointsEnabled() bool {
+	return cfg.AgentPresenceOn()
 }
 
 // Load 从环境变量加载配置。

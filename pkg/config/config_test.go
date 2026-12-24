@@ -284,3 +284,33 @@ func TestLoadValidatesCatalogProjection(t *testing.T) {
 		})
 	}
 }
+
+func TestAgentPresenceSwitchAndSharedPhaseEndpoints(t *testing.T) {
+	var absent *Config
+	if absent.AgentPresenceOn() || absent.SharedPhaseEndpointsEnabled() {
+		t.Fatal("a missing configuration must read as switched off")
+	}
+	off := &Config{}
+	if off.AgentPresenceOn() || off.SharedPhaseEndpointsEnabled() {
+		t.Fatal("the zero configuration must keep every phase switched off")
+	}
+	on := &Config{AgentPresenceEnabled: true}
+	if !on.AgentPresenceOn() || !on.SharedPhaseEndpointsEnabled() {
+		t.Fatal("the Agent presence switch must enable the shared endpoints")
+	}
+
+	t.Setenv("DATABASE_URL", "postgres://unused.invalid/openlinker")
+	t.Setenv("JWT_SECRET", "agent-presence-config-test-secret")
+	loaded, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.AgentPresenceEnabled {
+		t.Fatal("AGENT_PRESENCE_ENABLED must default to false")
+	}
+	t.Setenv("AGENT_PRESENCE_ENABLED", "true")
+	loaded, err = Load()
+	if err != nil || !loaded.AgentPresenceEnabled {
+		t.Fatalf("AGENT_PRESENCE_ENABLED=true was not applied: %v", err)
+	}
+}

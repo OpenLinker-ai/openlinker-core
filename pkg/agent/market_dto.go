@@ -20,6 +20,7 @@ type MarketListItem struct {
 	Creator           CreatorMini  `json:"creator"`
 	ConnectionMode    string       `json:"connection_mode"`
 	MCPToolName       *string      `json:"mcp_tool_name,omitempty"`
+	ConnectionState   string       `json:"connection_state,omitempty"`
 	Availability      Availability `json:"availability"`
 	Readiness         Readiness    `json:"readiness"`
 }
@@ -103,6 +104,7 @@ type AgentDetailResponse struct {
 	CertificationStatus string              `json:"certification_status"`
 	ConnectionMode      string              `json:"connection_mode"`
 	MCPToolName         *string             `json:"mcp_tool_name,omitempty"`
+	ConnectionState     string              `json:"connection_state,omitempty"`
 	Availability        Availability        `json:"availability"`
 	Readiness           Readiness           `json:"readiness"`
 	VerifiedSkillCount  int32               `json:"verified_skill_count"`

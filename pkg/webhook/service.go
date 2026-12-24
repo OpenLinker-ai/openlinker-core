@@ -110,6 +110,7 @@ type Service struct {
 	pool                   *pgxpool.Pool
 	httpClient             *http.Client
 	allowLocalHTTP         bool
+	agentPresenceEnabled   bool
 	taskCallbackRunCacheMu sync.Mutex
 	taskCallbackRunCache   map[uuid.UUID]map[string]time.Time // Run → event type → cached miss expiry
 	// taskCallbackCacheGeneration increases whenever cached misses are
@@ -170,16 +171,19 @@ type webhookQueries interface {
 // NewService 构造 Service。
 func NewService(pool *pgxpool.Pool, cfg ...*config.Config) *Service {
 	allowLocalHTTP := false
+	agentPresenceEnabled := false
 	if len(cfg) > 0 && cfg[0] != nil {
 		allowLocalHTTP = cfg[0].AllowLocalHTTPEndpoints
+		agentPresenceEnabled = cfg[0].AgentPresenceOn()
 	}
 	queries := db.New(pool)
 	s := &Service{
-		queries:        queries,
-		effectQueries:  queries,
-		pool:           pool,
-		httpClient:     endpointurl.NewHTTPClient(httpTimeout, allowLocalHTTP),
-		allowLocalHTTP: allowLocalHTTP,
+		queries:              queries,
+		effectQueries:        queries,
+		pool:                 pool,
+		httpClient:           endpointurl.NewHTTPClient(httpTimeout, allowLocalHTTP),
+		allowLocalHTTP:       allowLocalHTTP,
+		agentPresenceEnabled: agentPresenceEnabled,
 	}
 	return s
 }
@@ -864,7 +868,7 @@ func (s *Service) forgetTaskCallbackRunMisses(runID uuid.UUID) {
 }
 
 func (s *Service) enqueueTaskCallbackDelivery(ctx context.Context, sub db.TaskCallbackSubscription, event db.RunEvent) error {
-	payload := taskCallbackPayload(sub, event)
+	payload := s.visibleTaskCallbackPayload(taskCallbackPayload(sub, event))
 	payloadBytes, err := json.Marshal(payload)
 	if err != nil {
 		return err
@@ -986,6 +990,7 @@ func (s *Service) doDeliver(
 func (s *Service) doDeliverWithEvent(
 	ctx context.Context, url, secret string, deliveryID uuid.UUID, payload []byte, eventType string, authScheme, authCredentials *string,
 ) (int, string, error) {
+	payload = s.visibleDeliveryBody(eventType, payload)
 	signature := signPayload(payload, secret)
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(payload))

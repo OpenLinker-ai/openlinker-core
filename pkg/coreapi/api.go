@@ -2,6 +2,7 @@ package coreapi
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -19,6 +20,7 @@ import (
 	"github.com/OpenLinker-ai/openlinker-core/pkg/a2a"
 	coreadmin "github.com/OpenLinker-ai/openlinker-core/pkg/admin"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/agent"
+	"github.com/OpenLinker-ai/openlinker-core/pkg/alertmirror"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/auth"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/catalogregistry"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/config"
@@ -31,6 +33,7 @@ import (
 	corellm "github.com/OpenLinker-ai/openlinker-core/pkg/llm"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/mcp"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/mcpbinding"
+	"github.com/OpenLinker-ai/openlinker-core/pkg/notification"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/registry"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/registryprojection"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/runtime"
@@ -97,6 +100,7 @@ func RegisterRuntimeAttachOnly(
 	opts Options,
 ) *Services {
 	_ = rootCtx // Kept in the signature to make the lifecycle boundary explicit.
+	cfg = runtimeAttachOnlyConfig(cfg)
 	e.GET(
 		"/.well-known/openlinker.json",
 		discovery.ServeOpenLinkerManifestWithRuntimeTransportPolicy(
@@ -138,6 +142,38 @@ func RegisterRuntimeAttachOnly(
 	}
 }
 
+const alertNotificationMirrorStartupTimeout = 2 * time.Minute
+
+func completeAlertNotificationMirror(pool *pgxpool.Pool, required bool) {
+	if pool == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), alertNotificationMirrorStartupTimeout)
+	defer cancel()
+	result, err := alertmirror.Backfill(ctx, pool, alertmirror.Options{})
+	if err != nil {
+		if required {
+			panic(fmt.Errorf("complete the alert notification mirror before serving notifications: %w", err))
+		}
+		log.Warn().Err(err).Int64("inserted", result.Inserted).
+			Msg("alert notification mirror is incomplete; api migrate up or the next start completes it")
+		return
+	}
+	if result.Inserted > 0 {
+		log.Info().Int64("inserted", result.Inserted).Int("batches", result.Batches).
+			Msg("alert notification mirror completed")
+	}
+}
+
+func runtimeAttachOnlyConfig(cfg *config.Config) *config.Config {
+	if cfg == nil {
+		return nil
+	}
+	restricted := *cfg
+	restricted.AgentPresenceEnabled = false
+	return &restricted
+}
+
 // Register mounts all core-owned HTTP routes and starts core-owned workers.
 func Register(rootCtx context.Context, e *echo.Echo, pool *pgxpool.Pool, cfg *config.Config, opts Options) *Services {
 	e.GET("/.well-known/openlinker.json", discovery.ServeOpenLinkerManifest(cfg))
@@ -172,6 +208,7 @@ func Register(rootCtx context.Context, e *echo.Echo, pool *pgxpool.Pool, cfg *co
 	runUpdates := runtime.NewRunUpdateHub(eventWake)
 
 	agentMarketSvc := agent.NewMarketService(pool)
+	agentMarketSvc.SetAgentPresenceEnabled(cfg.AgentPresenceOn())
 	agentMarketHandler := agent.NewMarketHandler(agentMarketSvc)
 	agentMarketHandler.Register(api)
 	agentMarketHandler.RegisterProtected(api, jwtMiddleware)
@@ -182,6 +219,11 @@ func Register(rootCtx context.Context, e *echo.Echo, pool *pgxpool.Pool, cfg *co
 	agentHandler.RegisterProtected(api, jwtMiddleware)
 	if opts.AdminMiddleware != nil {
 		agentHandler.RegisterAdmin(api, jwtMiddleware, opts.AdminMiddleware)
+	}
+	completeAlertNotificationMirror(pool, cfg.SharedPhaseEndpointsEnabled())
+	if cfg.SharedPhaseEndpointsEnabled() {
+		agentHandler.RegisterOwnerSettings(api, jwtMiddleware)
+		notification.NewHandler(notification.NewService(pool)).Register(api, jwtMiddleware)
 	}
 
 	registrationSvc := agent.NewRegistrationService(pool, cfg)

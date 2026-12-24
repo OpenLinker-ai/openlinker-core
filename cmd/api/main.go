@@ -8,6 +8,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -25,6 +26,7 @@ import (
 	_ "github.com/golang-migrate/migrate/v4/database/postgres"
 	_ "github.com/golang-migrate/migrate/v4/source/file"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/labstack/echo/v4"
 	emw "github.com/labstack/echo/v4/middleware"
 	"github.com/redis/go-redis/v9"
@@ -32,6 +34,7 @@ import (
 	"golang.org/x/time/rate"
 
 	"github.com/OpenLinker-ai/openlinker-core/pkg/agent"
+	"github.com/OpenLinker-ai/openlinker-core/pkg/alertmirror"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/attachment"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/auth"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/config"
@@ -718,12 +721,55 @@ func buildLLMClient(cfg *config.Config) llm.Client {
 
 // runMigrate validates or initializes the exact current schema in MIGRATIONS_DIR.
 func runMigrate(args []string) {
-	code := runMigrateWith(args, os.Getenv, migrationinit.Inspect, func(sourceURL, databaseURL string) (migrator, error) {
+	code := runMigrateCommandWith(args, os.Getenv, migrationinit.Inspect, func(sourceURL, databaseURL string) (migrator, error) {
 		return migratecmd.New(sourceURL, databaseURL)
-	}, os.Stdout, os.Stderr)
+	}, completeAlertNotificationMirror, os.Stdout, os.Stderr)
 	if code != 0 {
 		os.Exit(code)
 	}
+}
+
+type alertNotificationMirror func(context.Context, string) (int64, error)
+
+func completeAlertNotificationMirror(ctx context.Context, databaseURL string) (int64, error) {
+	conn, err := pgx.Connect(ctx, databaseURL)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = conn.Close(context.Background()) }()
+	result, err := alertmirror.Backfill(ctx, conn, alertmirror.Options{})
+	return result.Inserted, err
+}
+
+func runMigrateCommandWith(
+	args []string,
+	getenv func(string) string,
+	inspect migrationInspector,
+	newMigrator func(string, string) (migrator, error),
+	mirror alertNotificationMirror,
+	stdout, stderr io.Writer,
+) int {
+	var accepted bytes.Buffer
+	code := runMigrateWith(args, getenv, inspect, newMigrator, &accepted, stderr)
+	if code != 0 || len(args) == 0 || args[0] != "up" {
+		_, _ = io.Copy(stdout, &accepted)
+		return code
+	}
+	databaseURL, _, err := migrationConfig(getenv)
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	inserted, err := mirror(context.Background(), databaseURL)
+	if err != nil {
+		fmt.Fprintf(stderr, "migrate up: alert notification mirror: %v\n", err)
+		return 1
+	}
+	if inserted > 0 {
+		fmt.Fprintf(stdout, "migrate up: mirrored %d availability alerts into notifications\n", inserted)
+	}
+	_, _ = io.Copy(stdout, &accepted)
+	return 0
 }
 
 type migrator interface {

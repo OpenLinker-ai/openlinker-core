@@ -90,6 +90,7 @@ type AgentResponse struct {
 	CallsThisMonth      int64    `json:"calls_this_month,omitempty"`
 	RevenueThisMonth    int64    `json:"revenue_this_month_cents,omitempty"`
 	ConnectionMode      string   `json:"connection_mode"`
+	ConnectionState     string   `json:"connection_state,omitempty"`
 	MCPToolName         *string  `json:"mcp_tool_name,omitempty"`
 	// MCPTransport and EndpointAuthHeaderName are shown only when an
 	// mcp_server Agent uses a non-default value: absent means legacy_json and
@@ -254,4 +255,13 @@ type AvailabilityCheckBatchResponse struct {
 	Passed  int32                       `json:"passed"`
 	Failed  int32                       `json:"failed"`
 	Alerts  []AvailabilityAlertResponse `json:"alerts"`
+}
+
+type UpdateOwnerSettingsRequest struct {
+	OfflineWaitSeconds *int32 `json:"offline_wait_seconds"`
+}
+
+type OwnerSettingsResponse struct {
+	AgentID            string `json:"agent_id"`
+	OfflineWaitSeconds *int32 `json:"offline_wait_seconds,omitempty"`
 }

@@ -26,6 +26,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/rs/zerolog/log"
 
+	"github.com/OpenLinker-ai/openlinker-core/pkg/agentpresence"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/browserpolicy"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/config"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/credential"
@@ -125,6 +126,7 @@ type createRunOptions struct {
 	mcpGrant                  *mcpbinding.Reference
 	delegation                *Delegation
 	allowOfflineQueuedRuntime bool
+	ownerOfflineWaitWindow    bool
 	replayOfRunID             *uuid.UUID
 	// singleAcceptedExecution snapshots max_attempts = 1. Runtime counts
 	// only accepted Attempts against max_attempts (offers have their own
@@ -1123,6 +1125,13 @@ func (s *Service) StartRun(ctx context.Context, userID uuid.UUID, req *RunReques
 	})
 }
 
+func (s *Service) StartAsyncRESTRun(ctx context.Context, userID uuid.UUID, req *RunRequest, source string) (*RunResponse, error) {
+	return s.startRunWithOptions(ctx, userID, req, source, createRunOptions{
+		allowOfflineQueuedRuntime: true,
+		ownerOfflineWaitWindow:    true,
+	})
+}
+
 func (s *Service) startRunWithOptions(
 	ctx context.Context,
 	userID uuid.UUID,
@@ -1246,6 +1255,8 @@ func (s *Service) createRunningRun(
 	}
 	runtimeAvailable := true
 	runtimeProfile := runtimeAgentExecutionProfile{}
+	presenceEnabled := s.agentPresenceEnabled()
+	waitingReason := ""
 	if !isQueuedRuntimeMode(agent.ConnectionMode) {
 		allowLocalHTTP := s.cfg != nil && s.cfg.AllowLocalHTTPEndpoints
 		if err := endpointurl.Validate(agent.EndpointURL, allowLocalHTTP); err != nil {
@@ -1267,7 +1278,16 @@ func (s *Service) createRunningRun(
 		); profileErr != nil {
 			return nil, nil, profileErr
 		}
-		available, checkErr := s.queries.HasActiveRuntimeSessionForAgent(ctx, agent.ID)
+		var available bool
+		var checkErr error
+		if presenceEnabled {
+			var sessions agentpresence.Summary
+			sessions, checkErr = agentpresence.SummaryFor(ctx, s.queries, agent.ID)
+			available = sessions.Online()
+			waitingReason = decideRunWaitingReason(runWaitingFacts{sessions: sessions})
+		} else {
+			available, checkErr = s.queries.HasActiveRuntimeSessionForAgent(ctx, agent.ID)
+		}
 		if checkErr != nil {
 			log.Error().Err(checkErr).Str("agent_id", agent.ID.String()).Msg("runtime.Run: HasActiveRuntimeSessionForAgent")
 			return nil, nil, httpx.Internal("检查 Runtime Worker 连接状态失败")
@@ -1353,6 +1373,15 @@ func (s *Service) createRunningRun(
 		maxAttempts = 1
 	}
 	dispatchDeadlineAfter, runDeadlineAfter := s.runCreationDeadlineWindows(agent.ConnectionMode)
+	if opts.ownerOfflineWaitWindow && presenceEnabled && isQueuedRuntimeMode(agent.ConnectionMode) &&
+		waitingReason == RunWaitingReasonOffline {
+		var windowErr error
+		dispatchDeadlineAfter, runDeadlineAfter, windowErr = s.offlineWaitWindows(ctx, agent.ID)
+		if windowErr != nil {
+			log.Error().Err(windowErr).Str("agent_id", agent.ID.String()).Msg("runtime.Run: read offline wait")
+			return nil, nil, httpx.Internal("读取 Agent 离线等待时长失败")
+		}
+	}
 
 	// 4. The winner atomically writes the Run, its creation evidence and the
 	// durable dispatch wake-up. A conflict performs only the second-statement
@@ -1631,11 +1660,17 @@ func (s *Service) createRunningRun(
 				payload["recommended_action"] = "start_worker"
 				payload["next_action"] = queuedRuntimeWaitingNextAction(runID.String(), agent.ID)
 			}
+			if waitingReason != "" {
+				payload[runWaitingReasonPayloadKey] = waitingReason
+			}
 			event, eventErr := createRunEventRecord(ctx, q, runID, nil, eventType, payload)
 			if eventErr != nil {
 				return eventErr
 			}
 			dispatchEvent = &event
+			if notifyErr := recordRunWaitingNotification(ctx, q, agent, userID, waitingReason); notifyErr != nil {
+				return notifyErr
+			}
 		}
 		return nil
 	})
@@ -1684,6 +1719,7 @@ func (s *Service) createRunningRun(
 	resp.A2AContext = runA2AContextResponseFromRequest(runA2AContext)
 	resp.TaskCallback = taskCallbackResp
 	attachRunBrowserPolicyFromProfile(executionProfile, runtimeProfile, resp)
+	resp.WaitingReason = waitingReason
 	if opts.replayOfRunID != nil {
 		resp.ReplayOfRunID = opts.replayOfRunID.String()
 	}
@@ -2006,6 +2042,7 @@ func (s *Service) GetRun(ctx context.Context, userID, runID uuid.UUID) (*RunResp
 	s.attachRunRequirementEvidence(ctx, runID, resp)
 	s.attachRunBrowserPolicyEvidence(ctx, runID, resp)
 	s.attachRunEvidenceSummary(ctx, runID, resp)
+	s.attachRunWaitingReason(ctx, runID, resp)
 	delegation, err := s.queries.GetRunDelegationByChild(ctx, runID)
 	if err == nil {
 		resp.ParentRunID = delegation.ParentRunID.String()
@@ -2267,7 +2304,7 @@ func (s *Service) ListRunEvents(ctx context.Context, userID, runID uuid.UUID, af
 	}
 	resp := make([]RunEventResponse, 0, len(events))
 	for _, event := range events {
-		resp = append(resp, runEventToResponse(event))
+		resp = append(resp, s.runEventResponse(event))
 	}
 	return resp, nil
 }
