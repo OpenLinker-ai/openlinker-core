@@ -52,6 +52,7 @@ const (
 	// 单个 JSON 文本的结构嵌套上限，超过时同样按无法安全处理对待。
 	maxEmbeddedJSONNesting = 1000
 	redactedText           = "[redacted]"
+	rawSpacePattern        = `[\s\v\p{Z}\x{85}\x{FEFF}]*`
 )
 
 var (
@@ -60,6 +61,7 @@ var (
 	identityKeyPattern   = regexp.MustCompile(`(?i)` + strings.Join(internalIdentityKeys, "|"))
 	headerContainerInRaw = jsonKeyPattern(headerContainerKeys)
 	transportKeyInRaw    = jsonKeyPattern(transportHeaderKeys)
+	originInRaw          = regexp.MustCompile(`(?i)["']origin\\*["']` + rawSpacePattern + `:` + rawSpacePattern + `\\*["']([^"'\\]*)`)
 	backslashRunPattern  = regexp.MustCompile(`\\+`)
 	unicodeEscapePattern = regexp.MustCompile(`\\u([0-9a-fA-F]{4})`)
 	errMalformedEmbedded = errors.New("malformed embedded JSON")
@@ -67,7 +69,7 @@ var (
 
 // 传输层字段名也是普通英文词或业务字段，只有处在 JSON 键的位置才算命中。
 func jsonKeyPattern(keys []string) *regexp.Regexp {
-	return regexp.MustCompile(`(?i)["'](?:` + strings.Join(keys, "|") + `)\\*["']\s*:`)
+	return regexp.MustCompile(`(?i)["'](?:` + strings.Join(keys, "|") + `)\\*["']` + rawSpacePattern + `:`)
 }
 
 // Redact 返回剔除后的副本，不修改入参；nil 保持 nil。
@@ -219,10 +221,20 @@ func redactEmbeddedJSON(text string, depth int) string {
 func redactUnparsedJSON(text string) string {
 	decoded := decodeUnicodeEscapes(text)
 	if identityKeyPattern.MatchString(decoded) ||
-		(headerContainerInRaw.MatchString(decoded) && transportKeyInRaw.MatchString(decoded)) {
+		(headerContainerInRaw.MatchString(decoded) && transportKeyInRaw.MatchString(decoded)) ||
+		mentionsSourceIP(decoded) {
 		return redactedText
 	}
 	return text
+}
+
+func mentionsSourceIP(decoded string) bool {
+	for _, match := range originInRaw.FindAllStringSubmatch(decoded, -1) {
+		if isIPList(match[1]) {
+			return true
+		}
+	}
+	return false
 }
 
 // 结果只用于识别，不用于展示：键名可能写成 principal_scope_id，
@@ -396,10 +408,11 @@ func writeEmbeddedString(buffer *bytes.Buffer, text string) {
 	buffer.Truncate(buffer.Len() - 1)
 }
 
-func collectRedactedValues(value any, depth int, add func(string)) {
-	member := func(key string, item any) {
+func collectRedactedValues(value any, depth int, add func(any)) {
+	var member func(key string, item any)
+	member = func(key string, item any) {
 		if isRedactedMember(key, item) {
-			collectLeafText(item, add)
+			collectLeafValues(item, add)
 			return
 		}
 		if isHeaderContainer(key) {
@@ -407,19 +420,19 @@ func collectRedactedValues(value any, depth int, add func(string)) {
 			case map[string]any:
 				for name, header := range headers {
 					if isTransportHeader(name) {
-						collectLeafText(header, add)
+						collectLeafValues(header, add)
 						continue
 					}
-					collectRedactedValues(header, depth, add)
+					member(name, header)
 				}
 				return
 			case embeddedObject:
 				for _, header := range headers {
 					if isTransportHeader(header.key) {
-						collectLeafText(header.value, add)
+						collectLeafValues(header.value, add)
 						continue
 					}
-					collectRedactedValues(header.value, depth, add)
+					member(header.key, header.value)
 				}
 				return
 			}
@@ -456,24 +469,29 @@ func collectRedactedValues(value any, depth int, add func(string)) {
 	}
 }
 
-func collectLeafText(value any, add func(string)) {
+func collectLeafValues(value any, add func(any)) {
 	switch typed := value.(type) {
 	case string:
 		add(typed)
 		for _, part := range strings.Split(typed, ",") {
-			add(part)
+			part = strings.TrimFunc(part, isTextSpace)
+			if len(part) >= minMaskedSecretLength || isIPList(part) {
+				add(part)
+			}
 		}
 	case []any:
 		for _, item := range typed {
-			collectLeafText(item, add)
+			collectLeafValues(item, add)
 		}
 	case map[string]any:
 		for _, item := range typed {
-			collectLeafText(item, add)
+			collectLeafValues(item, add)
 		}
 	case embeddedObject:
 		for _, item := range typed {
-			collectLeafText(item.value, add)
+			collectLeafValues(item.value, add)
 		}
+	case float64, json.Number:
+		add(typed)
 	}
 }

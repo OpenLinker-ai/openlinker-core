@@ -1237,8 +1237,7 @@ func outboundTaskCallbackPayload(ctx context.Context, q taskCallbackAgentLookup,
 	if err != nil {
 		return nil, err
 	}
-	payload, _ := projection.Output.JSON(row.Payload)
-	return payload, nil
+	return projectStoredCallback(projection.Output, row.EventType, row.Payload)
 }
 
 func taskCallbackPayload(sub db.TaskCallbackSubscription, event db.RunEvent) TaskCallbackPayload {
@@ -1270,6 +1269,16 @@ func (p TaskCallbackPayload) MarshalJSON() ([]byte, error) {
 	if !p.a2aStreamResponse {
 		return json.Marshal(taskCallbackPayloadAlias(p))
 	}
+	metadata := map[string]interface{}{
+		"openlinker_event_id":      p.EventID,
+		"openlinker_event_type":    p.EventType,
+		"openlinker_sequence":      p.Sequence,
+		"openlinker_subscription":  p.SubscriptionID,
+		"openlinker_original_body": p.Payload,
+	}
+	if p.OutputRedacted {
+		metadata["openlinker_output_redacted"] = true
+	}
 	return json.Marshal(map[string]interface{}{
 		"statusUpdate": map[string]interface{}{
 			"taskId":    p.RunID,
@@ -1285,13 +1294,7 @@ func (p TaskCallbackPayload) MarshalJSON() ([]byte, error) {
 					},
 				},
 			},
-			"metadata": map[string]interface{}{
-				"openlinker_event_id":      p.EventID,
-				"openlinker_event_type":    p.EventType,
-				"openlinker_sequence":      p.Sequence,
-				"openlinker_subscription":  p.SubscriptionID,
-				"openlinker_original_body": p.Payload,
-			},
+			"metadata": metadata,
 		},
 	})
 }

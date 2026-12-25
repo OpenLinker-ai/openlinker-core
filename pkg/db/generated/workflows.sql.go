@@ -481,47 +481,63 @@ func (q *Queries) GetWorkflowRunByID(ctx context.Context, id uuid.UUID) (Workflo
 }
 
 const listWorkflowRunsByWorkflow = `-- name: ListWorkflowRunsByWorkflow :many
-	SELECT id, workflow_id, user_id, status, input, output, error_message,
-	       started_at, finished_at, created_at, updated_at,
-	       attempt_count, max_attempts, next_retry_at, claimed_at, last_worker_error
-	FROM workflow_runs
-	WHERE workflow_id = $1
-	  AND user_id = $7
-	  AND (
-	      $2::text = ''
-	      OR id::text ILIKE '%' || $2 || '%'
-	      OR status ILIKE '%' || $2 || '%'
-	      OR COALESCE(input::text, '') ILIKE '%' || $2 || '%'
-	      OR COALESCE(output::text, '') ILIKE '%' || $2 || '%'
-	      OR COALESCE(error_message, '') ILIKE '%' || $2 || '%'
-	      OR COALESCE(last_worker_error, '') ILIKE '%' || $2 || '%'
-	      OR EXISTS (
-	          SELECT 1
-	          FROM workflow_run_steps s
-	          WHERE s.workflow_run_id = workflow_runs.id
-	            AND (
-	                s.id::text ILIKE '%' || $2 || '%'
-	                OR s.node_key ILIKE '%' || $2 || '%'
-	                OR s.agent_id::text ILIKE '%' || $2 || '%'
-	                OR COALESCE(s.run_id::text, '') ILIKE '%' || $2 || '%'
-	                OR s.status ILIKE '%' || $2 || '%'
-	                OR COALESCE(s.error_message, '') ILIKE '%' || $2 || '%'
-	            )
-	      )
-	  )
-	  AND ($3::text = '' OR status = $3)
-	ORDER BY
-	  CASE WHEN $4 = 'created_asc' THEN created_at END ASC,
-	  CASE WHEN $4 = 'created_desc' THEN created_at END DESC,
-	  CASE WHEN $4 = 'updated_asc' THEN updated_at END ASC,
-	  CASE WHEN $4 = 'updated_desc' THEN updated_at END DESC,
-	  CASE WHEN $4 = 'finished_asc' THEN finished_at END ASC NULLS LAST,
-	  CASE WHEN $4 = 'finished_desc' THEN finished_at END DESC NULLS LAST,
-	  CASE WHEN $4 = 'status_asc' THEN status END ASC,
-	  CASE WHEN $4 = 'status_desc' THEN status END DESC,
-	  created_at DESC,
-	  id DESC
-	LIMIT $5 OFFSET $6`
+SELECT id, workflow_id, user_id, status, input, output, error_message,
+       started_at, finished_at, created_at, updated_at,
+       attempt_count, max_attempts, next_retry_at, claimed_at, last_worker_error
+FROM workflow_runs
+WHERE workflow_id = $1
+  AND user_id = $7
+  AND (
+      $2::text = ''
+      OR id::text ILIKE '%' || $2 || '%'
+      OR status ILIKE '%' || $2 || '%'
+      OR COALESCE(input::text, '') ILIKE '%' || $2 || '%'
+      OR (
+          (
+              COALESCE(output::text, '') ILIKE '%' || $2 || '%'
+              OR COALESCE(error_message, '') ILIKE '%' || $2 || '%'
+              OR COALESCE(last_worker_error, '') ILIKE '%' || $2 || '%'
+              OR EXISTS (
+                  SELECT 1
+                  FROM workflow_run_steps failed_step
+                  WHERE failed_step.workflow_run_id = workflow_runs.id
+                    AND COALESCE(failed_step.error_message, '') ILIKE '%' || $2 || '%'
+              )
+          )
+          AND NOT EXISTS (
+              SELECT 1
+              FROM workflow_run_steps foreign_step
+              LEFT JOIN agents foreign_agent ON foreign_agent.id = foreign_step.agent_id
+              WHERE foreign_step.workflow_run_id = workflow_runs.id
+                AND foreign_agent.creator_id IS DISTINCT FROM workflow_runs.user_id
+          )
+      )
+      OR EXISTS (
+          SELECT 1
+          FROM workflow_run_steps s
+          WHERE s.workflow_run_id = workflow_runs.id
+            AND (
+                s.id::text ILIKE '%' || $2 || '%'
+                OR s.node_key ILIKE '%' || $2 || '%'
+                OR s.agent_id::text ILIKE '%' || $2 || '%'
+                OR COALESCE(s.run_id::text, '') ILIKE '%' || $2 || '%'
+                OR s.status ILIKE '%' || $2 || '%'
+            )
+      )
+  )
+  AND ($3::text = '' OR status = $3)
+ORDER BY
+  CASE WHEN $4 = 'created_asc' THEN created_at END ASC,
+  CASE WHEN $4 = 'created_desc' THEN created_at END DESC,
+  CASE WHEN $4 = 'updated_asc' THEN updated_at END ASC,
+  CASE WHEN $4 = 'updated_desc' THEN updated_at END DESC,
+  CASE WHEN $4 = 'finished_asc' THEN finished_at END ASC NULLS LAST,
+  CASE WHEN $4 = 'finished_desc' THEN finished_at END DESC NULLS LAST,
+  CASE WHEN $4 = 'status_asc' THEN status END ASC,
+  CASE WHEN $4 = 'status_desc' THEN status END DESC,
+  created_at DESC,
+  id DESC
+LIMIT $5 OFFSET $6`
 
 type ListWorkflowRunsByWorkflowParams struct {
 	WorkflowID uuid.UUID `db:"workflow_id" json:"workflow_id"`
@@ -551,33 +567,49 @@ func (q *Queries) ListWorkflowRunsByWorkflow(ctx context.Context, arg ListWorkfl
 }
 
 const countWorkflowRunsByWorkflow = `-- name: CountWorkflowRunsByWorkflow :one
-	SELECT COUNT(*)::int
-	FROM workflow_runs
-	WHERE workflow_id = $1
-	  AND user_id = $4
-	  AND (
-	      $2::text = ''
-	      OR id::text ILIKE '%' || $2 || '%'
-	      OR status ILIKE '%' || $2 || '%'
-	      OR COALESCE(input::text, '') ILIKE '%' || $2 || '%'
-	      OR COALESCE(output::text, '') ILIKE '%' || $2 || '%'
-	      OR COALESCE(error_message, '') ILIKE '%' || $2 || '%'
-	      OR COALESCE(last_worker_error, '') ILIKE '%' || $2 || '%'
-	      OR EXISTS (
-	          SELECT 1
-	          FROM workflow_run_steps s
-	          WHERE s.workflow_run_id = workflow_runs.id
-	            AND (
-	                s.id::text ILIKE '%' || $2 || '%'
-	                OR s.node_key ILIKE '%' || $2 || '%'
-	                OR s.agent_id::text ILIKE '%' || $2 || '%'
-	                OR COALESCE(s.run_id::text, '') ILIKE '%' || $2 || '%'
-	                OR s.status ILIKE '%' || $2 || '%'
-	                OR COALESCE(s.error_message, '') ILIKE '%' || $2 || '%'
-	            )
-	      )
-	  )
-	  AND ($3::text = '' OR status = $3)`
+SELECT COUNT(*)::int
+FROM workflow_runs
+WHERE workflow_id = $1
+  AND user_id = $4
+  AND (
+      $2::text = ''
+      OR id::text ILIKE '%' || $2 || '%'
+      OR status ILIKE '%' || $2 || '%'
+      OR COALESCE(input::text, '') ILIKE '%' || $2 || '%'
+      OR (
+          (
+              COALESCE(output::text, '') ILIKE '%' || $2 || '%'
+              OR COALESCE(error_message, '') ILIKE '%' || $2 || '%'
+              OR COALESCE(last_worker_error, '') ILIKE '%' || $2 || '%'
+              OR EXISTS (
+                  SELECT 1
+                  FROM workflow_run_steps failed_step
+                  WHERE failed_step.workflow_run_id = workflow_runs.id
+                    AND COALESCE(failed_step.error_message, '') ILIKE '%' || $2 || '%'
+              )
+          )
+          AND NOT EXISTS (
+              SELECT 1
+              FROM workflow_run_steps foreign_step
+              LEFT JOIN agents foreign_agent ON foreign_agent.id = foreign_step.agent_id
+              WHERE foreign_step.workflow_run_id = workflow_runs.id
+                AND foreign_agent.creator_id IS DISTINCT FROM workflow_runs.user_id
+          )
+      )
+      OR EXISTS (
+          SELECT 1
+          FROM workflow_run_steps s
+          WHERE s.workflow_run_id = workflow_runs.id
+            AND (
+                s.id::text ILIKE '%' || $2 || '%'
+                OR s.node_key ILIKE '%' || $2 || '%'
+                OR s.agent_id::text ILIKE '%' || $2 || '%'
+                OR COALESCE(s.run_id::text, '') ILIKE '%' || $2 || '%'
+                OR s.status ILIKE '%' || $2 || '%'
+            )
+      )
+  )
+  AND ($3::text = '' OR status = $3)`
 
 type CountWorkflowRunsByWorkflowParams struct {
 	WorkflowID uuid.UUID `db:"workflow_id" json:"workflow_id"`
@@ -886,21 +918,53 @@ func (q *Queries) SetWorkflowAdmission(ctx context.Context, arg SetWorkflowAdmis
 
 const listForeignWorkflowSources = `-- name: ListForeignWorkflowSources :many
 -- Outputs of earlier steps in the same Workflow Run whose Agent does not
--- belong to the viewer. A Run outside a Workflow returns no rows.
+-- belong to the viewer. The Workflow Run named in request_metadata counts only
+-- when a step or launch confirms the Run. Replays follow their original Run,
+-- and pre-v2 Runs carry no metadata, so their step decides.
+WITH RECURSIVE lineage AS (
+    SELECT id, user_id, replay_of_run_id, idempotency_key_hash, request_metadata, runtime_contract_id, started_at
+    FROM runs
+    WHERE runs.id = $1
+    UNION
+    SELECT origin.id, origin.user_id, origin.replay_of_run_id, origin.idempotency_key_hash,
+           origin.request_metadata, origin.runtime_contract_id, origin.started_at
+    FROM lineage
+    JOIN runs origin ON origin.id = lineage.replay_of_run_id AND origin.user_id = lineage.user_id
+), candidate AS (
+    SELECT lineage.id AS run_id, lineage.idempotency_key_hash, lineage.started_at, workflow_run.id AS workflow_run_id
+    FROM lineage
+    JOIN workflow_runs workflow_run
+      ON workflow_run.user_id = lineage.user_id
+     AND workflow_run.id = CASE
+         WHEN lineage.request_metadata->>'workflow_run_id' ~ '^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$'
+         THEN (lineage.request_metadata->>'workflow_run_id')::uuid
+     END
+    UNION
+    SELECT lineage.id, lineage.idempotency_key_hash, lineage.started_at, workflow_run.id
+    FROM lineage
+    JOIN workflow_runs workflow_run
+      ON workflow_run.user_id = lineage.user_id
+     AND workflow_run.created_at <= lineage.started_at
+    WHERE lineage.runtime_contract_id = 'legacy.pre-v2'
+), member AS (
+    SELECT candidate.run_id, candidate.started_at, candidate.workflow_run_id
+    FROM candidate
+    WHERE EXISTS (
+        SELECT 1 FROM workflow_run_steps own_step
+        WHERE own_step.workflow_run_id = candidate.workflow_run_id AND own_step.run_id = candidate.run_id
+    ) OR EXISTS (
+        SELECT 1 FROM workflow_step_launches launch
+        WHERE launch.workflow_run_id = candidate.workflow_run_id
+          AND (launch.run_id = candidate.run_id OR launch.idempotency_key_hash = candidate.idempotency_key_hash)
+    )
+)
 SELECT agent.endpoint_auth_header, step.output
-FROM runs run
-JOIN workflow_runs workflow_run
-  ON workflow_run.user_id = run.user_id
- AND workflow_run.id = CASE
-     WHEN run.request_metadata->>'workflow_run_id' ~ '^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$'
-     THEN (run.request_metadata->>'workflow_run_id')::uuid
- END
-JOIN workflow_run_steps step ON step.workflow_run_id = workflow_run.id
+FROM member
+JOIN workflow_run_steps step ON step.workflow_run_id = member.workflow_run_id
 LEFT JOIN agents agent ON agent.id = step.agent_id
-WHERE run.id = $1
-  AND step.run_id IS DISTINCT FROM run.id
+WHERE step.run_id IS DISTINCT FROM member.run_id
   AND step.output IS NOT NULL
-  AND step.finished_at <= run.started_at
+  AND step.finished_at <= member.started_at
   AND agent.creator_id IS DISTINCT FROM $2::uuid
 ORDER BY step.sequence, step.attempt, step.id`
 

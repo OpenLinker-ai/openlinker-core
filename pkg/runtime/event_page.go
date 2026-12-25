@@ -84,15 +84,17 @@ func (s *Service) ListRunEventsPage(
 		log.Error().Err(err).Str("run_id", runID.String()).Msg("runtime.ListRunEventsPage: ListRunEventsByRun")
 		return nil, httpx.Internal("查询调用事件失败")
 	}
-	projection, err := s.runOutputProjection(ctx, queries, userID, run.ID, run.AgentID)
-	if err != nil {
-		return nil, err
-	}
 	if err := tx.Commit(ctx); err != nil {
 		log.Error().Err(err).Str("run_id", runID.String()).Msg("runtime.ListRunEventsPage: Commit")
 		return nil, httpx.Internal("查询调用事件失败")
 	}
 
+	var projection RunProjection
+	if len(events) > 0 {
+		if projection, err = s.runOutputProjection(ctx, s.queries, userID, run.ID, run.AgentID); err != nil {
+			return nil, err
+		}
+	}
 	items := make([]RunEventResponse, 0, len(events))
 	for _, event := range events {
 		items = append(items, projectRunEvent(projection, s.runEventResponse(event)))
