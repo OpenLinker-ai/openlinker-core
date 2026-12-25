@@ -57,6 +57,7 @@ func projectProxyRunArtifact(projection runoutput.Projection, artifact ProxyRunA
 	artifact.OutputRedacted = titleChanged || contentChanged
 	for _, field := range []*string{
 		&artifact.ArtifactType, &artifact.SourceArtifactID, &artifact.MimeType, &artifact.FileURI, &artifact.FileName,
+		&artifact.FileSHA256,
 	} {
 		masked, changed := projection.Token(*field)
 		*field = masked
