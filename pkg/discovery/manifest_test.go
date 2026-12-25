@@ -291,3 +291,20 @@ func TestServeOpenLinkerManifest(t *testing.T) {
 	require.True(t, manifest.Runtime.Enabled)
 	require.Equal(t, "https://api.openlinker.test/api/v1/mcp", manifest.Protocols.MCP)
 }
+
+func TestManifestFeaturesDefaultToOff(t *testing.T) {
+	raw, err := json.Marshal(NewManifest(&config.Config{APIURL: "https://api.openlinker.test"}))
+	require.NoError(t, err)
+	var manifest map[string]any
+	require.NoError(t, json.Unmarshal(raw, &manifest))
+	features, ok := manifest["features"].(map[string]any)
+	require.True(t, ok, "the manifest must always carry a features object")
+	require.Equal(t, false, features["agent_presence"])
+
+	attachOnly, err := json.Marshal(NewManifestWithRuntimeTransportPolicy(
+		&config.Config{APIURL: "https://api.openlinker.test"},
+		coreruntime.RuntimeAttachOnlyTransportPolicy(),
+	))
+	require.NoError(t, err)
+	require.Contains(t, string(attachOnly), `"features":{"agent_presence":false}`)
+}

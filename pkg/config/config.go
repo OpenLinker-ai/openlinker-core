@@ -7,6 +7,7 @@ import (
 	"net"
 	"strings"
 
+	"github.com/OpenLinker-ai/openlinker-core/pkg/catalogconfig"
 	"github.com/kelseyhightower/envconfig"
 )
 
@@ -50,6 +51,16 @@ type Config struct {
 
 	// 前端 URL
 	FrontendURL string `envconfig:"FRONTEND_URL"`
+	// Run attachments (trial console and service order uploads) live only in
+	// this dedicated local directory; unset disables uploads. Multi-instance
+	// Core must mount one shared volume and set AttachmentsShared.
+	AttachmentsDir               string `envconfig:"OPENLINKER_ATTACHMENTS_DIR"`
+	AttachmentsShared            bool   `envconfig:"OPENLINKER_ATTACHMENTS_SHARED" default:"false"`
+	AttachmentsPublicOrigin      string `envconfig:"OPENLINKER_ATTACHMENTS_PUBLIC_ORIGIN"`
+	AttachmentsOwnerMaxCount     int    `envconfig:"OPENLINKER_ATTACHMENTS_OWNER_MAX_COUNT" default:"40"`
+	AttachmentsOwnerMaxBytes     int64  `envconfig:"OPENLINKER_ATTACHMENTS_OWNER_MAX_BYTES" default:"1000000000"`
+	AttachmentsInstanceMaxBytes  int64  `envconfig:"OPENLINKER_ATTACHMENTS_INSTANCE_MAX_BYTES" default:"10000000000"`
+	AttachmentsUnboundTTLSeconds int    `envconfig:"OPENLINKER_ATTACHMENTS_UNBOUND_TTL_SECONDS" default:"86400"`
 	// Only these proxy networks may supply client IPs for CLI login rate limits.
 	// Empty means the direct peer; no private or loopback ranges are implicit.
 	CLIAuthTrustedProxyCIDRs    []string `envconfig:"CLI_AUTH_TRUSTED_PROXY_CIDRS"`
@@ -152,6 +163,25 @@ type Config struct {
 	WorkflowRunWorkerIntervalSeconds int  `envconfig:"WORKFLOW_RUN_WORKER_INTERVAL_SECONDS" default:"10"`
 	WorkflowRunStaleSeconds          int  `envconfig:"WORKFLOW_RUN_STALE_SECONDS" default:"1800"`
 	WorkflowRunClaimBurst            int  `envconfig:"WORKFLOW_RUN_CLAIM_BURST" default:"5"`
+	WorkflowRunMaxConcurrent         int  `envconfig:"WORKFLOW_RUN_MAX_CONCURRENT" default:"8"`
+	WorkflowRunParallelism           int  `envconfig:"WORKFLOW_RUN_PARALLELISM" default:"4"`
+	WorkflowNodeTimeoutSeconds       int  `envconfig:"WORKFLOW_NODE_TIMEOUT_SECONDS" default:"1800"`
+	WorkflowMaxNodes                 int  `envconfig:"WORKFLOW_MAX_NODES" default:"30"`
+	WorkflowMaxEdges                 int  `envconfig:"WORKFLOW_MAX_EDGES" default:"60"`
+
+	CatalogRegistries          string `envconfig:"CATALOG_REGISTRIES"`
+	CatalogProjectionRegistry  string `envconfig:"CATALOG_PROJECTION_REGISTRY"`
+	CatalogProjectionPublicURL string `envconfig:"CATALOG_PROJECTION_PUBLIC_URL"`
+
+	AgentPresenceEnabled bool `envconfig:"AGENT_PRESENCE_ENABLED" default:"false"`
+}
+
+func (cfg *Config) AgentPresenceOn() bool {
+	return cfg != nil && cfg.AgentPresenceEnabled
+}
+
+func (cfg *Config) SharedPhaseEndpointsEnabled() bool {
+	return cfg.AgentPresenceOn()
 }
 
 // Load 从环境变量加载配置。
@@ -172,6 +202,13 @@ func Load() (*Config, error) {
 		return nil, fmt.Errorf("load config: %w", err)
 	}
 	if _, err := cfg.CLIAuthProxyRanges(); err != nil {
+		return nil, fmt.Errorf("load config: %w", err)
+	}
+	registries, err := catalogconfig.Parse(cfg.CatalogRegistries)
+	if err != nil {
+		return nil, fmt.Errorf("load config: %w", err)
+	}
+	if _, err := catalogconfig.Projection(registries, cfg.CatalogProjectionRegistry, cfg.CatalogProjectionPublicURL); err != nil {
 		return nil, fmt.Errorf("load config: %w", err)
 	}
 	return &cfg, nil

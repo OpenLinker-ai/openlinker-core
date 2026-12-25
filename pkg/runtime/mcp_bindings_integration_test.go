@@ -196,7 +196,36 @@ func TestMCPBindingOwnerGrantDispatchAndRevocation(t *testing.T) {
 
 }
 
+type mcpBindingAdmissionMode struct {
+	name     string
+	presence bool
+	start    func(*runtime.Service) func(context.Context, uuid.UUID, *runtime.RunRequest, string) (*runtime.RunResponse, error)
+}
+
+func mcpBindingAdmissionModes() []mcpBindingAdmissionMode {
+	plain := func(svc *runtime.Service) func(context.Context, uuid.UUID, *runtime.RunRequest, string) (*runtime.RunResponse, error) {
+		return svc.StartRun
+	}
+	asyncREST := func(svc *runtime.Service) func(context.Context, uuid.UUID, *runtime.RunRequest, string) (*runtime.RunResponse, error) {
+		return svc.StartAsyncRESTRun
+	}
+	return []mcpBindingAdmissionMode{
+		{name: "presence off", presence: false, start: plain},
+		{name: "presence off, asynchronous REST entry", presence: false, start: asyncREST},
+		{name: "presence on", presence: true, start: plain},
+		{name: "presence on, asynchronous REST entry", presence: true, start: asyncREST},
+	}
+}
+
 func TestMCPBindingOfflineQueue(t *testing.T) {
+	for _, mode := range mcpBindingAdmissionModes() {
+		t.Run(mode.name, func(t *testing.T) {
+			testMCPBindingOfflineQueue(t, mode)
+		})
+	}
+}
+
+func testMCPBindingOfflineQueue(t *testing.T, mode mcpBindingAdmissionMode) {
 	for _, tc := range []struct {
 		name, status        string
 		compatible, history bool
@@ -272,7 +301,16 @@ func TestMCPBindingOfflineQueue(t *testing.T) {
 			require.Equal(t, wantHost, view.HostStatus)
 			require.False(t, view.Connected)
 			caller := insertRuntimeUser(t, pool)
-			run, err := newTestService(t, pool).StartRun(ctx, caller, makeRunReq(agentID, map[string]any{"text": "queued"}), "api")
+			serviceConfig := newTestConfig()
+			serviceConfig.AgentPresenceEnabled = mode.presence
+			service := runtime.NewService(pool, serviceConfig)
+			service.ConfigureCoreRuntime(uuid.New())
+			waitingNotifications := func() int {
+				var notifications int
+				require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM notifications WHERE user_id=$1 AND kind='agent_run_waiting'`, creatorID).Scan(&notifications))
+				return notifications
+			}
+			run, err := mode.start(service)(ctx, caller, makeRunReq(agentID, map[string]any{"text": "queued"}), "api")
 			if tc.history && !tc.compatible && tc.status != "revoked" {
 				var unavailable *httpx.HTTPError
 				require.ErrorAs(t, err, &unavailable)
@@ -285,10 +323,23 @@ func TestMCPBindingOfflineQueue(t *testing.T) {
 				var count int
 				require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM runs WHERE user_id=$1`, caller).Scan(&count))
 				require.Zero(t, count)
+				require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM runs WHERE agent_id=$1 AND user_id=$2`, agentID, caller).Scan(&count))
+				require.Zero(t, count, "a rejected request must not create a Run")
+				require.Zero(t, waitingNotifications(), "a rejected request must not notify the owner")
 				return
 			}
 			require.NoError(t, err)
 			require.NotNil(t, run.NextAction)
+			if mode.presence {
+				require.Equal(t, "offline", run.WaitingReason)
+				require.Equal(t, 1, waitingNotifications(), "an admitted offline wait notifies the owner once")
+			} else {
+				require.Empty(t, run.WaitingReason)
+				require.Zero(t, waitingNotifications(), "with the switch off nothing is notified")
+			}
+			var dispatchWindowSeconds float64
+			require.NoError(t, pool.QueryRow(ctx, `SELECT EXTRACT(EPOCH FROM dispatch_deadline_at - started_at)::float8 FROM runs WHERE id=$1`, run.RunID).Scan(&dispatchWindowSeconds))
+			require.InDelta(t, 600, dispatchWindowSeconds, 5, "without an owner setting the dispatch window stays ten minutes")
 			var count int
 			require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM run_events WHERE run_id=$1 AND event_type='run.dispatch.waiting_runtime' AND payload->>'reason'='runtime_offline'`, run.RunID).Scan(&count))
 			require.Equal(t, 1, count)

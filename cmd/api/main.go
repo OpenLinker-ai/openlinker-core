@@ -8,6 +8,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -25,6 +26,7 @@ import (
 	_ "github.com/golang-migrate/migrate/v4/database/postgres"
 	_ "github.com/golang-migrate/migrate/v4/source/file"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/labstack/echo/v4"
 	emw "github.com/labstack/echo/v4/middleware"
 	"github.com/redis/go-redis/v9"
@@ -32,6 +34,8 @@ import (
 	"golang.org/x/time/rate"
 
 	"github.com/OpenLinker-ai/openlinker-core/pkg/agent"
+	"github.com/OpenLinker-ai/openlinker-core/pkg/alertmirror"
+	"github.com/OpenLinker-ai/openlinker-core/pkg/attachment"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/auth"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/config"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/coreapi"
@@ -76,6 +80,10 @@ func main() {
 	}
 	if len(os.Args) >= 2 && os.Args[1] == "bootstrap-admin" {
 		runBootstrapAdmin(os.Args[2:])
+		return
+	}
+	if len(os.Args) >= 2 && os.Args[1] == "registry-migrate" {
+		runRegistryMigrate(os.Args[2:])
 		return
 	}
 	if len(os.Args) >= 2 && os.Args[1] == "runtime-node" {
@@ -319,7 +327,7 @@ func requestLogger() echo.MiddlewareFunc {
 				ev = log.Warn().Err(err)
 			}
 			ev.Str("method", req.Method).
-				Str("path", req.URL.Path).
+				Str("path", attachment.LogPath(req.URL.Path)).
 				Int("status", res.Status).
 				Int64("size", res.Size).
 				Dur("dur", time.Since(start)).
@@ -387,10 +395,22 @@ func newEcho(cfg *config.Config, stores ...emw.RateLimiterStore) *echo.Echo {
 	e := echo.New()
 	e.HideBanner = true
 	e.HidePort = true
+	// Identify clients for rate limiting from the same explicitly trusted
+	// proxy peers as CLI login (CLI_AUTH_TRUSTED_PROXY_CIDRS). Config.Load
+	// rejects invalid ranges; with none configured the connection peer is the
+	// client, so clients behind an unlisted proxy share one bucket.
+	trustedProxies, _ := cfg.CLIAuthProxyRanges()
+	e.IPExtractor = httpx.TrustedProxyIPExtractor(trustedProxies)
 	e.Use(runtimeListenerIsolationForConfig(cfg))
 	e.Use(emw.Recover())
 	e.Use(emw.RequestID())
-	e.Use(emw.BodyLimit(maxRequestBodySize))
+	e.Use(emw.BodyLimitWithConfig(emw.BodyLimitConfig{
+		Limit: maxRequestBodySize,
+		// Attachment uploads bound themselves to 30 MB while reading.
+		Skipper: func(c echo.Context) bool {
+			return c.Request().Method == http.MethodPost && c.Request().URL.Path == attachment.RoutePath
+		},
+	}))
 	e.Use(emw.CORSWithConfig(emw.CORSConfig{
 		AllowOrigins:     allowedCORSOrigins(cfg),
 		AllowCredentials: true,
@@ -399,6 +419,8 @@ func newEcho(cfg *config.Config, stores ...emw.RateLimiterStore) *echo.Echo {
 			echo.HeaderAuthorization,
 			"Idempotency-Key",
 			"Prefer",
+			"If-Match",
+			"Last-Event-ID",
 		},
 		ExposeHeaders: []string{
 			echo.HeaderLocation,
@@ -699,12 +721,55 @@ func buildLLMClient(cfg *config.Config) llm.Client {
 
 // runMigrate validates or initializes the exact current schema in MIGRATIONS_DIR.
 func runMigrate(args []string) {
-	code := runMigrateWith(args, os.Getenv, migrationinit.Inspect, func(sourceURL, databaseURL string) (migrator, error) {
+	code := runMigrateCommandWith(args, os.Getenv, migrationinit.Inspect, func(sourceURL, databaseURL string) (migrator, error) {
 		return migratecmd.New(sourceURL, databaseURL)
-	}, os.Stdout, os.Stderr)
+	}, completeAlertNotificationMirror, os.Stdout, os.Stderr)
 	if code != 0 {
 		os.Exit(code)
 	}
+}
+
+type alertNotificationMirror func(context.Context, string) (int64, error)
+
+func completeAlertNotificationMirror(ctx context.Context, databaseURL string) (int64, error) {
+	conn, err := pgx.Connect(ctx, databaseURL)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = conn.Close(context.Background()) }()
+	result, err := alertmirror.Backfill(ctx, conn, alertmirror.Options{})
+	return result.Inserted, err
+}
+
+func runMigrateCommandWith(
+	args []string,
+	getenv func(string) string,
+	inspect migrationInspector,
+	newMigrator func(string, string) (migrator, error),
+	mirror alertNotificationMirror,
+	stdout, stderr io.Writer,
+) int {
+	var accepted bytes.Buffer
+	code := runMigrateWith(args, getenv, inspect, newMigrator, &accepted, stderr)
+	if code != 0 || len(args) == 0 || args[0] != "up" {
+		_, _ = io.Copy(stdout, &accepted)
+		return code
+	}
+	databaseURL, _, err := migrationConfig(getenv)
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	inserted, err := mirror(context.Background(), databaseURL)
+	if err != nil {
+		fmt.Fprintf(stderr, "migrate up: alert notification mirror: %v\n", err)
+		return 1
+	}
+	if inserted > 0 {
+		fmt.Fprintf(stdout, "migrate up: mirrored %d availability alerts into notifications\n", inserted)
+	}
+	_, _ = io.Copy(stdout, &accepted)
+	return 0
 }
 
 type migrator interface {

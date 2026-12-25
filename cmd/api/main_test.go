@@ -16,7 +16,10 @@ import (
 	migratefile "github.com/golang-migrate/migrate/v4/source/file"
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
+	"github.com/rs/zerolog"
+	"github.com/rs/zerolog/log"
 
+	"github.com/OpenLinker-ai/openlinker-core/pkg/attachment"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/config"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/httpx"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/migrationinit"
@@ -282,6 +285,47 @@ type fakeRateLimiterStore struct{}
 
 func (fakeRateLimiterStore) Allow(string) (bool, error) { return true, nil }
 
+type recordingRateLimiterStore struct{ identifiers []string }
+
+func (s *recordingRateLimiterStore) Allow(identifier string) (bool, error) {
+	s.identifiers = append(s.identifiers, identifier)
+	return true, nil
+}
+
+func TestNewEchoRateLimitsByClientBehindExplicitlyTrustedProxy(t *testing.T) {
+	trusted := []string{"172.18.0.1/32"}
+	cases := []struct {
+		name         string
+		trusted      []string
+		remoteAddr   string
+		forwardedFor string
+		want         string
+	}{
+		{name: "client behind the listed proxy", trusted: trusted, remoteAddr: "172.18.0.1:41000", forwardedFor: "203.0.113.7", want: "203.0.113.7"},
+		{name: "second client behind the listed proxy gets its own bucket", trusted: trusted, remoteAddr: "172.18.0.1:41001", forwardedFor: "198.51.100.9", want: "198.51.100.9"},
+		{name: "entry the client supplied itself is ignored", trusted: trusted, remoteAddr: "172.18.0.1:41002", forwardedFor: "192.0.2.66, 203.0.113.7", want: "203.0.113.7"},
+		{name: "unlisted private peer cannot choose its bucket", trusted: trusted, remoteAddr: "172.18.0.9:41003", forwardedFor: "203.0.113.7", want: "172.18.0.9"},
+		{name: "public peer cannot choose its bucket", trusted: trusted, remoteAddr: "203.0.113.50:41004", forwardedFor: "192.0.2.66", want: "203.0.113.50"},
+		{name: "no trusted proxies uses the peer", remoteAddr: "172.18.0.1:41005", forwardedFor: "203.0.113.7", want: "172.18.0.1"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &recordingRateLimiterStore{}
+			cfg := &config.Config{Env: "production", CLIAuthTrustedProxyCIDRs: tc.trusted}
+			e := newEcho(cfg, store)
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/not-a-route", nil)
+			req.RemoteAddr = tc.remoteAddr
+			if tc.forwardedFor != "" {
+				req.Header.Set(echo.HeaderXForwardedFor, tc.forwardedFor)
+			}
+			e.ServeHTTP(httptest.NewRecorder(), req)
+			if len(store.identifiers) != 1 || store.identifiers[0] != tc.want {
+				t.Fatalf("rate-limit identifiers = %v, want [%s]", store.identifiers, tc.want)
+			}
+		})
+	}
+}
+
 func TestRateLimiterConfigUsesInjectedStore(t *testing.T) {
 	store := fakeRateLimiterStore{}
 	cfg := rateLimiterConfig(store)
@@ -368,6 +412,55 @@ func TestRequestLoggerSuccess(t *testing.T) {
 	}
 }
 
+func TestRequestLoggerHidesAttachmentCapabilityTokens(t *testing.T) {
+	var buf bytes.Buffer
+	original := log.Logger
+	log.Logger = zerolog.New(&buf)
+	t.Cleanup(func() { log.Logger = original })
+
+	token := strings.Repeat("ab", 32)
+	e := echo.New()
+	e.HTTPErrorHandler = func(err error, c echo.Context) { _ = httpx.SendError(c, err) }
+	cases := []struct {
+		method string
+		path   string
+		fail   bool
+		want   string
+	}{
+		{http.MethodGet, attachment.RoutePath + "/" + token, false, attachment.RoutePath + "/:token"},
+		{http.MethodGet, attachment.RoutePath + "/" + token, true, attachment.RoutePath + "/:token"},
+		{http.MethodGet, attachment.RoutePath + "/" + token + "/", false, attachment.RoutePath + "/:token"},
+		{http.MethodGet, attachment.RoutePath + "/" + token + "/extra", false, attachment.RoutePath + "/:token"},
+		{http.MethodGet, "/api/v1//attachments/" + token, false, attachment.RoutePath + "/:token"},
+		{http.MethodGet, "/api/v1/runs/../attachments/" + token, false, attachment.RoutePath + "/:token"},
+		{http.MethodPost, attachment.RoutePath, false, attachment.RoutePath},
+		{http.MethodGet, "/api/v1/runs/" + token, false, "/api/v1/runs/" + token},
+		{http.MethodGet, "/api/v1/attachmentsx/" + token, false, "/api/v1/attachmentsx/" + token},
+	}
+	for _, tc := range cases {
+		buf.Reset()
+		req := httptest.NewRequest(tc.method, "/", nil)
+		req.URL.Path = tc.path
+		c := e.NewContext(req, httptest.NewRecorder())
+		_ = requestLogger()(func(c echo.Context) error {
+			if tc.fail {
+				return httpx.NewError(http.StatusNotFound, httpx.CodeNotFound, "not found")
+			}
+			return c.NoContent(http.StatusOK)
+		})(c)
+		var entry map[string]any
+		if err := json.Unmarshal(buf.Bytes(), &entry); err != nil {
+			t.Fatalf("%s %s: log line %q: %v", tc.method, tc.path, buf.String(), err)
+		}
+		if entry["path"] != tc.want {
+			t.Fatalf("%s %s: logged path %v, want %s", tc.method, tc.path, entry["path"], tc.want)
+		}
+		if strings.HasPrefix(tc.want, attachment.RoutePath+"/") && strings.Contains(buf.String(), token) {
+			t.Fatalf("%s %s: token reached the log: %s", tc.method, tc.path, buf.String())
+		}
+	}
+}
+
 func TestNewEchoAndHealthRoutes(t *testing.T) {
 	cfg := &config.Config{Env: "development", FrontendURL: "https://app.example"}
 	e := newEcho(cfg)
@@ -440,7 +533,7 @@ func TestNewEchoAllowsRunIdempotencyCORSHeaders(t *testing.T) {
 	req := httptest.NewRequest(http.MethodOptions, "/api/v1/runs", nil)
 	req.Header.Set(echo.HeaderOrigin, "https://app.example")
 	req.Header.Set(echo.HeaderAccessControlRequestMethod, http.MethodPost)
-	req.Header.Set(echo.HeaderAccessControlRequestHeaders, "authorization,content-type,idempotency-key,prefer")
+	req.Header.Set(echo.HeaderAccessControlRequestHeaders, "authorization,content-type,idempotency-key,prefer,if-match,last-event-id")
 	rec := httptest.NewRecorder()
 	e.ServeHTTP(rec, req)
 
@@ -448,7 +541,7 @@ func TestNewEchoAllowsRunIdempotencyCORSHeaders(t *testing.T) {
 		t.Fatalf("preflight status = %d: %s", rec.Code, rec.Body.String())
 	}
 	allow := strings.ToLower(rec.Header().Get(echo.HeaderAccessControlAllowHeaders))
-	for _, header := range []string{"authorization", "content-type", "idempotency-key", "prefer"} {
+	for _, header := range []string{"authorization", "content-type", "idempotency-key", "prefer", "if-match", "last-event-id"} {
 		if !strings.Contains(allow, header) {
 			t.Fatalf("Access-Control-Allow-Headers = %q, missing %q", allow, header)
 		}
@@ -655,6 +748,62 @@ func TestRunMigrateWithCommandBranches(t *testing.T) {
 			wantCode:     0,
 			wantOut:      "migrate up: ok",
 			wantSrc:      "file:///app/migrations",
+			wantDBURL:    "postgres://db",
+			wantInspect:  2,
+			wantFactory:  1,
+		},
+		{
+			name:         "workflow attempts predecessor up success",
+			args:         []string{"up"},
+			env:          map[string]string{"DATABASE_URL": "postgres://db"},
+			snapshot:     workflowAttemptsPredecessorCoreMigrationSnapshot(),
+			migrator:     &fakeMigrator{},
+			postSnapshot: migrationSnapshotPointer(currentCoreMigrationSnapshot()),
+			wantCode:     0,
+			wantOut:      "migrate up: ok",
+			wantSrc:      "file://./migrations",
+			wantDBURL:    "postgres://db",
+			wantInspect:  2,
+			wantFactory:  1,
+		},
+		{
+			name:         "workflow admission predecessor up success",
+			args:         []string{"up"},
+			env:          map[string]string{"DATABASE_URL": "postgres://db"},
+			snapshot:     workflowAdmissionPredecessorCoreMigrationSnapshot(),
+			migrator:     &fakeMigrator{},
+			postSnapshot: migrationSnapshotPointer(currentCoreMigrationSnapshot()),
+			wantCode:     0,
+			wantOut:      "migrate up: ok",
+			wantSrc:      "file://./migrations",
+			wantDBURL:    "postgres://db",
+			wantInspect:  2,
+			wantFactory:  1,
+		},
+		{
+			name:         "mcp transport predecessor up success",
+			args:         []string{"up"},
+			env:          map[string]string{"DATABASE_URL": "postgres://db"},
+			snapshot:     mcpTransportPredecessorCoreMigrationSnapshot(),
+			migrator:     &fakeMigrator{},
+			postSnapshot: migrationSnapshotPointer(currentCoreMigrationSnapshot()),
+			wantCode:     0,
+			wantOut:      "migrate up: ok",
+			wantSrc:      "file://./migrations",
+			wantDBURL:    "postgres://db",
+			wantInspect:  2,
+			wantFactory:  1,
+		},
+		{
+			name:         "signal retention predecessor up success",
+			args:         []string{"up"},
+			env:          map[string]string{"DATABASE_URL": "postgres://db"},
+			snapshot:     signalRetentionPredecessorCoreMigrationSnapshot(),
+			migrator:     &fakeMigrator{},
+			postSnapshot: migrationSnapshotPointer(currentCoreMigrationSnapshot()),
+			wantCode:     0,
+			wantOut:      "migrate up: ok",
+			wantSrc:      "file://./migrations",
 			wantDBURL:    "postgres://db",
 			wantInspect:  2,
 			wantFactory:  1,
@@ -895,16 +1044,64 @@ func TestRunMigrateWithCommandBranches(t *testing.T) {
 func currentCoreMigrationSnapshot() migrationinit.Snapshot {
 	return migrationinit.Snapshot{
 		Core:                    migrationinit.MigrationTableState{Exists: true, Rows: 1, Version: migrationinit.CoreVersion},
-		NonBookkeepingObjects:   91,
+		NonBookkeepingObjects:   106,
 		CallbackOwnerIndexValid: true,
 		CoreShape: migrationinit.SchemaShape{
 			Digest: migrationinit.CoreSchemaDigest,
-			Tables: 91, Constraints: 728, Indexes: 308, Triggers: 80,
+			Tables: 106, Constraints: 829, Indexes: 339, Triggers: 86,
 			CoreIdentities: 1, RuntimeControls: 1, RuntimeSchemas: 13,
 			CurrentRuntime: 1, RuntimeWires: 5, CurrentWire: 1, PreviousWire: 1,
 			BuiltInSkills: 30, BuiltInSkillCases: 15,
 		},
 	}
+}
+
+func signalRetentionPredecessorCoreMigrationSnapshot() migrationinit.Snapshot {
+	snapshot := currentCoreMigrationSnapshot()
+	snapshot.Core.Version = migrationinit.CoreSignalRetentionPredecessorVersion
+	snapshot.CoreShape.Digest = migrationinit.CoreSignalRetentionPredecessorDigest
+	snapshot.NonBookkeepingObjects = 91
+	snapshot.CoreShape.Tables = 91
+	snapshot.CoreShape.Constraints = 728
+	snapshot.CoreShape.Indexes = 308
+	snapshot.CoreShape.Triggers = 80
+	return snapshot
+}
+
+func mcpTransportPredecessorCoreMigrationSnapshot() migrationinit.Snapshot {
+	snapshot := currentCoreMigrationSnapshot()
+	snapshot.Core.Version = migrationinit.CoreMCPTransportPredecessorVersion
+	snapshot.CoreShape.Digest = migrationinit.CoreMCPTransportPredecessorDigest
+	snapshot.NonBookkeepingObjects = 91
+	snapshot.CoreShape.Tables = 91
+	snapshot.CoreShape.Constraints = 728
+	snapshot.CoreShape.Indexes = 309
+	snapshot.CoreShape.Triggers = 80
+	return snapshot
+}
+
+func workflowAttemptsPredecessorCoreMigrationSnapshot() migrationinit.Snapshot {
+	snapshot := currentCoreMigrationSnapshot()
+	snapshot.Core.Version = migrationinit.CoreWorkflowAttemptsPredecessorVersion
+	snapshot.CoreShape.Digest = migrationinit.CoreWorkflowAttemptsPredecessorDigest
+	snapshot.NonBookkeepingObjects = 92
+	snapshot.CoreShape.Tables = 92
+	snapshot.CoreShape.Constraints = 736
+	snapshot.CoreShape.Indexes = 310
+	snapshot.CoreShape.Triggers = 80
+	return snapshot
+}
+
+func workflowAdmissionPredecessorCoreMigrationSnapshot() migrationinit.Snapshot {
+	snapshot := currentCoreMigrationSnapshot()
+	snapshot.Core.Version = migrationinit.CoreWorkflowAdmissionPredecessorVersion
+	snapshot.CoreShape.Digest = migrationinit.CoreWorkflowAdmissionPredecessorDigest
+	snapshot.NonBookkeepingObjects = 91
+	snapshot.CoreShape.Tables = 91
+	snapshot.CoreShape.Constraints = 730
+	snapshot.CoreShape.Indexes = 309
+	snapshot.CoreShape.Triggers = 80
+	return snapshot
 }
 
 func legacyCoreMigrationSnapshot(version int64) migrationinit.Snapshot {

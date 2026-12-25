@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"net/http"
 	"regexp"
 	"strings"
 	"time"
@@ -88,14 +89,6 @@ func (s *RegistrationService) CreateAgentToken(ctx context.Context, creatorID uu
 			log.Error().Err(err).Str("agent_id", parsed.String()).Msg("registration.CreateAgentToken: GetAgentByIDForOwner")
 			return nil, httpx.Internal("查询 Agent 失败")
 		}
-		count, err := s.queries.CountActiveAgentTokensByAgent(ctx, parsed)
-		if err != nil {
-			log.Error().Err(err).Str("agent_id", parsed.String()).Msg("registration.CreateAgentToken: CountActiveAgentTokensByAgent")
-			return nil, httpx.Internal("查询 Agent Token 失败")
-		}
-		if count >= maxAgentTokens {
-			return nil, httpx.BadRequest("Agent Token 数量已达上限（10 个），请先撤销旧 token")
-		}
 		agent = &owned
 		agentID = &parsed
 		status = "active_runtime"
@@ -119,7 +112,7 @@ func (s *RegistrationService) CreateAgentToken(ctx context.Context, creatorID uu
 		return nil, httpx.Internal("生成 Agent Token 失败")
 	}
 	tokenHash := credential.FastTokenHash(plaintext)
-	token, err := s.queries.CreateAgentToken(ctx, db.CreateAgentTokenParams{
+	params := db.CreateAgentTokenParams{
 		AgentID:       agentID,
 		CreatorUserID: creatorID,
 		Name:          name,
@@ -129,14 +122,59 @@ func (s *RegistrationService) CreateAgentToken(ctx context.Context, creatorID uu
 		Status:        status,
 		ExpiresAt:     expiresAt,
 		RedeemedAt:    redeemedAt,
-	})
-	if err != nil {
-		log.Error().Err(err).Msg("registration.CreateAgentToken: insert")
-		return nil, httpx.Internal("创建 Agent Token 失败")
+	}
+	var token db.AgentToken
+	if agentID == nil {
+		token, err = s.queries.CreateAgentToken(ctx, params)
+		if err != nil {
+			log.Error().Err(err).Msg("registration.CreateAgentToken: insert")
+			return nil, httpx.Internal("创建 Agent Token 失败")
+		}
+	} else {
+		token, err = s.createBoundAgentToken(ctx, *agentID, params)
+		if err != nil {
+			return nil, err
+		}
 	}
 	resp := agentTokenResponse(token)
 	resp.PlaintextToken = plaintext
 	return &resp, nil
+}
+
+// createBoundAgentToken enforces the per-Agent token cap and inserts the token
+// in one transaction. The advisory lock serializes creation per Agent so two
+// concurrent requests cannot both observe nine active tokens and create an
+// eleventh one.
+func (s *RegistrationService) createBoundAgentToken(ctx context.Context, agentID uuid.UUID, params db.CreateAgentTokenParams) (db.AgentToken, error) {
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		log.Error().Err(err).Str("agent_id", agentID.String()).Msg("registration.CreateAgentToken: begin tx")
+		return db.AgentToken{}, httpx.Internal("数据库事务失败")
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, "agent-token-quota:"+agentID.String()); err != nil {
+		log.Error().Err(err).Str("agent_id", agentID.String()).Msg("registration.CreateAgentToken: lock quota")
+		return db.AgentToken{}, httpx.Internal("锁定 Agent Token 配额失败")
+	}
+	q := s.queries.WithTx(tx)
+	count, err := q.CountActiveAgentTokensByAgent(ctx, agentID)
+	if err != nil {
+		log.Error().Err(err).Str("agent_id", agentID.String()).Msg("registration.CreateAgentToken: CountActiveAgentTokensByAgent")
+		return db.AgentToken{}, httpx.Internal("查询 Agent Token 失败")
+	}
+	if count >= maxAgentTokens {
+		return db.AgentToken{}, httpx.BadRequest("Agent Token 数量已达上限（10 个），请先撤销旧 token")
+	}
+	token, err := q.CreateAgentToken(ctx, params)
+	if err != nil {
+		log.Error().Err(err).Str("agent_id", agentID.String()).Msg("registration.CreateAgentToken: insert")
+		return db.AgentToken{}, httpx.Internal("创建 Agent Token 失败")
+	}
+	if err := tx.Commit(ctx); err != nil {
+		log.Error().Err(err).Str("agent_id", agentID.String()).Msg("registration.CreateAgentToken: commit")
+		return db.AgentToken{}, httpx.Internal("创建 Agent Token 失败")
+	}
+	return token, nil
 }
 
 func (s *RegistrationService) ListAgentTokens(ctx context.Context, creatorID uuid.UUID, agentID *uuid.UUID, opts ListAgentTokensOptions) (*AgentTokenListResponse, error) {
@@ -244,10 +282,19 @@ func (s *RegistrationService) AgentTokenResource(ctx context.Context, creatorID,
 }
 
 // RegisterAgentViaToken 用 pending Agent Token 完成 Agent 注册。
+//
+// visibility 省略时为 private。可选的 capability / examples 与创作者端同样校验，
+// 和 Agent、skill 绑定、token 兑换在同一事务内写入；任一失败整体回滚。
+//
+// 已兑换的同一枚 token 带同一 slug 重试时（客户端丢失了首次 201 响应），按当前
+// Agent 与 token 重放同形响应，不写库、不签发明文；其他情况保持原有拒绝语义。
 func (s *RegistrationService) RegisterAgentViaToken(ctx context.Context, req *RegisterAgentViaTokenRequest) (*RegisterAgentViaTokenResponse, error) {
-	matched, err := s.verifyPendingAgentToken(ctx, req.AgentToken)
+	matched, replayToken, err := s.verifyPendingAgentToken(ctx, req.AgentToken)
 	if err != nil {
 		return nil, err
+	}
+	if replayToken != nil {
+		return s.replayCompletedRegistration(ctx, *replayToken, req)
 	}
 	if err := s.ensureCreator(ctx, matched.CreatorUserID); err != nil {
 		return nil, err
@@ -271,6 +318,10 @@ func (s *RegistrationService) RegisterAgentViaToken(ctx context.Context, req *Re
 		return nil, err
 	}
 	skillIDs, err := s.normalizeRegistrationSkillIDs(ctx, req.SkillIDs)
+	if err != nil {
+		return nil, err
+	}
+	capability, examples, err := prepareRegistrationOnboarding(req.Capability, req.Examples)
 	if err != nil {
 		return nil, err
 	}
@@ -317,6 +368,9 @@ func (s *RegistrationService) RegisterAgentViaToken(ctx context.Context, req *Re
 			return nil, httpx.Internal("绑定 Agent skill 失败")
 		}
 	}
+	if err := applyRegistrationOnboarding(ctx, q, created.ID, matched.CreatorUserID, capability, examples); err != nil {
+		return nil, err
+	}
 	redeemed, err := q.RedeemPendingAgentToken(ctx, db.RedeemPendingAgentTokenParams{
 		ID:            matched.ID,
 		AgentID:       created.ID,
@@ -336,10 +390,111 @@ func (s *RegistrationService) RegisterAgentViaToken(ctx context.Context, req *Re
 		return nil, httpx.Internal("提交注册事务失败")
 	}
 
-	return &RegisterAgentViaTokenResponse{
-		Agent:      toAgentResponse(&created),
-		AgentToken: agentTokenResponse(redeemed),
-	}, nil
+	return s.registrationResponse(ctx, &created, redeemed), nil
+}
+
+// applyRegistrationOnboarding writes the onboarding row and the optional
+// capability and examples inside the registration transaction, with the same
+// queries the creator endpoints use. Any failure aborts the registration, so
+// a registered Agent never has a partial declaration and the token is not
+// redeemed.
+func applyRegistrationOnboarding(
+	ctx context.Context,
+	q *db.Queries,
+	agentID, creatorID uuid.UUID,
+	capability *preparedCapability,
+	examples []*preparedExample,
+) error {
+	if err := q.EnsureOnboardingStatus(ctx, agentID); err != nil {
+		log.Error().Err(err).Str("agent_id", agentID.String()).Msg("registration.RegisterAgentViaToken: ensure onboarding status")
+		return httpx.Internal("初始化接入状态失败")
+	}
+	if capability != nil {
+		if _, err := q.UpsertAgentCapability(ctx, capability.upsertParams(agentID, creatorID)); err != nil {
+			log.Error().Err(err).Str("agent_id", agentID.String()).Msg("registration.RegisterAgentViaToken: upsert capability")
+			return httpx.Internal("保存能力声明失败")
+		}
+		if _, err := q.MarkCapabilitiesSet(ctx, agentID); err != nil {
+			log.Error().Err(err).Str("agent_id", agentID.String()).Msg("registration.RegisterAgentViaToken: mark capabilities set")
+			return httpx.Internal("保存能力声明失败")
+		}
+	}
+	for _, example := range examples {
+		if _, err := q.CreateAgentExample(ctx, example.createParams(agentID, creatorID)); err != nil {
+			if isCheckViolation(err) {
+				return httpx.Unprocessable("示例字段不符合约束")
+			}
+			log.Error().Err(err).Str("agent_id", agentID.String()).Msg("registration.RegisterAgentViaToken: create example")
+			return httpx.Internal("创建示例失败")
+		}
+	}
+	if len(examples) > 0 {
+		if _, err := q.MarkExamplesSet(ctx, db.MarkExamplesSetParams{AgentID: agentID, ExamplesSet: true}); err != nil {
+			log.Error().Err(err).Str("agent_id", agentID.String()).Msg("registration.RegisterAgentViaToken: mark examples set")
+			return httpx.Internal("创建示例失败")
+		}
+	}
+	return nil
+}
+
+// replayCompletedRegistration answers a retry whose first 201 was lost. It only
+// succeeds when the token was redeemed by the registration that created the
+// creator's Agent, is still bound to it, and the request names that Agent's
+// slug; it performs no writes and never returns a plaintext token. Every other
+// case, including tokens issued directly for an existing Agent, keeps the
+// pre-existing 401.
+func (s *RegistrationService) replayCompletedRegistration(
+	ctx context.Context,
+	token db.AgentToken,
+	req *RegisterAgentViaTokenRequest,
+) (*RegisterAgentViaTokenResponse, error) {
+	rejected := httpx.Unauthorized("Agent Token 无效或已失效")
+	// An omitted slug is derived with a random suffix during registration, so
+	// it can never identify the Agent created by the first attempt.
+	slug := strings.TrimSpace(req.Slug)
+	if slug == "" || token.AgentID == nil {
+		return nil, rejected
+	}
+	if err := s.ensureCreator(ctx, token.CreatorUserID); err != nil {
+		var httpErr *httpx.HTTPError
+		if errors.As(err, &httpErr) && httpErr.Status >= http.StatusInternalServerError {
+			return nil, err
+		}
+		return nil, rejected
+	}
+	registered, err := s.queries.GetAgentByIDForOwner(ctx, db.GetAgentByIDForOwnerParams{
+		ID:        *token.AgentID,
+		CreatorID: token.CreatorUserID,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, rejected
+	}
+	if err != nil {
+		log.Error().Err(err).Str("token_id", token.ID.String()).Msg("registration.RegisterAgentViaToken: replay GetAgentByIDForOwner")
+		return nil, httpx.Internal("查询 Agent 失败")
+	}
+	if registered.Slug != slug || !redeemedByRegistration(token, registered) {
+		return nil, rejected
+	}
+	// capability / examples in the retried body are neither compared nor
+	// applied: the first attempt wrote them atomically with the Agent, and
+	// the owner may have edited them since. The response reports the stored
+	// state, so onboarding and next_actions show what actually exists.
+	return s.registrationResponse(ctx, &registered, token), nil
+}
+
+// redeemedByRegistration reports whether token became active by redeeming a
+// pending registration token that created agent. Registration runs
+// RedeemPendingAgentToken (redeemed_at = NOW()) and the Agent INSERT
+// (created_at DEFAULT now()) in one transaction, so both timestamps are equal,
+// and the pending token was minted in an earlier transaction. A token issued
+// directly for an existing Agent stamps redeemed_at at issue time, after the
+// Agent existed, so it can never satisfy both. The agent_tokens trigger keeps
+// created_at and redeemed_at immutable once a token is active.
+func redeemedByRegistration(token db.AgentToken, agent db.Agent) bool {
+	return token.RedeemedAt != nil &&
+		token.RedeemedAt.Equal(agent.CreatedAt) &&
+		token.CreatedAt.Before(*token.RedeemedAt)
 }
 
 func normalizeAgentTokenListOptions(opts ListAgentTokensOptions) ListAgentTokensOptions {
@@ -391,15 +546,20 @@ func (s *RegistrationService) ensureCreator(ctx context.Context, userID uuid.UUI
 
 // verifyPendingAgentToken 解析明文 token，按 prefix 拉候选后校验哈希。
 // 不修改状态；调用方在事务里走 RedeemPendingAgentToken 原子兑换。
-func (s *RegistrationService) verifyPendingAgentToken(ctx context.Context, plaintext string) (db.AgentToken, error) {
+// 没有待兑换 token 命中时，再匹配已绑定 Agent、未撤销未过期的 active_runtime
+// token，作为第二个返回值交给调用方判断是否属于注册重放。
+func (s *RegistrationService) verifyPendingAgentToken(ctx context.Context, plaintext string) (db.AgentToken, *db.AgentToken, error) {
 	plaintext = strings.TrimSpace(plaintext)
 	if !credential.HasAnyPrefix(plaintext, credential.AgentTokenPrefix) ||
 		!credential.ValidLengthForPrefix(plaintext, credential.AgentTokenPrefix) {
-		return db.AgentToken{}, httpx.Unauthorized("Agent Token 无效")
+		return db.AgentToken{}, nil, httpx.Unauthorized("Agent Token 无效")
 	}
 	tokens, err := s.queries.ListActiveAgentTokensByPrefix(ctx, plaintext[:agentTokenPrefixLen])
 	if err != nil {
-		return db.AgentToken{}, httpx.Unauthorized("Agent Token 无效")
+		// A lookup outage must not look like a bad credential: clients discard
+		// tokens on 401.
+		log.Error().Err(err).Msg("registration.RegisterAgentViaToken: ListActiveAgentTokensByPrefix")
+		return db.AgentToken{}, nil, httpx.Internal("查询 Agent Token 失败")
 	}
 	now := time.Now()
 	for _, t := range tokens {
@@ -410,10 +570,22 @@ func (s *RegistrationService) verifyPendingAgentToken(ctx context.Context, plain
 			continue
 		}
 		if credential.VerifyTokenHash(t.TokenHash, plaintext) {
-			return t, nil
+			return t, nil, nil
 		}
 	}
-	return db.AgentToken{}, httpx.Unauthorized("Agent Token 无效或已失效")
+	for i := range tokens {
+		t := tokens[i]
+		if t.Status != "active_runtime" || t.AgentID == nil || t.RevokedAt != nil {
+			continue
+		}
+		if t.ExpiresAt != nil && t.ExpiresAt.Before(now) {
+			continue
+		}
+		if credential.VerifyTokenHash(t.TokenHash, plaintext) {
+			return db.AgentToken{}, &t, nil
+		}
+	}
+	return db.AgentToken{}, nil, httpx.Unauthorized("Agent Token 无效或已失效")
 }
 
 func normalizeAgentTokenScopes(scopes []string, agent *db.Agent) ([]string, error) {

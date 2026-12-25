@@ -140,6 +140,7 @@ type RunResponse struct {
 	BrowserMutationOriginsSHA256       string                          `json:"browser_mutation_origins_sha256,omitempty"`
 	BrowserContractID                  string                          `json:"browser_contract_id,omitempty"`
 	DispatchState                      string                          `json:"dispatch_state"`
+	WaitingReason                      string                          `json:"waiting_reason,omitempty"`
 	AttemptCount                       int32                           `json:"attempt_count"`
 	MaxAttempts                        int32                           `json:"max_attempts"`
 	NextAttemptAt                      *time.Time                      `json:"next_attempt_at,omitempty"`

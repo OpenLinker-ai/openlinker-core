@@ -2,6 +2,7 @@ package coreapi
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -19,7 +20,9 @@ import (
 	"github.com/OpenLinker-ai/openlinker-core/pkg/a2a"
 	coreadmin "github.com/OpenLinker-ai/openlinker-core/pkg/admin"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/agent"
+	"github.com/OpenLinker-ai/openlinker-core/pkg/alertmirror"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/auth"
+	"github.com/OpenLinker-ai/openlinker-core/pkg/catalogregistry"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/config"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/cutover"
 	db "github.com/OpenLinker-ai/openlinker-core/pkg/db/generated"
@@ -30,7 +33,9 @@ import (
 	corellm "github.com/OpenLinker-ai/openlinker-core/pkg/llm"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/mcp"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/mcpbinding"
+	"github.com/OpenLinker-ai/openlinker-core/pkg/notification"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/registry"
+	"github.com/OpenLinker-ai/openlinker-core/pkg/registryprojection"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/runtime"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/runtimepki"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/skill"
@@ -95,6 +100,7 @@ func RegisterRuntimeAttachOnly(
 	opts Options,
 ) *Services {
 	_ = rootCtx // Kept in the signature to make the lifecycle boundary explicit.
+	cfg = runtimeAttachOnlyConfig(cfg)
 	e.GET(
 		"/.well-known/openlinker.json",
 		discovery.ServeOpenLinkerManifestWithRuntimeTransportPolicy(
@@ -136,6 +142,38 @@ func RegisterRuntimeAttachOnly(
 	}
 }
 
+const alertNotificationMirrorStartupTimeout = 2 * time.Minute
+
+func completeAlertNotificationMirror(pool *pgxpool.Pool, required bool) {
+	if pool == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), alertNotificationMirrorStartupTimeout)
+	defer cancel()
+	result, err := alertmirror.Backfill(ctx, pool, alertmirror.Options{})
+	if err != nil {
+		if required {
+			panic(fmt.Errorf("complete the alert notification mirror before serving notifications: %w", err))
+		}
+		log.Warn().Err(err).Int64("inserted", result.Inserted).
+			Msg("alert notification mirror is incomplete; api migrate up or the next start completes it")
+		return
+	}
+	if result.Inserted > 0 {
+		log.Info().Int64("inserted", result.Inserted).Int("batches", result.Batches).
+			Msg("alert notification mirror completed")
+	}
+}
+
+func runtimeAttachOnlyConfig(cfg *config.Config) *config.Config {
+	if cfg == nil {
+		return nil
+	}
+	restricted := *cfg
+	restricted.AgentPresenceEnabled = false
+	return &restricted
+}
+
 // Register mounts all core-owned HTTP routes and starts core-owned workers.
 func Register(rootCtx context.Context, e *echo.Echo, pool *pgxpool.Pool, cfg *config.Config, opts Options) *Services {
 	e.GET("/.well-known/openlinker.json", discovery.ServeOpenLinkerManifest(cfg))
@@ -170,6 +208,7 @@ func Register(rootCtx context.Context, e *echo.Echo, pool *pgxpool.Pool, cfg *co
 	runUpdates := runtime.NewRunUpdateHub(eventWake)
 
 	agentMarketSvc := agent.NewMarketService(pool)
+	agentMarketSvc.SetAgentPresenceEnabled(cfg.AgentPresenceOn())
 	agentMarketHandler := agent.NewMarketHandler(agentMarketSvc)
 	agentMarketHandler.Register(api)
 	agentMarketHandler.RegisterProtected(api, jwtMiddleware)
@@ -180,6 +219,11 @@ func Register(rootCtx context.Context, e *echo.Echo, pool *pgxpool.Pool, cfg *co
 	agentHandler.RegisterProtected(api, jwtMiddleware)
 	if opts.AdminMiddleware != nil {
 		agentHandler.RegisterAdmin(api, jwtMiddleware, opts.AdminMiddleware)
+	}
+	completeAlertNotificationMirror(pool, cfg.SharedPhaseEndpointsEnabled())
+	if cfg.SharedPhaseEndpointsEnabled() {
+		agentHandler.RegisterOwnerSettings(api, jwtMiddleware)
+		notification.NewHandler(notification.NewService(pool)).Register(api, jwtMiddleware)
 	}
 
 	registrationSvc := agent.NewRegistrationService(pool, cfg)
@@ -208,7 +252,25 @@ func Register(rootCtx context.Context, e *echo.Echo, pool *pgxpool.Pool, cfg *co
 	skillPackages := skillpackage.NewHandler(pool)
 	skillPackages.Register(api, jwtMiddleware, hybridMw)
 	skillPackages.RegisterPublic(api)
-	mcpbinding.NewHandler(pool, cfg.EffectiveRuntimeMasterSecret()).Register(api, jwtMiddleware)
+	mcpBindings := mcpbinding.NewHandler(pool, cfg.EffectiveRuntimeMasterSecret())
+	mcpBindings.Register(api, jwtMiddleware)
+	catalogRegistries, err := catalogregistry.Parse(cfg.CatalogRegistries)
+	if err != nil {
+		panic(err)
+	}
+	catalogClient := catalogregistry.NewClient(catalogRegistries, catalogregistry.Options{})
+	catalogHandler := catalogregistry.NewHandler(catalogClient, pool, skillPackages, agentSvc, mcpBindings)
+	catalogHandler.SetPlatformMCP(cfg.CatalogProjectionRegistry, cfg.CatalogProjectionPublicURL)
+	catalogHandler.Register(api, jwtMiddleware)
+	if cfg.CatalogProjectionRegistry != "" {
+		projector, err := registryprojection.New(pool, catalogClient, cfg.CatalogProjectionRegistry, cfg.CatalogProjectionPublicURL)
+		if err != nil {
+			panic(err)
+		}
+		e.Use(projector.CompatMiddleware())
+		projector.RegisterLegacy(api)
+		projector.Start(rootCtx)
+	}
 
 	runtimeSvc := runtime.NewService(pool, cfg)
 	if cfg.RuntimeMTLSListenerEnabled() && opts.RuntimePKI != nil {
@@ -224,6 +286,7 @@ func Register(rootCtx context.Context, e *echo.Echo, pool *pgxpool.Pool, cfg *co
 		opts.RuntimeSignalBus, eventWake,
 	)
 	runtimeHandler.RegisterProtected(api, hybridMw, hybridMw)
+	configureAttachments(rootCtx, api, pool, cfg, hybridMw, runtimeSvc)
 	// Observation mounts on JWT only, not the hybrid group: watching a live
 	// screen is a person at a session, not a scriptable long-lived token.
 	runtimeHandler.RegisterObservation(api, jwtMiddleware)
@@ -277,8 +340,15 @@ func Register(rootCtx context.Context, e *echo.Echo, pool *pgxpool.Pool, cfg *co
 
 	workflowSvc := workflow.NewService(pool, runtimeSvc)
 	workflowSvc.SetRunUpdateSource(runUpdates)
+	workflowSvc.SetWorkflowNodeTimeout(time.Duration(cfg.WorkflowNodeTimeoutSeconds) * time.Second)
+	workflowSvc.SetWorkflowParallelism(cfg.WorkflowRunParallelism)
+	workflowSvc.SetWorkflowLimits(cfg.WorkflowMaxNodes, cfg.WorkflowMaxEdges)
+	workflowSvc.StartWorkflowRunEventListener(rootCtx)
 	workflowHandler := workflow.NewHandler(workflowSvc)
 	workflowHandler.RegisterProtected(api, hybridMw)
+	if opts.AdminMiddleware != nil {
+		workflow.NewAdminHandler(workflowSvc).Register(api, jwtMiddleware, opts.AdminMiddleware)
+	}
 	externalExecutionSvc := externalexecution.NewService(
 		agentSvc,
 		runtimeSvc,
@@ -296,6 +366,8 @@ func Register(rootCtx context.Context, e *echo.Echo, pool *pgxpool.Pool, cfg *co
 			Interval:   time.Duration(cfg.WorkflowRunWorkerIntervalSeconds) * time.Second,
 			StaleAfter: time.Duration(cfg.WorkflowRunStaleSeconds) * time.Second,
 			ClaimBurst: cfg.WorkflowRunClaimBurst,
+
+			MaxConcurrentRuns: cfg.WorkflowRunMaxConcurrent,
 		})
 	}
 
@@ -423,6 +495,24 @@ func (s externalWorkflowService) ValidateExternalExecutionTarget(
 	return &externalexecution.WorkflowTargetValidation{
 		TargetName: result.TargetName, Executable: result.Executable,
 		UnavailableReason: result.UnavailableReason, ContractHash: result.ContractHash,
+		TargetVersionID: result.TargetVersionID,
+	}, nil
+}
+
+func (s externalWorkflowService) ValidateExternalExecutionTargetVersion(
+	ctx context.Context,
+	targetOwnerID uuid.UUID,
+	workflowID uuid.UUID,
+	versionID *uuid.UUID,
+) (*externalexecution.WorkflowTargetValidation, error) {
+	result, err := s.inner.ValidateExternalExecutionTargetVersion(ctx, targetOwnerID, workflowID, versionID)
+	if err != nil {
+		return nil, err
+	}
+	return &externalexecution.WorkflowTargetValidation{
+		TargetName: result.TargetName, Executable: result.Executable,
+		UnavailableReason: result.UnavailableReason, ContractHash: result.ContractHash,
+		TargetVersionID: result.TargetVersionID,
 	}, nil
 }
 
@@ -637,6 +727,12 @@ func configureRuntime(
 			eventWake,
 		)
 	}
+	// Retention deletes only published rows past the window and needs no bus.
+	go runtime.StartRuntimeSignalOutboxRetentionWorker(
+		rootCtx,
+		db.New(pool),
+		runtime.RuntimeSignalOutboxRetentionConfig{},
+	)
 	return presence
 }
 

@@ -80,6 +80,7 @@ type Recommendation struct {
 	MatchScore    float32      `json:"match_score"` // [0,1]
 	Why           string       `json:"why"`         // 中文解释，如 "匹配 SQL 查询 + 数据分析"
 	MatchedSkills []SkillRef   `json:"matched_skills"`
+	MatchKind     string       `json:"match_kind"`
 }
 
 // TaskNextAction 是推荐/详情页给人类和外部 Agent 的结构化下一步。

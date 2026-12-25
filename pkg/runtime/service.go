@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/mcpbinding"
+	"github.com/OpenLinker-ai/openlinker-core/pkg/mcpclient"
 	"io"
 	"net/http"
 	"net/url"
@@ -25,6 +26,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/rs/zerolog/log"
 
+	"github.com/OpenLinker-ai/openlinker-core/pkg/agentpresence"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/browserpolicy"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/config"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/credential"
@@ -81,6 +83,7 @@ type TaskCallbackEnqueuer interface {
 // network I/O. Progress is written through EventStore and terminal facts only
 // through ResultFinalizer (or the database deadline reconciler after a crash).
 type Service struct {
+	attachments        RunAttachments
 	queries            *db.Queries
 	requirements       runRequirementQueries
 	pool               *pgxpool.Pool
@@ -123,7 +126,14 @@ type createRunOptions struct {
 	mcpGrant                  *mcpbinding.Reference
 	delegation                *Delegation
 	allowOfflineQueuedRuntime bool
+	ownerOfflineWaitWindow    bool
 	replayOfRunID             *uuid.UUID
+	// singleAcceptedExecution snapshots max_attempts = 1. Runtime counts
+	// only accepted Attempts against max_attempts (offers have their own
+	// budget), so an unaccepted offer can still be redispatched while an
+	// accepted Attempt that ends without a result is never re-executed.
+	// Workflow children use it: node retries happen only in the workflow.
+	singleAcceptedExecution bool
 	// beforeCreate runs inside the same transaction, immediately before the
 	// child Run is inserted. Runtime-scoped delegation uses it to revalidate
 	// the accepted parent Attempt under durable locks; a successful return is
@@ -172,6 +182,21 @@ func (s *Service) SetRunEffectHandlers(
 	s.effectWorker.SetHandlers(webhook, delivery)
 }
 
+// runtimeEndpointMaxIdleConnsPerHost raises net/http's default of two idle
+// connections per host, so concurrent direct_http and mcp_server calls to one
+// Agent endpoint reuse validated connections instead of redialing. Pure
+// connection-pool tuning: redirects, headers, timeouts and dial checks are
+// unchanged.
+const runtimeEndpointMaxIdleConnsPerHost = 32
+
+func newRuntimeEndpointHTTPClient(timeout time.Duration, allowLocalHTTP bool) *http.Client {
+	client := endpointurl.NewHTTPClient(timeout, allowLocalHTTP)
+	if transport, ok := client.Transport.(*http.Transport); ok {
+		transport.MaxIdleConnsPerHost = runtimeEndpointMaxIdleConnsPerHost
+	}
+	return client
+}
+
 // NewService 构造 Service。HTTP client timeout 取自 cfg.RunTimeoutSeconds（默认 60s）。
 func NewService(pool *pgxpool.Pool, cfg *config.Config) *Service {
 	timeout := time.Duration(cfg.RunTimeoutSeconds) * time.Second
@@ -185,7 +210,7 @@ func NewService(pool *pgxpool.Pool, cfg *config.Config) *Service {
 		pool:                     pool,
 		cfg:                      cfg,
 		eventStore:               NewEventStore(pool),
-		httpClient:               endpointurl.NewHTTPClient(timeout, cfg.AllowLocalHTTPEndpoints),
+		httpClient:               newRuntimeEndpointHTTPClient(timeout, cfg.AllowLocalHTTPEndpoints),
 		runtimePrincipalScopeKey: deriveRuntimePrincipalScopeKey(cfg),
 		browserControl:           NewBrowserHumanControl(pool),
 		browserObservation: NewBrowserObservation(
@@ -1113,6 +1138,17 @@ func (s *Service) StartRun(ctx context.Context, userID uuid.UUID, req *RunReques
 	return s.ProjectRunForViewer(ctx, userID, resp)
 }
 
+func (s *Service) StartAsyncRESTRun(ctx context.Context, userID uuid.UUID, req *RunRequest, source string) (*RunResponse, error) {
+	resp, err := s.startRunWithOptions(ctx, userID, req, source, createRunOptions{
+		allowOfflineQueuedRuntime: true,
+		ownerOfflineWaitWindow:    true,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return s.ProjectRunForViewer(ctx, userID, resp)
+}
+
 func (s *Service) startRunWithOptions(
 	ctx context.Context,
 	userID uuid.UUID,
@@ -1227,11 +1263,17 @@ func (s *Service) createRunningRun(
 		log.Error().Err(schemaErr).Str("agent_id", agentID.String()).Msg("runtime.Run: validate Agent input schema")
 		return nil, nil, httpx.Internal("Agent input_schema 配置无效")
 	}
+	attachmentIDs, err := s.checkRunAttachments(userID, req.Input)
+	if err != nil {
+		return nil, nil, err
+	}
 	if agent.ConnectionMode == "" {
 		agent.ConnectionMode = connectionModeDirectHTTP
 	}
 	runtimeAvailable := true
 	runtimeProfile := runtimeAgentExecutionProfile{}
+	presenceEnabled := s.agentPresenceEnabled()
+	waitingReason := ""
 	if !isQueuedRuntimeMode(agent.ConnectionMode) {
 		allowLocalHTTP := s.cfg != nil && s.cfg.AllowLocalHTTPEndpoints
 		if err := endpointurl.Validate(agent.EndpointURL, allowLocalHTTP); err != nil {
@@ -1253,7 +1295,16 @@ func (s *Service) createRunningRun(
 		); profileErr != nil {
 			return nil, nil, profileErr
 		}
-		available, checkErr := s.queries.HasActiveRuntimeSessionForAgent(ctx, agent.ID)
+		var available bool
+		var checkErr error
+		if presenceEnabled {
+			var sessions agentpresence.Summary
+			sessions, checkErr = agentpresence.SummaryFor(ctx, s.queries, agent.ID)
+			available = sessions.Online()
+			waitingReason = decideRunWaitingReason(runWaitingFacts{sessions: sessions})
+		} else {
+			available, checkErr = s.queries.HasActiveRuntimeSessionForAgent(ctx, agent.ID)
+		}
 		if checkErr != nil {
 			log.Error().Err(checkErr).Str("agent_id", agent.ID.String()).Msg("runtime.Run: HasActiveRuntimeSessionForAgent")
 			return nil, nil, httpx.Internal("检查 Runtime Worker 连接状态失败")
@@ -1335,7 +1386,19 @@ func (s *Service) createRunningRun(
 	}
 
 	endpointIdempotencySnapshot, maxAttempts := runEndpointIdempotencySnapshot(agent.ConnectionMode)
+	if opts.singleAcceptedExecution {
+		maxAttempts = 1
+	}
 	dispatchDeadlineAfter, runDeadlineAfter := s.runCreationDeadlineWindows(agent.ConnectionMode)
+	if opts.ownerOfflineWaitWindow && presenceEnabled && isQueuedRuntimeMode(agent.ConnectionMode) &&
+		waitingReason == RunWaitingReasonOffline {
+		var windowErr error
+		dispatchDeadlineAfter, runDeadlineAfter, windowErr = s.offlineWaitWindows(ctx, agent.ID)
+		if windowErr != nil {
+			log.Error().Err(windowErr).Str("agent_id", agent.ID.String()).Msg("runtime.Run: read offline wait")
+			return nil, nil, httpx.Internal("读取 Agent 离线等待时长失败")
+		}
+	}
 
 	// 4. The winner atomically writes the Run, its creation evidence and the
 	// durable dispatch wake-up. A conflict performs only the second-statement
@@ -1614,11 +1677,17 @@ func (s *Service) createRunningRun(
 				payload["recommended_action"] = "start_worker"
 				payload["next_action"] = queuedRuntimeWaitingNextAction(runID.String(), agent.ID)
 			}
+			if waitingReason != "" {
+				payload[runWaitingReasonPayloadKey] = waitingReason
+			}
 			event, eventErr := createRunEventRecord(ctx, q, runID, nil, eventType, payload)
 			if eventErr != nil {
 				return eventErr
 			}
 			dispatchEvent = &event
+			if notifyErr := recordRunWaitingNotification(ctx, q, agent, userID, waitingReason); notifyErr != nil {
+				return notifyErr
+			}
 		}
 		return nil
 	})
@@ -1647,6 +1716,7 @@ func (s *Service) createRunningRun(
 	if dispatchEvent != nil {
 		s.triggerTaskCallbackEvent(dispatchEvent)
 	}
+	s.bindRunAttachments(runID, attachmentIDs)
 
 	invocation := &runInvocation{
 		runID:            runID,
@@ -1666,6 +1736,7 @@ func (s *Service) createRunningRun(
 	resp.A2AContext = runA2AContextResponseFromRequest(runA2AContext)
 	resp.TaskCallback = taskCallbackResp
 	attachRunBrowserPolicyFromProfile(executionProfile, runtimeProfile, resp)
+	resp.WaitingReason = waitingReason
 	if opts.replayOfRunID != nil {
 		resp.ReplayOfRunID = opts.replayOfRunID.String()
 	}
@@ -1997,6 +2068,7 @@ func (s *Service) GetRunUnprojected(ctx context.Context, userID, runID uuid.UUID
 	s.attachRunRequirementEvidence(ctx, runID, resp)
 	s.attachRunBrowserPolicyEvidence(ctx, runID, resp)
 	s.attachRunEvidenceSummary(ctx, runID, resp)
+	s.attachRunWaitingReason(ctx, runID, resp)
 	delegation, err := s.queries.GetRunDelegationByChild(ctx, runID)
 	if err == nil {
 		resp.ParentRunID = delegation.ParentRunID.String()
@@ -2262,7 +2334,7 @@ func (s *Service) ListRunEvents(ctx context.Context, userID, runID uuid.UUID, af
 	}
 	resp := make([]RunEventResponse, 0, len(events))
 	for _, event := range events {
-		resp = append(resp, projectRunEvent(projection, runEventToResponse(event)))
+		resp = append(resp, projectRunEvent(projection, s.runEventResponse(event)))
 	}
 	return resp, nil
 }
@@ -2688,6 +2760,15 @@ func (s *Service) callMCPServer(
 	if conversation := s.conversationContextForRun(ctx, runID); conversation != nil {
 		metadata["conversation"] = conversation
 	}
+	// Arguments and the authoritative _meta above are identical for every
+	// transport; only how they reach the server differs.
+	if transport := mcpclient.NormalizeTransport(agent.MCPTransport); transport != mcpclient.TransportLegacyJSON {
+		return s.callMCPServerSession(ctx, agent, transport, runID, mcpToolCallParams{
+			Name:      toolName,
+			Arguments: req.Input,
+			Metadata:  metadata,
+		})
+	}
 	payload, err := json.Marshal(mcpToolCallRequest{
 		JSONRPC: "2.0",
 		ID:      runID.String(),
@@ -2711,16 +2792,25 @@ func (s *Service) callMCPServer(
 	httpReq.Header.Set("User-Agent", "OpenLinker/1.0")
 	httpReq.Header.Set("X-OpenLinker-Run-Id", runID.String())
 	httpReq.Header.Set("X-OpenLinker-Timestamp", fmt.Sprintf("%d", time.Now().Unix()))
+	customHeaderName := mcpAuthHeaderName(agent)
 	if agent.EndpointAuthHeader != nil && *agent.EndpointAuthHeader != "" {
 		auth := strings.TrimSpace(*agent.EndpointAuthHeader)
-		if strings.HasPrefix(strings.ToLower(auth), "bearer ") {
+		if customHeaderName != "" {
+			httpReq.Header.Set(customHeaderName, auth)
+		} else if strings.HasPrefix(strings.ToLower(auth), "bearer ") {
 			httpReq.Header.Set("Authorization", auth)
 		} else {
 			httpReq.Header.Set("X-OpenLinker-Token", auth)
 		}
 	}
 
-	resp, err := s.httpClient.Do(httpReq)
+	client := s.httpClient
+	if customHeaderName != "" {
+		// The fixed cross-origin strip list does not know a custom header,
+		// so a redirect to another origin is refused instead.
+		client = s.sameOriginEndpointClient()
+	}
+	resp, err := client.Do(httpReq)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -2757,6 +2847,124 @@ func (s *Service) callMCPServer(
 		return nil, nil, &AgentError{Code: "MCP_TOOL_FAILED", Message: "MCP tool reported an execution error"}, nil
 	}
 	return normalizeMCPResult(mr.Result), nil, nil, nil
+}
+
+// mcpAuthHeaderName is the owner-chosen credential header of an mcp_server
+// Agent, or "" for the default Bearer / X-OpenLinker-Token routing.
+func mcpAuthHeaderName(agent *db.Agent) string {
+	if agent.EndpointAuthHeaderName == nil {
+		return ""
+	}
+	return strings.TrimSpace(*agent.EndpointAuthHeaderName)
+}
+
+func (s *Service) allowLocalHTTPEndpoints() bool {
+	return s.cfg != nil && s.cfg.AllowLocalHTTPEndpoints
+}
+
+// sameOriginEndpointClient shares the endpoint transport and timeout but
+// refuses cross-origin redirects.
+func (s *Service) sameOriginEndpointClient() *http.Client {
+	return &http.Client{
+		Transport:     s.httpClient.Transport,
+		Timeout:       s.httpClient.Timeout,
+		CheckRedirect: endpointurl.SameOriginRedirectPolicy(s.allowLocalHTTPEndpoints()),
+	}
+}
+
+// callMCPServerSession calls an mcp_server Agent over Streamable HTTP or
+// legacy HTTP+SSE in a session of its own. Results are interpreted exactly as
+// for legacy_json; transport and protocol failures map onto the same error
+// codes where one exists.
+func (s *Service) callMCPServerSession(
+	ctx context.Context, agent *db.Agent, transport string, runID uuid.UUID, params mcpToolCallParams,
+) (map[string]interface{}, []AgentEvent, *AgentError, error) {
+	header := http.Header{}
+	header.Set("User-Agent", "OpenLinker/1.0")
+	header.Set("X-OpenLinker-Run-Id", runID.String())
+	header.Set("X-OpenLinker-Timestamp", fmt.Sprintf("%d", time.Now().Unix()))
+	credential := ""
+	if agent.EndpointAuthHeader != nil {
+		credential = *agent.EndpointAuthHeader
+	}
+	if name, value, ok := mcpclient.CredentialHeader(credential, agent.EndpointAuthHeaderName); ok {
+		header.Set(name, value)
+	}
+	totalTimeout := s.httpClient.Timeout
+	if totalTimeout <= 0 {
+		totalTimeout = 60 * time.Second
+	}
+	result, err := mcpclient.CallTool(ctx, mcpclient.Config{
+		Transport:      transport,
+		EndpointURL:    agent.EndpointURL,
+		Header:         header,
+		HTTPClient:     mcpclient.NewHTTPClient(s.httpClient, s.allowLocalHTTPEndpoints()),
+		AllowLocalHTTP: s.allowLocalHTTPEndpoints(),
+		Limits: mcpclient.Limits{
+			TotalTimeout:   totalTimeout,
+			MaxEventBytes:  maxAgentResponseBodyBytes,
+			MaxStreamBytes: 2 * maxAgentResponseBodyBytes,
+		},
+	}, runID.String(), params)
+	if err != nil {
+		if agentErr := mcpSessionAgentError(err, credential); agentErr != nil {
+			return nil, nil, agentErr, nil
+		}
+		return nil, nil, nil, err
+	}
+	if failed, _ := result["isError"].(bool); failed {
+		return nil, nil, &AgentError{Code: "MCP_TOOL_FAILED", Message: "MCP tool reported an execution error"}, nil
+	}
+	return normalizeMCPResult(result), nil, nil, nil
+}
+
+// mcpSessionAgentError maps answers from the MCP endpoint to Agent errors.
+// Network failures, refused redirects and cancellation stay call errors, as
+// they are for legacy_json. Response bodies are never quoted, and the one
+// server-written text kept, a JSON-RPC error message, has the endpoint
+// credential redacted: an endpoint can reflect the headers it received, and
+// Run errors reach callers who must not learn the owner's credential.
+func mcpSessionAgentError(err error, credential string) *AgentError {
+	var status *mcpclient.HTTPStatusError
+	var rpc *mcpclient.RPCError
+	var protocol *mcpclient.ProtocolError
+	switch {
+	case errors.As(err, &status):
+		return &AgentError{
+			Code:    fmt.Sprintf("HTTP_%d", status.StatusCode),
+			Message: fmt.Sprintf("MCP endpoint returned HTTP %d during %s", status.StatusCode, status.Stage),
+		}
+	case errors.As(err, &rpc):
+		return &AgentError{Code: fmt.Sprintf("MCP_%d", rpc.Code), Message: truncate(redactCredential(rpc.Message, credential), errMsgMaxLen)}
+	case errors.As(err, &protocol):
+		return &AgentError{Code: "INVALID_MCP_RESPONSE", Message: truncate("MCP endpoint "+protocol.Stage+": "+protocol.Message, errMsgMaxLen)}
+	case errors.Is(err, mcpclient.ErrEndpointRejected):
+		return &AgentError{Code: "MCP_ENDPOINT_REJECTED", Message: "MCP endpoint event pointed outside the endpoint origin or failed the outbound endpoint policy"}
+	default:
+		return nil
+	}
+}
+
+// redactCredential removes the endpoint credential, and its token without an
+// authentication scheme such as "Bearer ", from text an endpoint wrote.
+func redactCredential(text, credential string) string {
+	credential = strings.TrimSpace(credential)
+	if credential == "" {
+		return text
+	}
+	secrets := []string{credential}
+	if fields := strings.Fields(credential); len(fields) > 1 {
+		secrets = append(secrets, fields[len(fields)-1])
+	}
+	// Every nonempty secret is removed, however short: a short credential
+	// is still the owner's credential. Over-redacting an error is harmless.
+	for _, secret := range secrets {
+		if secret == "" {
+			continue
+		}
+		text = strings.ReplaceAll(text, secret, "[redacted]")
+	}
+	return text
 }
 
 func readAgentResponseBody(r io.Reader) ([]byte, error) {

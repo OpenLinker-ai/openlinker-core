@@ -18,6 +18,7 @@ import (
 	"github.com/OpenLinker-ai/openlinker-core/pkg/config"
 	db "github.com/OpenLinker-ai/openlinker-core/pkg/db/generated"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/httpx"
+	"github.com/OpenLinker-ai/openlinker-core/pkg/mcpclient"
 )
 
 // slugPattern 与 schema CHECK 约束一致：以小写字母/数字开头结尾，中间允许连字符。
@@ -47,6 +48,9 @@ type Service struct {
 	cfg                       *config.Config
 	dryRunner                 DryRunner
 	runtimeAttachReadOnlyMode bool
+	// availabilityResultBeforeCommit is a test hook run inside the monitor's
+	// guarded result transaction just before commit; nil in production.
+	availabilityResultBeforeCommit func(ctx context.Context, agentID uuid.UUID)
 }
 
 // NewRuntimeAttachReadOnlyService constructs the creator inventory reader
@@ -89,8 +93,12 @@ func (s *Service) SetDryRunner(r DryRunner) {
 //  1. 校验用户存在且 is_creator=true → 否则 Forbidden
 //  2. 校验 slug 格式 → 否则 Unprocessable
 //  3. CheckSlugAvailable → 否则 Conflict
-//  4. INSERT agents（默认 public，可显式选择 unlisted/private）；UNIQUE 兜底再次 Conflict
+//  4. INSERT agents（省略 visibility 时默认 private，可显式选择 public/unlisted）；UNIQUE 兜底再次 Conflict
 func (s *Service) CreateAgent(ctx context.Context, creatorID uuid.UUID, req *CreateAgentRequest) (*AgentResponse, error) {
+	return s.CreateAgentWithin(ctx, creatorID, req, nil)
+}
+
+func (s *Service) CreateAgentWithin(ctx context.Context, creatorID uuid.UUID, req *CreateAgentRequest, within func(context.Context, pgx.Tx, uuid.UUID) error) (*AgentResponse, error) {
 	user, err := s.queries.GetUserByID(ctx, creatorID)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -120,6 +128,11 @@ func (s *Service) CreateAgent(ctx context.Context, creatorID uuid.UUID, req *Cre
 	if err != nil {
 		return nil, err
 	}
+	createHeaderName := req.EndpointAuthHeaderName
+	connection, err = connection.withMCPCallShape(req.MCPTransport, &createHeaderName)
+	if err != nil {
+		return nil, err
+	}
 
 	avail, err := s.queries.CheckSlugAvailable(ctx, slug)
 	if err != nil {
@@ -137,33 +150,46 @@ func (s *Service) CreateAgent(ctx context.Context, creatorID uuid.UUID, req *Cre
 	authHeader := normalizeAuthHeader(req.EndpointAuthHeader)
 	visibility := strings.TrimSpace(req.Visibility)
 	if visibility == "" {
-		visibility = "public"
+		// New Agents start private: they are listed only after the owner
+		// verifies them and publishes explicitly.
+		visibility = "private"
 	}
 	var created db.Agent
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		qtx := s.queries.WithTx(tx)
 		var createErr error
 		created, createErr = qtx.CreateAgent(ctx, db.CreateAgentParams{
-			CreatorID:          creatorID,
-			Slug:               slug,
-			Name:               strings.TrimSpace(req.Name),
-			Description:        strings.TrimSpace(req.Description),
-			EndpointURL:        connection.EndpointURL,
-			EndpointAuthHeader: authHeader,
-			PricePerCallCents:  req.PricePerCallCents,
-			Tags:               normalizeTagsForInsert(req.Tags),
-			Visibility:         visibility,
-			ConnectionMode:     connection.Mode,
-			MCPToolName:        connection.MCPToolName,
+			CreatorID:              creatorID,
+			Slug:                   slug,
+			Name:                   strings.TrimSpace(req.Name),
+			Description:            strings.TrimSpace(req.Description),
+			EndpointURL:            connection.EndpointURL,
+			EndpointAuthHeader:     authHeader,
+			PricePerCallCents:      req.PricePerCallCents,
+			Tags:                   normalizeTagsForInsert(req.Tags),
+			Visibility:             visibility,
+			ConnectionMode:         connection.Mode,
+			MCPToolName:            connection.MCPToolName,
+			MCPTransport:           connection.MCPTransport,
+			EndpointAuthHeaderName: connection.EndpointAuthHeaderName,
 		})
 		if createErr != nil {
 			return createErr
+		}
+		if within != nil {
+			if err := within(ctx, tx, created.ID); err != nil {
+				return err
+			}
 		}
 		if len(skillIDs) == 0 {
 			return nil
 		}
 		return db.ReplaceAgentSkills(ctx, tx, created.ID, skillIDs)
 	})
+	var hookErr *httpx.HTTPError
+	if errors.As(err, &hookErr) {
+		return nil, err
+	}
 	if err != nil {
 		// UNIQUE violation 兜底（并发场景）
 		if isUniqueViolation(err) {
@@ -190,68 +216,131 @@ func (s *Service) CreateAgent(ctx context.Context, creatorID uuid.UUID, req *Cre
 //   - disabled → Forbidden
 //
 // Visibility 空串视为不改（默认沿用旧值）；显式传值则按 public/unlisted/private 校验。
+//
+// 读取、沿用省略字段、校验与写入在同一事务内完成，读取时锁定 Agent 行，
+// 并发的可见性 / 连接修改要么先提交并被本次读取看到，要么等待本次提交，
+// 不会被本次请求用旧值覆盖。
+//
+// 连接目标（connection_mode / endpoint_url / mcp_tool_name）变化时，同一事务内
+// 让旧目标的就绪证据失效：可用性快照与 dry-run 回到未验证，已认证回到 pending，
+// Skill Benchmark 汇总回到 pending。仅调用凭据（endpoint_auth_header）变化时
+// 只重置可用性与 dry-run。其他字段的编辑不触碰任何证据。
 func (s *Service) UpdateAgent(ctx context.Context, agentID, creatorID uuid.UUID, req *UpdateAgentRequest) (*AgentResponse, error) {
-	existing, err := s.queries.GetAgentByIDForOwner(ctx, db.GetAgentByIDForOwnerParams{
-		ID:        agentID,
-		CreatorID: creatorID,
-	})
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, httpx.NotFound("Agent 不存在")
+	var updated db.Agent
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		qtx := s.queries.WithTx(tx)
+		existing, err := qtx.GetAgentByIDForOwnerForUpdate(ctx, db.GetAgentByIDForOwnerParams{
+			ID:        agentID,
+			CreatorID: creatorID,
+		})
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return httpx.NotFound("Agent 不存在")
+			}
+			log.Error().Err(err).Msg("agent.UpdateAgent: GetAgentByIDForOwner")
+			return httpx.Internal("查询 Agent 失败")
 		}
-		log.Error().Err(err).Msg("agent.UpdateAgent: GetAgentByIDForOwner")
-		return nil, httpx.Internal("查询 Agent 失败")
-	}
-	if existing.LifecycleStatus == "disabled" {
-		return nil, httpx.Forbidden("已下架的 Agent 不可编辑")
-	}
+		if existing.LifecycleStatus == "disabled" {
+			return httpx.Forbidden("已下架的 Agent 不可编辑")
+		}
 
-	connectionMode := req.ConnectionMode
-	if connectionMode == "" {
-		connectionMode = existing.ConnectionMode
-	}
-	endpointURL := req.EndpointURL
-	if endpointURL == "" {
-		endpointURL = existing.EndpointURL
-	}
-	mcpToolName := req.MCPToolName
-	if mcpToolName == "" && existing.MCPToolName != nil && connectionMode == existing.ConnectionMode {
-		mcpToolName = *existing.MCPToolName
-	}
-	connection, err := normalizeConnectionSettings(
-		existing.Slug,
-		endpointURL,
-		connectionMode,
-		mcpToolName,
-		s.cfg.AllowLocalHTTPEndpoints,
-	)
-	if err != nil {
-		return nil, err
-	}
-	authHeader := nextEndpointAuthHeader(existing.EndpointAuthHeader, req.EndpointAuthHeader, req.ClearEndpointAuth)
-	visibility := strings.TrimSpace(req.Visibility)
-	if visibility == "" {
-		visibility = existing.Visibility
-	}
-	if err := s.requireBrowserAgentPrivateVisibility(ctx, agentID, visibility); err != nil {
-		return nil, err
-	}
-	updated, err := s.queries.UpdateAgentDraft(ctx, db.UpdateAgentDraftParams{
-		ID:                 agentID,
-		Name:               strings.TrimSpace(req.Name),
-		Description:        strings.TrimSpace(req.Description),
-		EndpointURL:        connection.EndpointURL,
-		EndpointAuthHeader: authHeader,
-		PricePerCallCents:  req.PricePerCallCents,
-		Tags:               normalizeTagsForInsert(req.Tags),
-		CreatorID:          creatorID,
-		Visibility:         visibility,
-		ConnectionMode:     connection.Mode,
-		MCPToolName:        connection.MCPToolName,
+		connectionMode := req.ConnectionMode
+		if connectionMode == "" {
+			connectionMode = existing.ConnectionMode
+		}
+		endpointURL := req.EndpointURL
+		if endpointURL == "" {
+			endpointURL = existing.EndpointURL
+		}
+		mcpToolName := req.MCPToolName
+		if mcpToolName == "" && existing.MCPToolName != nil && connectionMode == existing.ConnectionMode {
+			mcpToolName = *existing.MCPToolName
+		}
+		connection, err := normalizeConnectionSettings(
+			existing.Slug,
+			endpointURL,
+			connectionMode,
+			mcpToolName,
+			s.cfg.AllowLocalHTTPEndpoints,
+		)
+		if err != nil {
+			return err
+		}
+		// Omitted transport / header name keep the stored values while the
+		// Agent stays mcp_server; leaving mcp_server resets them.
+		mcpTransport := req.MCPTransport
+		headerName := req.EndpointAuthHeaderName
+		if existing.ConnectionMode == ConnectionModeMCPServer && connection.Mode == ConnectionModeMCPServer {
+			if mcpTransport == "" {
+				mcpTransport = existing.MCPTransport
+			}
+			if headerName == nil {
+				headerName = existing.EndpointAuthHeaderName
+			}
+		}
+		connection, err = connection.withMCPCallShape(mcpTransport, headerName)
+		if err != nil {
+			return err
+		}
+		authHeader := nextEndpointAuthHeader(existing.EndpointAuthHeader, req.EndpointAuthHeader, req.ClearEndpointAuth)
+		visibility := strings.TrimSpace(req.Visibility)
+		if visibility == "" {
+			visibility = existing.Visibility
+		}
+		if err := requireBrowserAgentPrivateVisibility(ctx, qtx, agentID, visibility); err != nil {
+			return err
+		}
+		invalidation := evidenceInvalidationForUpdate(&existing, connection, authHeader)
+		updated, err = qtx.UpdateAgentDraft(ctx, db.UpdateAgentDraftParams{
+			ID:                     agentID,
+			Name:                   strings.TrimSpace(req.Name),
+			Description:            strings.TrimSpace(req.Description),
+			EndpointURL:            connection.EndpointURL,
+			EndpointAuthHeader:     authHeader,
+			PricePerCallCents:      req.PricePerCallCents,
+			Tags:                   normalizeTagsForInsert(req.Tags),
+			CreatorID:              creatorID,
+			Visibility:             visibility,
+			ConnectionMode:         connection.Mode,
+			MCPToolName:            connection.MCPToolName,
+			MCPTransport:           connection.MCPTransport,
+			EndpointAuthHeaderName: connection.EndpointAuthHeaderName,
+		})
+		if err != nil || !invalidation.any() {
+			return err
+		}
+		// Evidence describes the previous connection target; supersede it in
+		// this transaction so no reader sees the new target with old evidence.
+		if err := invalidateAgentEvidence(ctx, qtx, agentID, invalidation); err != nil {
+			log.Error().Err(err).Str("agent_id", agentID.String()).Msg("agent.UpdateAgent: invalidate evidence")
+			return httpx.Internal("更新 Agent 失败")
+		}
+		event := log.Info().Str("agent_id", agentID.String()).
+			Bool("reachability_evidence_reset", invalidation.Reachability).
+			Bool("trust_evidence_reset", invalidation.Trust)
+		if invalidation.Trust && existing.CertificationStatus == "certified" {
+			event = event.Str("previous_certification_status", existing.CertificationStatus)
+			if existing.CertifiedAt != nil {
+				event = event.Time("previous_certified_at", *existing.CertifiedAt)
+			}
+		}
+		event.Msg("agent.UpdateAgent: connection change superseded readiness evidence")
+		if invalidation.Trust {
+			// Certification may have been reopened; return the committed row.
+			updated, err = qtx.GetAgentByIDForOwner(ctx, db.GetAgentByIDForOwnerParams{
+				ID:        agentID,
+				CreatorID: creatorID,
+			})
+		}
+		return err
 	})
 	if err == nil {
 		resp := s.toAgentResponseWithReadiness(ctx, &updated)
 		return &resp, nil
+	}
+	var httpErr *httpx.HTTPError
+	if errors.As(err, &httpErr) {
+		return nil, err
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		if isBrowserExecutionProfileRuntimeViolation(err) {
@@ -268,7 +357,7 @@ func (s *Service) UpdateAgent(ctx context.Context, agentID, creatorID uuid.UUID,
 	}
 
 	// RETURNING 0 行：可能不存在 / 不属于该 creator / 状态不允许编辑
-	existing, err = s.queries.GetAgentByIDForOwner(ctx, db.GetAgentByIDForOwnerParams{
+	existing, err := s.queries.GetAgentByIDForOwner(ctx, db.GetAgentByIDForOwnerParams{
 		ID:        agentID,
 		CreatorID: creatorID,
 	})
@@ -303,7 +392,7 @@ func (s *Service) SetVisibility(ctx context.Context, agentID, creatorID uuid.UUI
 		return nil, httpx.Forbidden("已下架的 Agent 不可编辑")
 	}
 	visibility = strings.TrimSpace(visibility)
-	if err := s.requireBrowserAgentPrivateVisibility(ctx, agentID, visibility); err != nil {
+	if err := requireBrowserAgentPrivateVisibility(ctx, s.queries, agentID, visibility); err != nil {
 		return nil, err
 	}
 	if err := s.queries.SetAgentVisibilityForOwner(ctx, db.SetAgentVisibilityForOwnerParams{
@@ -536,15 +625,16 @@ func equalStringSlices(left, right []string) bool {
 	return true
 }
 
-func (s *Service) requireBrowserAgentPrivateVisibility(
+func requireBrowserAgentPrivateVisibility(
 	ctx context.Context,
+	queries *db.Queries,
 	agentID uuid.UUID,
 	visibility string,
 ) error {
 	if visibility == "private" {
 		return nil
 	}
-	profile, err := s.queries.GetRuntimeAgentExecutionProfile(ctx, agentID)
+	profile, err := queries.GetRuntimeAgentExecutionProfile(ctx, agentID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
@@ -628,6 +718,18 @@ func (s *Service) ListMyAgentsPage(ctx context.Context, creatorID uuid.UUID, opt
 	for i := range rows {
 		out = append(out, s.agentListRowToResponse(&rows[i]))
 	}
+	if s.agentPresenceEnabled() {
+		targets := make([]connectionStateTarget, 0, len(out))
+		for i := range out {
+			item := &out[i]
+			targets = append(targets, connectionStateTarget{
+				agentID:        rows[i].ID,
+				connectionMode: item.ConnectionMode,
+				assign:         func(state string) { item.ConnectionState = state },
+			})
+		}
+		attachConnectionStates(ctx, s.queries, targets)
+	}
 	return &AgentListResponse{
 		Items:  out,
 		Total:  total,
@@ -658,6 +760,13 @@ func (s *Service) GetMyAgent(ctx context.Context, agentID, creatorID uuid.UUID) 
 		return nil, httpx.Internal("查询 Agent 失败")
 	}
 	resp := s.toAgentResponseWithReadiness(ctx, &a)
+	if s.agentPresenceEnabled() {
+		attachConnectionStates(ctx, s.queries, []connectionStateTarget{{
+			agentID:        a.ID,
+			connectionMode: a.ConnectionMode,
+			assign:         func(state string) { resp.ConnectionState = state },
+		}})
+	}
 	return &resp, nil
 }
 
@@ -726,33 +835,30 @@ func (s *Service) UpsertCapability(ctx context.Context, agentID, creatorID uuid.
 	if err := s.ensureAgentOwner(ctx, agentID, creatorID); err != nil {
 		return nil, err
 	}
-	summary := strings.TrimSpace(req.Summary)
-	if len(summary) > 1000 {
-		return nil, httpx.Unprocessable("summary 不能超过 1000 字符")
-	}
-	if err := validateCapabilitySchema(req.InputSchema, "input_schema"); err != nil {
-		return nil, httpx.Unprocessable(err.Error())
-	}
-	if err := validateCapabilitySchema(req.OutputSchema, "output_schema"); err != nil {
-		return nil, httpx.Unprocessable(err.Error())
-	}
-	inputJSON, err := json.Marshal(req.InputSchema)
+	prepared, err := prepareCapability(req)
 	if err != nil {
-		return nil, httpx.BadRequest("input_schema 不是合法 JSON")
-	}
-	outputJSON, err := json.Marshal(req.OutputSchema)
-	if err != nil {
-		return nil, httpx.BadRequest("output_schema 不是合法 JSON")
+		return nil, err
 	}
 
 	s.ensureOnboardingStatusBestEffort(ctx, agentID)
-	row, err := s.queries.UpsertAgentCapability(ctx, db.UpsertAgentCapabilityParams{
-		AgentID:      agentID,
-		CreatorID:    creatorID,
-		InputSchema:  inputJSON,
-		OutputSchema: outputJSON,
-		Summary:      summary,
-	})
+	var row db.AgentCapability
+	if s.pool != nil {
+		// The Agent row lock is the mutual exclusion point shared with
+		// visibility/lifecycle changes and with workflow external-execution
+		// launches, which re-check eligibility and the contract hash under
+		// a share lock on the same row.
+		err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+			var locked int
+			if err := tx.QueryRow(ctx, `SELECT 1 FROM agents WHERE id = $1 FOR UPDATE`, agentID).Scan(&locked); err != nil {
+				return err
+			}
+			var upsertErr error
+			row, upsertErr = s.queries.WithTx(tx).UpsertAgentCapability(ctx, prepared.upsertParams(agentID, creatorID))
+			return upsertErr
+		})
+	} else {
+		row, err = s.queries.UpsertAgentCapability(ctx, prepared.upsertParams(agentID, creatorID))
+	}
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, httpx.NotFound("Agent 不存在")
@@ -769,12 +875,8 @@ func (s *Service) UpsertCapability(ctx context.Context, agentID, creatorID uuid.
 
 // CreateExample 新增 Agent 输入/输出示例。
 func (s *Service) CreateExample(ctx context.Context, agentID, creatorID uuid.UUID, req *CreateExampleRequest) (*ExampleResponse, error) {
-	if req == nil || req.InputJSON == nil {
-		return nil, httpx.Unprocessable("input_json 必填")
-	}
-	title := strings.TrimSpace(req.Title)
-	if title == "" || len(title) > 120 {
-		return nil, httpx.Unprocessable("title 长度需在 1-120 字符之间")
+	if err := validateExampleShape(req); err != nil {
+		return nil, err
 	}
 	if err := s.ensureAgentOwner(ctx, agentID, creatorID); err != nil {
 		return nil, err
@@ -785,33 +887,18 @@ func (s *Service) CreateExample(ctx context.Context, agentID, creatorID uuid.UUI
 		return nil, httpx.Internal("查询示例数量失败")
 	}
 	if count >= maxAgentExamples {
-		return nil, httpx.BadRequest("每个 Agent 最多 20 条示例")
+		return nil, errAgentExampleLimit()
 	}
 	if err := s.validateExampleWithCapability(ctx, agentID, req.InputJSON, req.ExpectedOutputJSON); err != nil {
 		return nil, err
 	}
-
-	inputJSON, err := json.Marshal(req.InputJSON)
+	prepared, err := prepareExample(req)
 	if err != nil {
-		return nil, httpx.BadRequest("input_json 不是合法 JSON")
-	}
-	var expectedJSON []byte
-	if req.ExpectedOutputJSON != nil {
-		expectedJSON, err = json.Marshal(req.ExpectedOutputJSON)
-		if err != nil {
-			return nil, httpx.BadRequest("expected_output_json 不是合法 JSON")
-		}
+		return nil, err
 	}
 
 	s.ensureOnboardingStatusBestEffort(ctx, agentID)
-	row, err := s.queries.CreateAgentExample(ctx, db.CreateAgentExampleParams{
-		AgentID:            agentID,
-		CreatorID:          creatorID,
-		Title:              title,
-		InputJSON:          inputJSON,
-		ExpectedOutputJSON: expectedJSON,
-		SortOrder:          req.SortOrder,
-	})
+	row, err := s.queries.CreateAgentExample(ctx, prepared.createParams(agentID, creatorID))
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, httpx.NotFound("Agent 不存在")
@@ -869,6 +956,18 @@ func (s *Service) DeleteExample(ctx context.Context, agentID, exampleID, creator
 //  4. 把结果写到 agent_onboarding_status.dry_run_*
 //  5. 返回 DryRunResponse
 func (s *Service) RunDryRun(ctx context.Context, agentID, creatorID uuid.UUID) (*DryRunResponse, error) {
+	return s.runDryRun(ctx, agentID, creatorID, nil)
+}
+
+// runDryRun implements RunDryRun. The availability monitor passes a guard so a
+// probe result is stored only while the Agent row is still the version that
+// was probed and the monitor still holds the Agent's check lock; otherwise it
+// returns errAvailabilityResultDiscarded without writing anything.
+func (s *Service) runDryRun(
+	ctx context.Context,
+	agentID, creatorID uuid.UUID,
+	guard *availabilityResultGuard,
+) (*DryRunResponse, error) {
 	if s.dryRunner == nil {
 		return nil, httpx.ServiceUnavailable("dry-run 暂不可用")
 	}
@@ -928,15 +1027,20 @@ func (s *Service) RunDryRun(ctx context.Context, agentID, creatorID uuid.UUID) (
 		errPtr = &e
 	}
 
-	if _, dbErr := s.queries.UpdateDryRunResult(ctx, db.UpdateDryRunResultParams{
-		AgentID: agentID,
-		Result:  result,
-		Error:   errPtr,
-	}); dbErr != nil {
-		log.Warn().Err(dbErr).Str("agent_id", agentID.String()).Msg("agent.RunDryRun: UpdateDryRunResult")
+	var availability Availability
+	if guard != nil {
+		var stored bool
+		availability, stored = s.recordGuardedAvailabilityResult(ctx, &agentRow, *guard, result, errMsg,
+			&db.UpdateDryRunResultParams{AgentID: agentID, Result: result, Error: errPtr})
+		if !stored {
+			return nil, errAvailabilityResultDiscarded
+		}
+	} else {
+		availability, err = s.recordCreatorDryRunResult(ctx, &agentRow, result, errMsg, errPtr)
+		if err != nil {
+			return nil, err
+		}
 	}
-
-	availability := s.markAvailabilityAfterDryRun(ctx, &agentRow, result, errMsg)
 
 	return &DryRunResponse{
 		Result:       result,
@@ -961,17 +1065,12 @@ func (s *Service) validateExampleWithCapability(
 		log.Error().Err(err).Str("agent_id", agentID.String()).Msg("agent.validateExampleWithCapability")
 		return httpx.Internal("查询能力声明失败")
 	}
-	inputSchema := decodeJSONMap(capability.InputSchema)
-	if err := validateJSONAgainstSchema(input, inputSchema, "input_json"); err != nil {
-		return httpx.Unprocessable("input_json 不匹配 input_schema：" + err.Error())
-	}
-	if expectedOutput != nil {
-		outputSchema := decodeJSONMap(capability.OutputSchema)
-		if err := validateJSONAgainstSchema(expectedOutput, outputSchema, "expected_output_json"); err != nil {
-			return httpx.Unprocessable("expected_output_json 不匹配 output_schema：" + err.Error())
-		}
-	}
-	return nil
+	return validateExampleAgainstSchemas(
+		input,
+		expectedOutput,
+		decodeJSONMap(capability.InputSchema),
+		decodeJSONMap(capability.OutputSchema),
+	)
 }
 
 // CheckSlug 提交前实时校验 slug 是否可用。
@@ -1258,6 +1357,19 @@ func toAgentResponse(a *db.Agent) AgentResponse {
 		MCPToolName:         a.MCPToolName,
 		CreatedAt:           a.CreatedAt.UTC().Format(time.RFC3339),
 	}
+	// Only non-default call shapes are shown, so the response for every
+	// existing Agent is byte-for-byte what it was before transports existed.
+	// An absent mcp_transport means legacy_json; an absent header name means
+	// the default credential routing.
+	if a.ConnectionMode == ConnectionModeMCPServer {
+		if transport := mcpclient.NormalizeTransport(a.MCPTransport); transport != mcpclient.TransportLegacyJSON {
+			resp.MCPTransport = transport
+		}
+		if a.EndpointAuthHeaderName != nil && strings.TrimSpace(*a.EndpointAuthHeaderName) != "" {
+			name := strings.TrimSpace(*a.EndpointAuthHeaderName)
+			resp.EndpointAuthHeaderName = &name
+		}
+	}
 	if a.CertifiedAt != nil {
 		ts := a.CertifiedAt.UTC().Format(time.RFC3339)
 		resp.CertifiedAt = &ts
@@ -1308,22 +1420,118 @@ func deriveLegacyStatus(a *db.Agent) string {
 	}
 }
 
-func (s *Service) markAvailabilityAfterDryRun(ctx context.Context, agent *db.Agent, result, errMsg string) Availability {
-	var (
-		snapshot db.AgentAvailabilitySnapshot
-		err      error
-	)
-	if result == "pass" {
-		snapshot, err = s.queries.MarkAgentAvailabilitySuccess(ctx, agent.ID)
-	} else {
-		snapshot, err = s.queries.MarkAgentAvailabilityFailure(ctx, agent.ID)
+// recordCreatorDryRunResult stores a creator-triggered dry-run result (the
+// onboarding dry-run row, then the availability snapshot) in one transaction
+// that first share-locks the Agent while it still has the probed connection
+// target and endpoint credential. If the owner repointed the Agent while the
+// probe ran, nothing is stored and the caller gets a Conflict: the result
+// describes a target the Agent no longer uses. Other persistence failures stay
+// best-effort as before: they are logged and the current availability is
+// returned.
+func (s *Service) recordCreatorDryRunResult(
+	ctx context.Context,
+	agent *db.Agent,
+	result, errMsg string,
+	errPtr *string,
+) (Availability, error) {
+	var snapshot db.AgentAvailabilitySnapshot
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		q := s.queries.WithTx(tx)
+		if err := lockReachabilityEvidenceTarget(ctx, q, agent); err != nil {
+			return err
+		}
+		if _, err := q.UpdateDryRunResult(ctx, db.UpdateDryRunResultParams{
+			AgentID: agent.ID,
+			Result:  result,
+			Error:   errPtr,
+		}); err != nil {
+			return err
+		}
+		var err error
+		if result == "pass" {
+			snapshot, err = q.MarkAgentAvailabilitySuccess(ctx, agent.ID)
+		} else {
+			snapshot, err = q.MarkAgentAvailabilityFailure(ctx, agent.ID)
+		}
+		return err
+	})
+	if errors.Is(err, errEvidenceTargetChanged) {
+		log.Info().Str("agent_id", agent.ID.String()).
+			Msg("agent.RunDryRun: connection changed during dry-run, result discarded")
+		return Availability{}, httpx.Conflict("Agent 连接设置在 dry-run 期间已变化，结果未保存，请重新执行 dry-run")
 	}
 	if err != nil {
 		log.Warn().Err(err).Str("agent_id", agent.ID.String()).Str("result", result).Str("error", errMsg).
-			Msg("agent.markAvailabilityAfterDryRun")
-		return s.agentAvailability(ctx, agent.ID, agent.ConnectionMode)
+			Msg("agent.RunDryRun: record result")
+		return s.agentAvailability(ctx, agent.ID, agent.ConnectionMode), nil
 	}
-	return s.runtimeAwareAvailability(ctx, agent.ID, agent.ConnectionMode, availabilityFromSnapshot(snapshot))
+	return s.runtimeAwareAvailability(ctx, agent.ID, agent.ConnectionMode, availabilityFromSnapshot(snapshot)), nil
+}
+
+// recordGuardedAvailabilityResult writes a monitor result the same way the
+// creator path does (the onboarding dry-run row when dryRunResult is set, then
+// the availability snapshot), in one transaction on the session that holds the
+// Agent's check lock: if that session is lost the transaction cannot commit,
+// so another replica that takes over the lock never races this write. The
+// Agent row must still have the updated_at the check read and stays
+// share-locked until commit. Any guard or persistence failure reports false
+// and writes nothing; the caller then sends no alert.
+func (s *Service) recordGuardedAvailabilityResult(
+	ctx context.Context,
+	agent *db.Agent,
+	guard availabilityResultGuard,
+	result, errMsg string,
+	dryRunResult *db.UpdateDryRunResultParams,
+) (Availability, bool) {
+	var snapshot db.AgentAvailabilitySnapshot
+	var err error
+	if guard.lockConn == nil {
+		err = errors.New("availability check lock connection is closed")
+	} else {
+		err = pgx.BeginFunc(ctx, guard.lockConn, func(tx pgx.Tx) error {
+			q := s.queries.WithTx(tx)
+			if _, err := q.LockAgentIfUnchangedSince(ctx, db.LockAgentIfUnchangedSinceParams{
+				ID:        agent.ID,
+				UpdatedAt: agent.UpdatedAt,
+			}); err != nil {
+				if errors.Is(err, pgx.ErrNoRows) {
+					return errAvailabilityResultDiscarded
+				}
+				return err
+			}
+			if dryRunResult != nil {
+				// Unlike the creator path, a failed onboarding write aborts the
+				// whole result: nothing is stored and no alert is sent.
+				if _, err := q.UpdateDryRunResult(ctx, *dryRunResult); err != nil {
+					return err
+				}
+			}
+			var err error
+			if result == "pass" {
+				snapshot, err = q.MarkAgentAvailabilitySuccess(ctx, agent.ID)
+			} else {
+				snapshot, err = q.MarkAgentAvailabilityFailure(ctx, agent.ID)
+			}
+			if err != nil {
+				return err
+			}
+			if s.availabilityResultBeforeCommit != nil {
+				s.availabilityResultBeforeCommit(ctx, agent.ID)
+			}
+			return nil
+		})
+	}
+	if errors.Is(err, errAvailabilityResultDiscarded) {
+		log.Info().Str("agent_id", agent.ID.String()).
+			Msg("agent.RunDueAvailabilityChecks: agent changed during check, result discarded")
+		return Availability{}, false
+	}
+	if err != nil {
+		log.Warn().Err(err).Str("agent_id", agent.ID.String()).Str("result", result).Str("error", errMsg).
+			Msg("agent.RunDueAvailabilityChecks: result not stored, discarded")
+		return Availability{}, false
+	}
+	return s.runtimeAwareAvailability(ctx, agent.ID, agent.ConnectionMode, availabilityFromSnapshot(snapshot)), true
 }
 
 func availabilityFromSnapshot(snapshot db.AgentAvailabilitySnapshot) Availability {
@@ -1337,21 +1545,35 @@ func availabilityFromSnapshot(snapshot db.AgentAvailabilitySnapshot) Availabilit
 }
 
 func (s *Service) agentAvailability(ctx context.Context, agentID uuid.UUID, connectionMode string) Availability {
-	snapshot, err := s.queries.GetAgentAvailabilitySnapshot(ctx, agentID)
+	return currentAgentAvailability(ctx, s.queries, agentID, connectionMode)
+}
+
+func (s *Service) runtimeAwareAvailability(ctx context.Context, agentID uuid.UUID, connectionMode string, availability Availability) Availability {
+	return runtimeAwareAvailabilityFor(ctx, s.queries, agentID, connectionMode, availability)
+}
+
+func (s *Service) toAgentResponseWithReadiness(ctx context.Context, a *db.Agent) AgentResponse {
+	return agentResponseWithReadiness(ctx, s.queries, a)
+}
+
+// currentAgentAvailability reads the stored availability snapshot (unknown
+// when absent) and applies the live Runtime Session signal.
+func currentAgentAvailability(ctx context.Context, q *db.Queries, agentID uuid.UUID, connectionMode string) Availability {
+	snapshot, err := q.GetAgentAvailabilitySnapshot(ctx, agentID)
 	if err != nil {
 		if !errors.Is(err, pgx.ErrNoRows) {
 			log.Warn().Err(err).Str("agent_id", agentID.String()).Msg("agent.agentAvailability")
 		}
-		return s.runtimeAwareAvailability(ctx, agentID, connectionMode, availabilityResponse("unknown", nil, nil, nil, 0))
+		return runtimeAwareAvailabilityFor(ctx, q, agentID, connectionMode, availabilityResponse("unknown", nil, nil, nil, 0))
 	}
-	return s.runtimeAwareAvailability(ctx, agentID, connectionMode, availabilityFromSnapshot(snapshot))
+	return runtimeAwareAvailabilityFor(ctx, q, agentID, connectionMode, availabilityFromSnapshot(snapshot))
 }
 
-func (s *Service) runtimeAwareAvailability(ctx context.Context, agentID uuid.UUID, connectionMode string, availability Availability) Availability {
+func runtimeAwareAvailabilityFor(ctx context.Context, q *db.Queries, agentID uuid.UUID, connectionMode string, availability Availability) Availability {
 	if !isQueuedRuntimeConnectionMode(connectionMode) {
 		return availability
 	}
-	hasRuntime, err := s.queries.HasActiveRuntimeSessionForAgent(ctx, agentID)
+	hasRuntime, err := q.HasActiveRuntimeSessionForAgent(ctx, agentID)
 	if err != nil {
 		log.Warn().Err(err).Str("agent_id", agentID.String()).Msg("agent.runtimeAwareAvailability")
 		return availability
@@ -1359,9 +1581,11 @@ func (s *Service) runtimeAwareAvailability(ctx context.Context, agentID uuid.UUI
 	return availabilityForRuntimeSession(availability, hasRuntime)
 }
 
-func (s *Service) toAgentResponseWithReadiness(ctx context.Context, a *db.Agent) AgentResponse {
+// agentResponseWithReadiness is the owner-facing Agent DTO with current
+// availability, readiness and declared skill IDs (best effort).
+func agentResponseWithReadiness(ctx context.Context, q *db.Queries, a *db.Agent) AgentResponse {
 	resp := toAgentResponse(a)
-	availability := s.agentAvailability(ctx, a.ID, a.ConnectionMode)
+	availability := currentAgentAvailability(ctx, q, a.ID, a.ConnectionMode)
 	readiness := readinessForAgent(
 		a.Slug,
 		a.LifecycleStatus,
@@ -1373,12 +1597,12 @@ func (s *Service) toAgentResponseWithReadiness(ctx context.Context, a *db.Agent)
 	)
 	resp.Availability = &availability
 	resp.Readiness = &readiness
-	s.attachAgentSkillIDsBestEffort(ctx, &resp, a.ID)
+	attachAgentSkillIDsBestEffort(ctx, q, &resp, a.ID)
 	return resp
 }
 
-func (s *Service) attachAgentSkillIDsBestEffort(ctx context.Context, resp *AgentResponse, agentID uuid.UUID) {
-	skills, err := s.queries.ListAgentSkills(ctx, agentID)
+func attachAgentSkillIDsBestEffort(ctx context.Context, q *db.Queries, resp *AgentResponse, agentID uuid.UUID) {
+	skills, err := q.ListAgentSkills(ctx, agentID)
 	if err != nil {
 		log.Warn().Err(err).Str("agent_id", agentID.String()).Msg("agent.attachAgentSkillIDs")
 		return

@@ -96,6 +96,11 @@ func TestNonCreatorReadsAreRedactedOnEveryRunRoute(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, restarted.Replayed)
 	requireNoEcho(t, "idempotent POST /runs", restarted)
+	asyncRestarted, err := f.svc.StartAsyncRESTRun(ctx, f.buyer, retryReq, "")
+	require.NoError(t, err)
+	require.True(t, asyncRestarted.Replayed)
+	require.NotEmpty(t, asyncRestarted.Output)
+	requireNoEcho(t, "idempotent async POST /runs", asyncRestarted)
 
 	events, err := f.svc.ListRunEvents(ctx, f.buyer, f.runID, 0, 100)
 	require.NoError(t, err)
