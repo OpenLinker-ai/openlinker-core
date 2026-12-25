@@ -840,6 +840,7 @@ func TestDeliveryServiceErrors(t *testing.T) {
 }
 
 type fakeDeliveryQueries struct {
+	records        []db.ListRunProjectionRecordsRow
 	targets        []db.DeliveryTarget
 	listTargetsErr error
 
@@ -982,6 +983,10 @@ func (q *fakeDeliveryQueries) ListForeignWorkflowSources(context.Context, db.Lis
 	return q.workflowSources, nil
 }
 
+func (q *fakeDeliveryQueries) ListRunProjectionRecords(context.Context, db.ListRunProjectionRecordsParams) ([]db.ListRunProjectionRecordsRow, error) {
+	return q.records, nil
+}
+
 func (q *fakeDeliveryQueries) GetDeliveryTargetByID(context.Context, uuid.UUID) (db.DeliveryTarget, error) {
 	return q.target, q.targetErr
 }
@@ -1073,7 +1078,7 @@ func TestProjectDeliveryPayloadFiltersForNonCreatorOwner(t *testing.T) {
 		"origin": "203.0.113.7", "marker": "kept", "note": "used " + token,
 	}}
 
-	buyer, err := projectDeliveryPayload(ctx, q, payload, uuid.New(), uuid.New(), uuid.New())
+	buyer, err := projectDeliveryPayload(ctx, q, payload, db.Run{ID: uuid.New(), UserID: uuid.New(), AgentID: uuid.New()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1084,7 +1089,7 @@ func TestProjectDeliveryPayloadFiltersForNonCreatorOwner(t *testing.T) {
 		t.Fatalf("unexpected filtered output: %#v", buyer.Output)
 	}
 
-	creator, err := projectDeliveryPayload(ctx, q, payload, creatorID, uuid.New(), uuid.New())
+	creator, err := projectDeliveryPayload(ctx, q, payload, db.Run{ID: uuid.New(), UserID: creatorID, AgentID: uuid.New()})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -46,6 +46,14 @@ const maxAgentResponseBodyBytes = 4 << 20
 const taskCallbackSecretByteLen = 32
 const maxRunMessageContentLen = 10000
 
+const (
+	maxArtifactTitleLen    = 200
+	maxArtifactSourceIDLen = 200
+	maxArtifactMimeTypeLen = 200
+	maxArtifactFileURILen  = 2000
+	maxArtifactFileNameLen = 500
+)
+
 const nextActionSourceAgent = "agent"
 const maxA2AContextIDLen = 200
 const maxConversationHistoryRuns int32 = 50
@@ -3505,9 +3513,9 @@ func artifactFileMetadataFromMap(raw map[string]interface{}) artifactFileMetadat
 		return artifactFileMetadata{}
 	}
 	meta := artifactFileMetadata{
-		MimeType:   normalizeArtifactMetadataString(firstArtifactString(raw, "mime_type", "mimeType", "content_type", "contentType"), 200),
-		FileURI:    normalizeArtifactMetadataString(firstArtifactString(raw, "file_uri", "fileUri", "uri", "url"), 2000),
-		FileName:   normalizeArtifactMetadataString(firstArtifactString(raw, "file_name", "fileName", "name", "filename"), 500),
+		MimeType:   normalizeArtifactMetadataString(firstArtifactString(raw, "mime_type", "mimeType", "content_type", "contentType"), maxArtifactMimeTypeLen),
+		FileURI:    normalizeArtifactMetadataString(firstArtifactString(raw, "file_uri", "fileUri", "uri", "url"), maxArtifactFileURILen),
+		FileName:   normalizeArtifactMetadataString(firstArtifactString(raw, "file_name", "fileName", "name", "filename"), maxArtifactFileNameLen),
 		FileSHA256: normalizeSHA256(firstArtifactString(raw, "file_sha256", "fileSha256", "sha256", "checksum")),
 	}
 	if size, ok := firstArtifactInt64(raw, "file_size_bytes", "fileSizeBytes", "size_bytes", "sizeBytes", "size"); ok {
@@ -3558,7 +3566,7 @@ func mergeArtifactFileMetadata(base, next artifactFileMetadata) artifactFileMeta
 func firstArtifactString(raw map[string]interface{}, keys ...string) string {
 	for _, key := range keys {
 		if value, ok := raw[key].(string); ok && strings.TrimSpace(value) != "" {
-			return normalizeArtifactMetadataString(value, 2000)
+			return normalizeArtifactMetadataString(value, maxArtifactFileURILen)
 		}
 	}
 	return ""
@@ -3620,8 +3628,8 @@ func normalizeArtifactSourceID(value string) string {
 		value = "default"
 	}
 	runes := []rune(value)
-	if len(runes) > 200 {
-		return string(runes[:200])
+	if len(runes) > maxArtifactSourceIDLen {
+		return string(runes[:maxArtifactSourceIDLen])
 	}
 	return value
 }
@@ -3632,8 +3640,8 @@ func normalizeArtifactTitle(title string) string {
 		title = "Agent 产物"
 	}
 	runes := []rune(title)
-	if len(runes) > 200 {
-		return string(runes[:200])
+	if len(runes) > maxArtifactTitleLen {
+		return string(runes[:maxArtifactTitleLen])
 	}
 	return title
 }

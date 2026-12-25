@@ -123,6 +123,7 @@ type webhookEffectQueries interface {
 	GetRunByID(context.Context, uuid.UUID) (db.Run, error)
 	GetAgentByID(context.Context, uuid.UUID) (db.Agent, error)
 	ListForeignWorkflowSources(context.Context, db.ListForeignWorkflowSourcesParams) ([]db.ListForeignWorkflowSourcesRow, error)
+	ListRunProjectionRecords(context.Context, db.ListRunProjectionRecordsParams) ([]db.ListRunProjectionRecordsRow, error)
 	GetAgentWebhookConfig(context.Context, uuid.UUID) (db.GetAgentWebhookConfigRow, error)
 	CreateWebhookEffectDelivery(context.Context, db.CreateWebhookEffectDeliveryParams) (db.WebhookDelivery, error)
 	GetWebhookDeliveryByID(context.Context, uuid.UUID) (db.GetWebhookDeliveryRow, error)
@@ -144,6 +145,7 @@ type webhookEffectQueries interface {
 type webhookQueries interface {
 	GetAgentByID(context.Context, uuid.UUID) (db.Agent, error)
 	ListForeignWorkflowSources(context.Context, db.ListForeignWorkflowSourcesParams) ([]db.ListForeignWorkflowSourcesRow, error)
+	ListRunProjectionRecords(context.Context, db.ListRunProjectionRecordsParams) ([]db.ListRunProjectionRecordsRow, error)
 	SetAgentWebhook(context.Context, db.SetAgentWebhookParams) (int64, error)
 	ClearAgentWebhook(context.Context, db.ClearAgentWebhookParams) (int64, error)
 	GetAgentWebhookConfig(context.Context, uuid.UUID) (db.GetAgentWebhookConfigRow, error)
@@ -1208,9 +1210,8 @@ func parseTaskCallbackSubscriptionIDs(raw []string) ([]uuid.UUID, error) {
 }
 
 type taskCallbackAgentLookup interface {
+	runtimepkg.RunRecordQueries
 	GetRunByID(context.Context, uuid.UUID) (db.Run, error)
-	GetAgentByID(context.Context, uuid.UUID) (db.Agent, error)
-	ListForeignWorkflowSources(context.Context, db.ListForeignWorkflowSourcesParams) ([]db.ListForeignWorkflowSourcesRow, error)
 }
 
 // 回调目标属于订阅者，不是 Agent 创作者时与读取接口一样过滤；投递行里存的是过滤后的内容。
@@ -1220,21 +1221,20 @@ func projectedTaskCallbackPayload(ctx context.Context, q taskCallbackAgentLookup
 		return TaskCallbackPayload{}, err
 	}
 	payload := taskCallbackPayload(sub, event)
-	payload.Payload, payload.OutputRedacted = projection.Output.EventPayload(event.EventType, payload.Payload)
+	payload.Payload, payload.OutputRedacted = projection.Event(event.Sequence, event.EventType, payload.Payload)
 	return payload, nil
 }
 
 // 查不到 Run 或 Agent 时无法确认创作者，按非创作者处理；其他查询错误不投递。
 func taskCallbackProjection(ctx context.Context, q taskCallbackAgentLookup, ownerID, runID uuid.UUID) (runtimepkg.RunProjection, error) {
-	agentID := uuid.Nil
 	run, err := q.GetRunByID(ctx, runID)
-	switch {
-	case err == nil:
-		agentID = run.AgentID
-	case !errors.Is(err, pgx.ErrNoRows):
-		return runtimepkg.RunProjection{}, fmt.Errorf("get run for task callback: %w", err)
+	if err != nil {
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return runtimepkg.RunProjection{}, fmt.Errorf("get run for task callback: %w", err)
+		}
+		run = db.Run{ID: runID}
 	}
-	projection, err := runtimepkg.RunProjectionForViewer(ctx, q, ownerID, runID, agentID)
+	projection, err := runtimepkg.RunRecordProjection(ctx, q, ownerID, run)
 	if err != nil {
 		return runtimepkg.RunProjection{}, fmt.Errorf("task callback: %w", err)
 	}
@@ -1247,7 +1247,7 @@ func outboundTaskCallbackPayload(ctx context.Context, q taskCallbackAgentLookup,
 	if err != nil {
 		return nil, err
 	}
-	return projectStoredCallback(projection.Output, row.EventType, row.Payload)
+	return projectStoredCallback(projection, row.EventType, row.Payload)
 }
 
 func taskCallbackPayload(sub db.TaskCallbackSubscription, event db.RunEvent) TaskCallbackPayload {

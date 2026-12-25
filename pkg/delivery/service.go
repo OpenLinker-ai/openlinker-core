@@ -101,6 +101,7 @@ type deliveryEffectQueries interface {
 	GetRunByID(context.Context, uuid.UUID) (db.Run, error)
 	GetAgentByID(context.Context, uuid.UUID) (db.Agent, error)
 	ListForeignWorkflowSources(context.Context, db.ListForeignWorkflowSourcesParams) ([]db.ListForeignWorkflowSourcesRow, error)
+	ListRunProjectionRecords(context.Context, db.ListRunProjectionRecordsParams) ([]db.ListRunProjectionRecordsRow, error)
 	GetDeliveryTargetByID(context.Context, uuid.UUID) (db.DeliveryTarget, error)
 	CreateRunEffectDelivery(context.Context, db.CreateRunEffectDeliveryParams) (db.RunDelivery, error)
 	GetRunDeliveryByID(context.Context, uuid.UUID) (db.GetRunDeliveryRow, error)
@@ -137,6 +138,7 @@ type deliveryQueries interface {
 	GetDefaultDeliveryTarget(context.Context, uuid.UUID) (db.DeliveryTarget, error)
 	GetAgentByID(context.Context, uuid.UUID) (db.Agent, error)
 	ListForeignWorkflowSources(context.Context, db.ListForeignWorkflowSourcesParams) ([]db.ListForeignWorkflowSourcesRow, error)
+	ListRunProjectionRecords(context.Context, db.ListRunProjectionRecordsParams) ([]db.ListRunProjectionRecordsRow, error)
 	CreateRunDelivery(context.Context, db.CreateRunDeliveryParams) (db.RunDelivery, error)
 	ListRunDeliveriesByRun(context.Context, uuid.UUID) ([]db.RunDelivery, error)
 	ListRunDeliveriesByUser(context.Context, db.ListRunDeliveriesByUserParams) ([]db.RunDelivery, error)
@@ -517,7 +519,7 @@ func (s *Service) enqueue(ctx context.Context, userID uuid.UUID, run *db.Run, ta
 		log.Error().Err(err).Str("agent_id", run.AgentID.String()).Msg("delivery.enqueue: GetAgentByID")
 		return db.RunDelivery{}, httpx.Internal("查询 Agent 失败")
 	}
-	payload, err := projectDeliveryPayload(ctx, s.queries, buildPayload(run, agent.Slug, agent.Name, eventType), run.UserID, run.ID, run.AgentID)
+	payload, err := projectDeliveryPayload(ctx, s.queries, buildPayload(run, agent.Slug, agent.Name, eventType), *run)
 	if err != nil {
 		log.Error().Err(err).Str("run_id", run.ID.String()).Msg("delivery.enqueue: projectDeliveryPayload")
 		return db.RunDelivery{}, httpx.Internal("查询 Agent 失败")
@@ -776,11 +778,11 @@ func buildPayload(run *db.Run, agentSlug, agentName, eventType string) DeliveryP
 // 投递目标属于 Run 所有者，不是 Agent 创作者时与读取接口一样过滤。
 func projectDeliveryPayload(
 	ctx context.Context,
-	queries runtimepkg.RunProjectionQueries,
+	queries runtimepkg.RunRecordQueries,
 	payload DeliveryPayload,
-	ownerID, runID, agentID uuid.UUID,
+	run db.Run,
 ) (DeliveryPayload, error) {
-	projection, err := runtimepkg.RunProjectionForViewer(ctx, queries, ownerID, runID, agentID)
+	projection, err := runtimepkg.RunRecordProjection(ctx, queries, run.UserID, run)
 	if err != nil {
 		return DeliveryPayload{}, err
 	}
@@ -790,7 +792,7 @@ func projectDeliveryPayload(
 
 func applyDeliveryProjection(projection runtimepkg.RunProjection, payload DeliveryPayload) (DeliveryPayload, bool) {
 	input, inputChanged := projection.Input.Object(payload.Input)
-	output, outputChanged := projection.Output.Object(payload.Output)
+	output, outputChanged := projection.Output.WithOwnOutput(payload.Output).Object(payload.Output)
 	payload.Input, payload.Output = input, output
 	changed := inputChanged || outputChanged
 	payload.OutputRedacted = payload.OutputRedacted || changed
@@ -798,21 +800,20 @@ func applyDeliveryProjection(projection runtimepkg.RunProjection, payload Delive
 }
 
 type storedDeliveryQueries interface {
-	runtimepkg.RunProjectionQueries
+	runtimepkg.RunRecordQueries
 	GetRunByID(context.Context, uuid.UUID) (db.Run, error)
 }
 
 // 旧版本写入的待投递内容未经过滤，发送前按同一规则处理；没有命中时保持原字节，不改写投递行。
 func outboundDeliveryPayload(ctx context.Context, queries storedDeliveryQueries, row db.GetRunDeliveryRow) ([]byte, error) {
-	agentID := uuid.Nil
 	run, err := queries.GetRunByID(ctx, row.RunID)
-	switch {
-	case err == nil:
-		agentID = run.AgentID
-	case !errors.Is(err, pgx.ErrNoRows):
-		return nil, fmt.Errorf("get run for stored delivery: %w", err)
+	if err != nil {
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return nil, fmt.Errorf("get run for stored delivery: %w", err)
+		}
+		run = db.Run{ID: row.RunID}
 	}
-	projection, err := runtimepkg.RunProjectionForViewer(ctx, queries, row.UserID, row.RunID, agentID)
+	projection, err := runtimepkg.RunRecordProjection(ctx, queries, row.UserID, run)
 	if err != nil {
 		return nil, err
 	}

@@ -1057,6 +1057,7 @@ func webhookHTTPClient(status int, body string, err error) *http.Client {
 }
 
 type fakeWebhookQueries struct {
+	records       []db.ListRunProjectionRecordsRow
 	projectionErr error
 	agent         *db.Agent
 	setWebhookArg db.SetAgentWebhookParams
@@ -1226,6 +1227,10 @@ func (q *fakeWebhookQueries) GetAgentByID(context.Context, uuid.UUID) (db.Agent,
 		return db.Agent{}, pgx.ErrNoRows
 	}
 	return *q.agent, nil
+}
+
+func (q *fakeWebhookQueries) ListRunProjectionRecords(context.Context, db.ListRunProjectionRecordsParams) ([]db.ListRunProjectionRecordsRow, error) {
+	return q.records, nil
 }
 
 func (q *fakeWebhookQueries) ListForeignWorkflowSources(context.Context, db.ListForeignWorkflowSourcesParams) ([]db.ListForeignWorkflowSourcesRow, error) {

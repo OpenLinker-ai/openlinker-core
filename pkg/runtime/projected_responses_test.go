@@ -102,3 +102,80 @@ func TestCutErrorDoesNotRevealTheStartOfACredential(t *testing.T) {
 	}
 	require.Equal(t, "refused seller-to", ProjectRunResponse(projection, &RunResponse{ErrorMsg: "refused seller-to"}).ErrorMsg)
 }
+
+func TestCutCodesAndArtifactMetadataDoNotRevealTheStartOfACredential(t *testing.T) {
+	projection := RunProjection{Output: runoutput.ForNonCreator("seller-token")}
+	cut := func(limit int) string { return strings.Repeat("x", limit-10) + " seller-to" }
+	hidden := func(limit int) string { return strings.Repeat("x", limit-10) + " [redacted]" }
+	failed := &RunResponse{Status: "failed", ErrorCode: cut(maxRuntimeResultErrorCodeLen), ErrorMsg: cut(errMsgMaxLen)}
+	decorateNextAction(failed)
+	projected := ProjectRunResponse(projection, failed)
+	require.Equal(t, hidden(maxRuntimeResultErrorCodeLen), projected.ErrorCode)
+	require.Equal(t, hidden(errMsgMaxLen), projected.ErrorMsg)
+	require.Equal(t, projected.ErrorCode, projected.NextAction.AdditionalProps["error_code"])
+	require.Equal(t, projected.ErrorMsg, projected.NextAction.AdditionalProps["error_message"])
+
+	artifact := projectRunArtifact(projection, RunArtifactResponse{
+		Title: cut(maxArtifactTitleLen), SourceArtifactID: cut(maxArtifactSourceIDLen), MimeType: cut(maxArtifactMimeTypeLen),
+		FileURI: cut(maxArtifactFileURILen), FileName: cut(maxArtifactFileNameLen),
+		Content: map[string]interface{}{
+			"artifact_id": cut(maxArtifactSourceIDLen), "mime_type": cut(maxArtifactMimeTypeLen),
+			"file_uri": cut(maxArtifactFileURILen), "file_name": cut(maxArtifactFileNameLen), "text": cut(500),
+		},
+	})
+	require.True(t, artifact.OutputRedacted)
+	require.Equal(t, hidden(maxArtifactTitleLen), artifact.Title)
+	require.Equal(t, hidden(maxArtifactSourceIDLen), artifact.SourceArtifactID)
+	require.Equal(t, hidden(maxArtifactMimeTypeLen), artifact.MimeType)
+	require.Equal(t, hidden(maxArtifactFileURILen), artifact.FileURI)
+	require.Equal(t, hidden(maxArtifactFileNameLen), artifact.FileName)
+	require.Equal(t, map[string]interface{}{
+		"artifact_id": artifact.SourceArtifactID, "mime_type": artifact.MimeType, "file_uri": artifact.FileURI,
+		"file_name": artifact.FileName, "text": cut(500),
+	}, artifact.Content)
+
+	long := strings.Repeat("x", maxRunMessageContentLen-10) + " seller-token and more"
+	message := projectRunMessage(projection, RunMessageResponse{Role: "agent", Content: long[:maxRunMessageContentLen], Payload: map[string]interface{}{"other": true}})
+	require.Equal(t, strings.Repeat("x", maxRunMessageContentLen-10)+" [redacted]", message.Content)
+}
+
+func TestFilteredChunksDropTheDigestsOfTheOriginal(t *testing.T) {
+	chunk := func(index int, text string) map[string]interface{} {
+		return map[string]interface{}{
+			"index": index, "parts": []interface{}{map[string]interface{}{"text": text}}, "parts_sha256": "digest", "payload_sha256": "digest",
+			"declared_sha256": "digest", "checksum_status": "verified",
+		}
+	}
+	content := func(texts ...string) map[string]interface{} {
+		chunks, parts := []interface{}{}, []interface{}{}
+		for i, text := range texts {
+			item := chunk(i, text)
+			chunks = append(chunks, item)
+			parts = append(parts, item["parts"].([]interface{})...)
+		}
+		return map[string]interface{}{
+			"chunks": chunks, "parts": parts, "text": strings.Join(texts, ""), "last_parts_sha256": "digest", "last_checksum_status": "verified",
+		}
+	}
+	projection := RunProjection{Output: runoutput.ForNonCreator("seller-token")}
+	single := projectRunArtifact(projection, RunArtifactResponse{Content: content("used seller-token")})
+	encoded, err := json.Marshal(single)
+	require.NoError(t, err)
+	require.NotContains(t, string(encoded), "digest")
+	require.NotContains(t, string(encoded), "verified")
+
+	mixed := projectRunArtifact(projection, RunArtifactResponse{Content: content("used seller-token ", "plain")})
+	chunks := mixed.Content["chunks"].([]interface{})
+	require.NotContains(t, chunks[0], "parts_sha256")
+	require.Equal(t, chunk(1, "plain"), chunks[1])
+	require.Equal(t, "digest", mixed.Content["last_parts_sha256"])
+	plain := content("plain")
+	require.Equal(t, plain, projectRunArtifact(projection, RunArtifactResponse{Content: plain}).Content)
+}
+
+func TestValuesRemovedFromTheOutputAreHiddenElsewhereInIt(t *testing.T) {
+	projected := ProjectRunResponse(RunProjection{Output: runoutput.ForNonCreator()}, &RunResponse{Output: map[string]interface{}{
+		"headers": map[string]interface{}{"Authorization": "Bearer internal-gateway-key"}, "debug": "sent internal-gateway-key",
+	}})
+	require.Equal(t, map[string]interface{}{"headers": map[string]interface{}{}, "debug": "sent [redacted]"}, projected.Output)
+}

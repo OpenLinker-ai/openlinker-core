@@ -15,15 +15,15 @@ import (
 type Projection struct {
 	active     bool
 	valuesOnly bool
-	hideCut    bool
 	tokens     *secretSet
 	secrets    *secretSet
 }
 
-const maxHiddenTail = 4 << 10
-
-// 保存时的截断长度：错误信息 500、工作流错误 1000、消息正文 10000。
-var storedTextLimits = []int{500, 1000, 10000}
+const (
+	maxHiddenTail     = 4 << 10
+	errorCodeLimit    = 120
+	errorMessageLimit = 500
+)
 
 // ForViewer 只对 Agent 创建者保留原文：创建者本来就掌握自己的端点和令牌，其他人都要过滤。
 func ForViewer(viewerID, creatorID uuid.UUID, endpointToken *string) Projection {
@@ -108,17 +108,84 @@ func (p Projection) Text(text string) (string, bool) {
 	return out, out != text
 }
 
-// StoredError 处理保存时可能被截断的错误文本。截断只留下值的开头，无法比对，
-// 所以不看是否命中，一律遮盖末尾一段，避免用猜测的开头试出内容。
+// StoredError 处理保存时可能被截断的错误信息。
 func (p Projection) StoredError(text string) (string, bool) {
-	if !p.active {
-		return text, false
-	}
+	return p.StoredText(text, errorMessageLimit)
+}
+
+// StoredCode 处理保存时可能被截断的错误码。
+func (p Projection) StoredCode(text string) (string, bool) {
+	return p.StoredToken(text, errorCodeLimit)
+}
+
+// StoredText 处理保存时最多留 limit 个字符的文本。截断只留下值的开头，无法比对，
+// 所以达到上限时不看是否命中，一律遮盖末尾一段，避免用猜测的开头试出内容。
+func (p Projection) StoredText(text string, limit int) (string, bool) {
 	out, _ := p.Text(text)
-	if !p.secrets.empty() && utf8.RuneCountInString(text) >= storedTextLimits[0] {
-		out = hideTail(out)
-	}
+	out = p.HideCutTail(out, text, limit)
 	return out, out != text
+}
+
+// StoredToken 与 StoredText 相同，用于标识和链接。
+func (p Projection) StoredToken(text string, limit int) (string, bool) {
+	out, _ := p.Token(text)
+	out = p.HideCutTail(out, text, limit)
+	return out, out != text
+}
+
+// HideCutTail 在原文达到保存上限时遮盖过滤结果的末尾一段。有的上限按字节算，有的按字符算，取先到的字节数。
+func (p Projection) HideCutTail(filtered, stored string, limit int) string {
+	if !p.active || p.secrets.empty() || len(stored) < limit {
+		return filtered
+	}
+	return hideTail(filtered)
+}
+
+// Pieces 过滤依次相连的几段文本。一个值被拆在几段里时，它替换后的内容放进第一段，其余各段去掉相应部分。
+func (p Projection) Pieces(pieces []string) []string {
+	if !p.active || len(pieces) == 0 {
+		return pieces
+	}
+	out := make([]string, len(pieces))
+	for i, piece := range pieces {
+		out[i], _ = p.Text(piece)
+	}
+	joined := strings.Join(pieces, "")
+	shown, changed := p.Text(joined)
+	if !changed || strings.Join(out, "") == shown {
+		return out
+	}
+	start, end := changedRange(joined, shown)
+	replacement := shown[start : len(shown)-(len(joined)-end)]
+	offset := 0
+	for i, piece := range pieces {
+		from, to := offset, offset+len(piece)
+		offset = to
+		if to <= start || from >= end {
+			continue
+		}
+		out[i] = piece[:max(start-from, 0)] + replacement + piece[min(end-from, len(piece)):]
+		replacement = ""
+	}
+	return out
+}
+
+func changedRange(stored, shown string) (int, int) {
+	start := 0
+	for start < min(len(stored), len(shown)) && stored[start] == shown[start] {
+		start++
+	}
+	for start > 0 && start < len(stored) && !utf8.RuneStart(stored[start]) {
+		start--
+	}
+	tail := 0
+	for tail < min(len(stored), len(shown))-start && stored[len(stored)-1-tail] == shown[len(shown)-1-tail] {
+		tail++
+	}
+	for tail > 0 && !utf8.RuneStart(stored[len(stored)-tail]) {
+		tail--
+	}
+	return start, len(stored) - tail
 }
 
 func hideTail(text string) string {
@@ -126,8 +193,8 @@ func hideTail(text string) string {
 	if strings.HasSuffix(body, redactedText) {
 		return text
 	}
-	start := max(strings.LastIndexFunc(body, isTextSpace), 0)
-	if start > 0 {
+	start := strings.LastIndexFunc(body, func(r rune) bool { return isTextSpace(r) || r >= utf8.RuneSelf })
+	if start >= 0 {
 		_, size := utf8.DecodeRuneInString(body[start:])
 		start += size
 	}
@@ -138,16 +205,8 @@ func hideTail(text string) string {
 	return body[:start] + redactedText + text[len(body):]
 }
 
-func cutWhenStored(text string) bool {
-	if len(text) < storedTextLimits[0] {
-		return false
-	}
-	return slices.Contains(storedTextLimits, len(text)) || slices.Contains(storedTextLimits, utf8.RuneCountInString(text))
-}
-
 // beforeRules 在按字段名处理之前使用：字段规则会切开原文，之后就认不出完整的令牌了。
 func (p Projection) beforeRules() Projection {
-	p.hideCut = !p.secrets.empty()
 	p.secrets = p.tokens
 	return p
 }
@@ -233,11 +292,26 @@ func (p Projection) EventPayload(eventType string, payload map[string]any) (map[
 		payload = maps.Clone(payload)
 		delete(payload, "endpoint_host")
 	}
-	return p.Object(payload)
+	out, changed := p.Object(payload)
+	if !p.active || strings.HasSuffix(eventType, ".delta") {
+		return out, changed
+	}
+	// 平台事件里的错误字段与 Run 上保存的一样会被截断。
+	for key, limit := range map[string]int{"error_code": errorCodeLimit, "error_message": errorMessageLimit} {
+		stored, isText := payload[key].(string)
+		filtered, kept := out[key].(string)
+		if hidden := p.HideCutTail(filtered, stored, limit); isText && kept && hidden != filtered {
+			if !changed {
+				out, changed = maps.Clone(out), true
+			}
+			out[key] = hidden
+		}
+	}
+	return out, changed
 }
 
 func (p Projection) maskValue(value any) any {
-	if p.secrets.empty() && !p.hideCut {
+	if p.secrets.empty() {
 		return value
 	}
 	switch typed := value.(type) {
@@ -296,9 +370,8 @@ func (p Projection) maskKeys(keys []string) []string {
 
 // maskText 遮盖已知的值。JSON 字符串逐个标量比对，短值和数字在里面也要整值匹配。
 func (p Projection) maskText(text string, depth int) string {
-	cut := p.hideCut && cutWhenStored(text)
 	masked := p.secrets.maskText(text)
-	if (p.secrets.empty() && !cut) || masked == redactedText {
+	if p.secrets.empty() || masked == redactedText {
 		return masked
 	}
 	if depth < maxEmbeddedJSONDepth && startsJSON(strings.TrimLeftFunc(text, isTextSpace)) {
@@ -311,9 +384,6 @@ func (p Projection) maskText(text string, depth int) string {
 			writeEmbeddedValue(&buffer, value)
 			return p.secrets.maskText(buffer.String())
 		}
-	}
-	if cut {
-		return hideTail(masked)
 	}
 	return masked
 }

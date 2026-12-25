@@ -114,3 +114,47 @@ func (q *Queries) ListRunMessagesByRuns(ctx context.Context, runIDs []uuid.UUID)
 	}
 	return items, nil
 }
+
+const listRunProjectionRecords = `-- name: ListRunProjectionRecords :many
+-- What one Run's Agent produced besides its output, read to decide what to hide
+-- from a viewer. Messages and deltas matter only once the Run has finished.
+SELECT 'artifact'::text AS kind, NULL::int AS sequence, content AS payload
+FROM run_artifacts
+WHERE run_id = $1
+UNION ALL
+SELECT 'message', event_sequence, payload
+FROM run_messages
+WHERE $2::bool AND run_id = $1 AND role <> 'user'
+UNION ALL
+SELECT event_type, sequence, payload
+FROM run_events
+WHERE $2::bool AND run_id = $1 AND event_type IN ('run.message.delta', 'run.artifact.delta')
+ORDER BY sequence`
+
+type ListRunProjectionRecordsParams struct {
+	RunID    uuid.UUID `db:"run_id" json:"run_id"`
+	Finished bool      `db:"finished" json:"finished"`
+}
+
+type ListRunProjectionRecordsRow struct {
+	Kind     string `db:"kind" json:"kind"`
+	Sequence *int32 `db:"sequence" json:"sequence"`
+	Payload  []byte `db:"payload" json:"payload"`
+}
+
+func (q *Queries) ListRunProjectionRecords(ctx context.Context, arg ListRunProjectionRecordsParams) ([]ListRunProjectionRecordsRow, error) {
+	rows, err := q.db.Query(ctx, listRunProjectionRecords, arg.RunID, arg.Finished)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListRunProjectionRecordsRow{}
+	for rows.Next() {
+		var i ListRunProjectionRecordsRow
+		if err := rows.Scan(&i.Kind, &i.Sequence, &i.Payload); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	return items, rows.Err()
+}

@@ -929,5 +929,53 @@
       "logged": "got \"body={\\\"headers\\\": {\\\"Cookie\\\": \\\"[redacted]\\\", \\\"Accept\\\": \\\"*/*\\\"}}\"",
       "go": "map[X-Forwarded-For:[redacted] X-Real-Ip:[redacted] Accept:[*/*]]"
     }
+  },
+  {
+    "name": "custom credential headers are recognised by the end of their name",
+    "input": {
+      "headers": {
+        "x-goog-api-key": "k1",
+        "Api_Key": "k2",
+        "X-Shop-Access-Token": "k3",
+        "X-Client-Auth": "k4",
+        "X-Tokens-Left": "5",
+        "Keep-Alive": "timeout=5"
+      },
+      "log": "got {'headers': {'X-Goog-Api-Key': 'k 1', 'Accept': '*/*'}}",
+      "lines": {
+        "headers": "Api_Key: k 2\nAccept: */*"
+      },
+      "usage": {
+        "token": "noun",
+        "max_tokens": 5
+      }
+    },
+    "expected": {
+      "headers": {
+        "X-Tokens-Left": "5",
+        "Keep-Alive": "timeout=5"
+      },
+      "log": "got {'headers': {'X-Goog-Api-Key': '[redacted]', 'Accept': '*/*'}}",
+      "lines": {
+        "headers": "Api_Key: [redacted]\nAccept: */*"
+      },
+      "usage": {
+        "token": "noun",
+        "max_tokens": 5
+      }
+    }
+  },
+  {
+    "name": "access log fields and SQL JSON operators stay",
+    "input": {
+      "log": "remote_addr=203.0.113.7 status=200",
+      "env": "REMOTE_ADDR=203.0.113.7 STATUS=200",
+      "sql": "seller_user_id = payload->>'owner' AND caller_service_id = o->c1"
+    },
+    "expected": {
+      "log": "remote_addr=203.0.113.7 status=200",
+      "env": "REMOTE_ADDR=[redacted] STATUS=200",
+      "sql": "seller_user_id = payload->>'owner' AND caller_service_id = o->c1"
+    }
   }
 ]

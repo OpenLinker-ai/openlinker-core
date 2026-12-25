@@ -987,9 +987,17 @@ WITH RECURSIVE conversation AS (
       AND step.output IS NOT NULL
       AND step.finished_at <= member.started_at
     UNION ALL
-    SELECT earlier.agent_id, COALESCE(earlier.output, '{}'::jsonb), true
+    SELECT earlier.agent_id,
+           jsonb_build_object('output', earlier.output, 'messages', said.payloads, 'text', said.text), true
     FROM conversation
     JOIN runs earlier ON earlier.id = conversation.run_id
+    LEFT JOIN LATERAL (
+        SELECT jsonb_agg(message.payload) AS payloads,
+               string_agg(COALESCE(message.payload->>'text', message.payload->>'content'), ''
+                          ORDER BY message.created_at, message.id) AS text
+        FROM run_messages message
+        WHERE message.run_id = earlier.id AND message.role <> 'user'
+    ) said ON true
 )
 SELECT agent.endpoint_auth_header, source.output, source.from_history
 FROM source

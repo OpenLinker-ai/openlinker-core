@@ -102,3 +102,37 @@ func TestStoredA2AContextFollowsTheFilteredBody(t *testing.T) {
 	require.NoError(t, err)
 	require.NotContains(t, string(sent), "usr-1")
 }
+
+func TestLateCallbacksHideWhatTheFinishedRunHides(t *testing.T) {
+	run := db.Run{ID: uuid.New(), UserID: uuid.New(), AgentID: uuid.New(), Status: "success", Output: []byte(`{"origin":"203.0.113.7"}`)}
+	sequence := func(n int32) *int32 { return &n }
+	queries := &fakeWebhookQueries{run: run, records: []db.ListRunProjectionRecordsRow{
+		{Kind: "run.message.delta", Sequence: sequence(3), Payload: []byte(`{"text":"came from 203.0."}`)},
+		{Kind: "run.message.delta", Sequence: sequence(4), Payload: []byte(`{"text":"113.7 today"}`)},
+	}}
+	ctx := context.Background()
+	for _, metadata := range []string{`{}`, `{"openlinker_a2a_stream_response":true}`} {
+		subscription := db.TaskCallbackSubscription{ID: uuid.New(), RunID: run.ID, OwnerUserID: run.UserID, Metadata: []byte(metadata)}
+		for _, record := range queries.records {
+			event := db.RunEvent{ID: uuid.New(), RunID: run.ID, EventType: record.Kind, Sequence: *record.Sequence, Payload: record.Payload}
+			fresh, err := projectedTaskCallbackPayload(ctx, queries, subscription, event)
+			require.NoError(t, err)
+			created, err := json.Marshal(fresh)
+			require.NoError(t, err)
+			stored, err := json.Marshal(taskCallbackPayload(subscription, event))
+			require.NoError(t, err)
+			sent, err := outboundTaskCallbackPayload(ctx, queries, db.GetTaskCallbackDeliveryByIDRow{
+				TaskCallbackDelivery: db.TaskCallbackDelivery{Payload: stored}, EventType: event.EventType, OwnerUserID: run.UserID, RunID: run.ID,
+			})
+			require.NoError(t, err)
+			for _, raw := range [][]byte{created, sent} {
+				require.NotContains(t, string(raw), "203.0.")
+				require.NotContains(t, string(raw), "113.7")
+			}
+		}
+	}
+	repeated := db.RunEvent{ID: uuid.New(), RunID: run.ID, EventType: "run.status.changed", Payload: []byte(`{"note":"seen 203.0.113.7"}`)}
+	fresh, err := projectedTaskCallbackPayload(ctx, queries, db.TaskCallbackSubscription{RunID: run.ID, OwnerUserID: run.UserID}, repeated)
+	require.NoError(t, err)
+	require.Equal(t, "seen [redacted]", fresh.Payload["note"])
+}

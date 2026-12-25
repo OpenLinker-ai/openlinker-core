@@ -639,7 +639,7 @@ func (s *Service) ListProtocolTasks(ctx context.Context, userID uuid.UUID, slug 
 				messages = messages[len(messages)-*params.HistoryLength:]
 			}
 		}
-		projection, err := s.runtime.RunOutputProjection(ctx, userID, row.ID, row.AgentID)
+		projection, err := s.runtime.RunRecordProjection(ctx, userID, row)
 		if err != nil {
 			return nil, err
 		}

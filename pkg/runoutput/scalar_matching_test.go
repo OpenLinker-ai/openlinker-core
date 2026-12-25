@@ -100,20 +100,19 @@ func TestProseCredentialsAreMaskedAtAnyDepthAndCollected(t *testing.T) {
 func TestTailOfCutTextIsHiddenWithoutRevealingWhetherItMatches(t *testing.T) {
 	projection := ForNonCreator("Bearer sample-value")
 	for _, short := range []string{"Bearer s", "Bearer x", "refused sample-val", "sample-v..."} {
-		output, changed := projection.Text(short)
+		output, changed := projection.StoredError(short)
 		assert.False(t, changed, short)
 		assert.Equal(t, short, output)
 	}
-	for _, limit := range []int{500, 1000, 10000} {
+	for _, limit := range []int{120, 200, 500, 1000, 10000} {
 		for _, guess := range []string{"sample-val", "sample-xyz"} {
 			text := strings.Repeat("数", limit-len(guess)-1) + " " + guess
-			expected := strings.TrimSuffix(text, guess) + "[redacted]"
-			output, _ := projection.Text(text)
-			assert.Equal(t, expected, output)
-			object, _ := projection.Object(map[string]any{"message": text})
-			assert.Equal(t, expected, object["message"])
-			kept, _ := projection.Text(text + "9")
-			assert.Equal(t, text+"9", kept)
+			output, changed := projection.StoredText(text, limit)
+			assert.True(t, changed)
+			assert.Equal(t, strings.TrimSuffix(text, guess)+"[redacted]", output)
+			unspaced := strings.Repeat("数", limit-len(guess)) + guess
+			output, _ = projection.StoredText(unspaced, limit)
+			assert.Equal(t, strings.TrimSuffix(unspaced, guess)+"[redacted]", output)
 		}
 	}
 	prefixed := "agent endpoint: " + strings.Repeat("x", 489) + " sample-val"
@@ -121,10 +120,51 @@ func TestTailOfCutTextIsHiddenWithoutRevealingWhetherItMatches(t *testing.T) {
 	assert.Equal(t, strings.TrimSuffix(prefixed, "sample-val")+"[redacted]", output)
 	unknown, _ := ForNonCreator().StoredError(prefixed)
 	assert.Equal(t, prefixed, unknown)
-	list, _ := projection.Text("[" + strings.Repeat("1,", 248) + "1 ]")
-	assert.True(t, strings.HasSuffix(list, "1 ]"))
-	minified, _ := projection.Text(strings.Repeat("x", 10000))
+	minified, _ := projection.StoredText(strings.Repeat("x", 10000), 10000)
 	assert.Equal(t, strings.Repeat("x", 10000-4096)+"[redacted]", minified)
+}
+
+func TestOutputOfTheStoredLengthIsNotTreatedAsCut(t *testing.T) {
+	projection := ForNonCreator("Bearer sample-value")
+	for _, limit := range []int{120, 200, 500, 1000, 10000} {
+		object := map[string]any{"image": strings.Repeat("QUJD", limit/4), "list": []any{strings.Repeat("字", limit)}}
+		output, changed := projection.Object(object)
+		assert.False(t, changed, limit)
+		assert.Equal(t, object, output)
+	}
+}
+
+func TestCutErrorFieldsOfPlatformEventsHideTheirTail(t *testing.T) {
+	projection := ForNonCreator("sample-secret-value")
+	payload := map[string]any{
+		"error_code": strings.Repeat("E", 110) + " sample-se", "error_message": strings.Repeat("m", 490) + " sample-se",
+		"duration_ms": 5,
+	}
+	output, changed := projection.EventPayload("run.failed", payload)
+	assert.True(t, changed)
+	assert.Equal(t, strings.Repeat("E", 110)+" [redacted]", output["error_code"])
+	assert.Equal(t, strings.Repeat("m", 490)+" [redacted]", output["error_message"])
+	delta := map[string]any{"error_message": strings.Repeat("m", 490) + " ordinary-"}
+	output, changed = projection.EventPayload("run.message.delta", delta)
+	assert.False(t, changed)
+	assert.Equal(t, delta, output)
+}
+
+func TestPiecesOfOneTextHideAValueSplitBetweenThem(t *testing.T) {
+	projection := ForNonCreator("sample-secret-value")
+	for _, tc := range []struct{ pieces, expected []string }{
+		{[]string{"plain ", "text"}, []string{"plain ", "text"}},
+		{[]string{"a ", "use sample-", "secret", "-value now", " z"}, []string{"a ", "use [redacted]", "", " now", " z"}},
+		{[]string{"用sample-", "secret-value。"}, []string{"用[redacted]", "。"}},
+		{[]string{"sample-secret-value ", "and more"}, []string{"[redacted] ", "and more"}},
+	} {
+		assert.Equal(t, tc.expected, projection.Pieces(tc.pieces))
+	}
+	letters := strings.Split("x sample-secret-value y", "")
+	assert.Equal(t, "x [redacted] y", strings.Join(projection.Pieces(letters), ""))
+	assert.Equal(t, letters, Projection{}.Pieces(letters))
+	split := ForNonCreator().Pieces([]string{`{"ori`, `gin":"203.0.`, `113.7","ok":true}`})
+	assert.Equal(t, `{"ok":true}`, strings.Join(split, ""))
 }
 
 func TestConfiguredCredentialIsRemovedBeforeProseRulesSplitIt(t *testing.T) {

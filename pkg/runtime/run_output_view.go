@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -27,9 +28,20 @@ type RunProjectionQueries interface {
 type RunProjection struct {
 	Output runoutput.Projection
 	Input  runoutput.Projection
+	deltas map[deltaSlot]string
 }
 
-// RunOutputProjection 给出 viewerID 读取该 Run 时要用的过滤方式。
+// Event 过滤一条事件的负载。
+func (p RunProjection) Event(sequence int32, eventType string, payload map[string]any) (map[string]any, bool) {
+	filtered, changed := p.Output.EventPayload(eventType, payload)
+	filtered, assembled := p.showDelta(eventType, sequence, filtered)
+	if (changed || assembled) && eventType == artifactDeltaEvent {
+		filtered = withoutDigests(filtered)
+	}
+	return filtered, changed || assembled
+}
+
+// RunOutputProjection 给出 viewerID 读取该 Run 时要用的过滤方式，不含这个 Run 自己产生的内容。
 // Agent 已不存在时无法确认创作者，按非创作者处理；查询失败时不返回原文。
 func (s *Service) RunOutputProjection(ctx context.Context, viewerID, runID, agentID uuid.UUID) (RunProjection, error) {
 	return s.runOutputProjection(ctx, s.queries, viewerID, runID, agentID)
@@ -109,35 +121,57 @@ func (s *runSources) projection() runoutput.Projection {
 	return runoutput.ForNonCreator(s.tokens...).WithRedactedValuesOf(s.outputs...)
 }
 
-// runRecordProjection 用于事件、产物和消息。一个值可能被拆进几条记录，单看任何一条都认不出来，
-// 所以再加上这个 Run 拼好的输出和产物里会被剔除的值。
-func (s *Service) runRecordProjection(ctx context.Context, viewerID uuid.UUID, run db.Run) (RunProjection, error) {
-	projection, err := s.runOutputProjection(ctx, s.queries, viewerID, run.ID, run.AgentID)
+// RunRecordQueries 另外需要读取这个 Run 的产物、消息和流式片段。
+type RunRecordQueries interface {
+	RunProjectionQueries
+	ListRunProjectionRecords(context.Context, db.ListRunProjectionRecordsParams) ([]db.ListRunProjectionRecordsRow, error)
+}
+
+// RunRecordProjection 用于读取和投递一个 Run 的任何内容。在一处被剔除的值，在这个 Run 的其他位置也要遮盖；
+// 被拆进几条流式片段的值要在 Run 结束后按拼好的文本遮盖。
+func RunRecordProjection(ctx context.Context, queries RunRecordQueries, viewerID uuid.UUID, run db.Run) (RunProjection, error) {
+	projection, err := RunProjectionForViewer(ctx, queries, viewerID, run.ID, run.AgentID)
 	if err != nil || !projection.Output.Active() {
 		return projection, err
 	}
-	artifacts, err := s.queries.ListRunArtifactsByRun(ctx, run.ID)
+	records, err := queries.ListRunProjectionRecords(ctx, db.ListRunProjectionRecordsParams{
+		RunID: run.ID, Finished: isTerminalRunStatus(run.Status),
+	})
 	if err != nil {
-		log.Error().Err(err).Str("run_id", run.ID.String()).Msg("runtime.runRecordProjection: ListRunArtifactsByRun")
-		return RunProjection{}, httpx.Internal("查询运行产物失败")
+		return RunProjection{}, fmt.Errorf("list run records for projection: %w", err)
 	}
-	assembled := make([]map[string]any, 0, len(artifacts)+1)
-	for _, raw := range append([][]byte{run.Output}, artifactContents(artifacts)...) {
+	streams := deltaStreams{}
+	produced := make([]map[string]any, 0, len(records)+1)
+	for _, record := range append(records, db.ListRunProjectionRecordsRow{Payload: run.Output}) {
 		content := map[string]any{}
-		if len(raw) > 0 && json.Unmarshal(raw, &content) == nil {
-			assembled = append(assembled, content)
+		if len(record.Payload) == 0 || json.Unmarshal(record.Payload, &content) != nil {
+			continue
+		}
+		produced = append(produced, content)
+		if record.Sequence != nil {
+			streams.add(record.Kind, *record.Sequence, content)
 		}
 	}
-	projection.Output = projection.Output.WithOwnOutput(assembled...)
+	for _, stream := range streams {
+		produced = append(produced, map[string]any{"text": stream.text()})
+	}
+	projection.Output = projection.Output.WithOwnOutput(produced...)
+	projection.deltas = streams.shown(projection.Output)
 	return projection, nil
 }
 
-func artifactContents(artifacts []db.RunArtifact) [][]byte {
-	contents := make([][]byte, len(artifacts))
-	for i, artifact := range artifacts {
-		contents[i] = artifact.Content
+// RunRecordProjection 给出 viewerID 读取该 Run 任何内容时要用的过滤方式，run 只需要标识和状态。
+func (s *Service) RunRecordProjection(ctx context.Context, viewerID uuid.UUID, run db.Run) (RunProjection, error) {
+	return s.runRecordProjection(ctx, viewerID, run)
+}
+
+func (s *Service) runRecordProjection(ctx context.Context, viewerID uuid.UUID, run db.Run) (RunProjection, error) {
+	projection, err := RunRecordProjection(ctx, s.queries, viewerID, run)
+	if err != nil {
+		log.Error().Err(err).Str("run_id", run.ID.String()).Str("agent_id", run.AgentID.String()).Msg("runtime.runRecordProjection")
+		return RunProjection{}, httpx.Internal("查询调用记录失败")
 	}
-	return contents
+	return projection, nil
 }
 
 // ProjectRunForViewer 过滤要返回给 viewerID 的 Run，所有把 Run 交给查看者的入口都要经过这里。
@@ -151,7 +185,7 @@ func (s *Service) ProjectRunForViewer(ctx context.Context, viewerID uuid.UUID, r
 		// 不知道是哪个 Agent 就没有创作者可以比对。
 		return ProjectRunResponse(RunProjection{Output: runoutput.ForNonCreator()}, resp), nil
 	}
-	projection, err := s.runOutputProjection(ctx, s.queries, viewerID, runID, agentID)
+	projection, err := s.runRecordProjection(ctx, viewerID, db.Run{ID: runID, AgentID: agentID, Status: resp.Status})
 	if err != nil {
 		return nil, err
 	}
@@ -163,11 +197,12 @@ func ProjectRunResponse(projection RunProjection, resp *RunResponse) *RunRespons
 	if resp == nil || (!projection.Output.Active() && !projection.Input.Active()) {
 		return resp
 	}
+	projection.Output = projection.Output.WithOwnOutput(resp.Output)
 	out := *resp
 	var inputChanged, outputChanged, codeChanged, errorChanged bool
 	out.Input, inputChanged = projection.Input.Object(resp.Input)
 	out.Output, outputChanged = projection.Output.Object(resp.Output)
-	out.ErrorCode, codeChanged = projection.Output.Token(resp.ErrorCode)
+	out.ErrorCode, codeChanged = projection.Output.StoredCode(resp.ErrorCode)
 	out.ErrorMsg, errorChanged = projection.Output.StoredError(resp.ErrorMsg)
 	out.OutputRedacted = inputChanged || outputChanged || codeChanged || errorChanged
 	if resp.NextAction != nil {
@@ -183,32 +218,54 @@ func ProjectRunResponse(projection RunProjection, resp *RunResponse) *RunRespons
 		action.ResourceType, _ = projection.Output.Token(action.ResourceType)
 		action.ResourceID, _ = projection.Output.Token(action.ResourceID)
 		action.Source, _ = projection.Output.Token(action.Source)
-		action.AdditionalProps, _ = projection.Output.Object(action.AdditionalProps)
+		action.AdditionalProps, _ = projection.Output.EventPayload(resp.Status, action.AdditionalProps)
 		out.NextAction = &action
 	}
 	return &out
 }
 
 func projectRunEvent(projection RunProjection, event RunEventResponse) RunEventResponse {
-	event.Payload, event.OutputRedacted = projection.Output.EventPayload(event.EventType, event.Payload)
+	event.Payload, event.OutputRedacted = projection.Event(event.Sequence, event.EventType, event.Payload)
 	return event
 }
 
 func projectRunArtifact(projection RunProjection, artifact RunArtifactResponse) RunArtifactResponse {
-	content, changed := projection.Output.Object(artifact.Content)
-	artifact.Content = joinedArtifactContent(artifact.Content, content)
-	title, titleChanged := projection.Output.Text(artifact.Title)
+	output := projection.Output
+	content, _ := output.Object(artifact.Content)
+	content = joinedArtifactContent(artifact.Content, content)
+	for key, limit := range map[string]int{
+		"artifact_id": maxArtifactSourceIDLen, "mime_type": maxArtifactMimeTypeLen,
+		"file_uri": maxArtifactFileURILen, "file_name": maxArtifactFileNameLen,
+	} {
+		stored, isText := artifact.Content[key].(string)
+		filtered, kept := content[key].(string)
+		if hidden := output.HideCutTail(filtered, stored, limit); isText && kept && hidden != filtered {
+			content = maps.Clone(content)
+			content[key] = hidden
+		}
+	}
+	content = withoutStaleDigests(artifact.Content, content)
+	changed := !reflect.DeepEqual(content, artifact.Content)
+	artifact.Content = content
+	title, titleChanged := output.StoredText(artifact.Title, maxArtifactTitleLen)
 	artifact.Title = title
 	changed = changed || titleChanged
-	for _, field := range []*string{
-		&artifact.ArtifactType, &artifact.SourceArtifactID, &artifact.MimeType, &artifact.FileURI, &artifact.FileName,
-		&artifact.FileSHA256,
+	for _, field := range []struct {
+		value *string
+		limit int
+	}{
+		{&artifact.ArtifactType, 0}, {&artifact.FileSHA256, 0},
+		{&artifact.SourceArtifactID, maxArtifactSourceIDLen}, {&artifact.MimeType, maxArtifactMimeTypeLen},
+		{&artifact.FileURI, maxArtifactFileURILen}, {&artifact.FileName, maxArtifactFileNameLen},
 	} {
-		masked, fieldChanged := projection.Output.Token(*field)
-		*field = masked
+		masked, fieldChanged := output.Token(*field.value)
+		if field.limit > 0 {
+			masked, fieldChanged = output.StoredToken(*field.value, field.limit)
+		}
+		*field.value = masked
 		changed = changed || fieldChanged
 	}
-	if artifact.FileSizeBytes != nil && projection.Output.HidesNumber(*artifact.FileSizeBytes) {
+	if artifact.FileSizeBytes != nil && output.HidesNumber(*artifact.FileSizeBytes) {
 		artifact.FileSizeBytes = nil
 		changed = true
 	}
@@ -224,11 +281,19 @@ func projectRunMessage(projection RunProjection, message RunMessageResponse) Run
 	var payloadChanged, contentChanged bool
 	stored := message.Payload
 	message.Payload, payloadChanged = side.Object(stored)
-	// 由负载生成的正文按过滤后的负载重新生成，截断不会留下无法识别的残段。
-	if payloadChanged && message.Content == messageContentFromMap(stored) {
-		message.Content = messageContentFromMap(message.Payload)
+	if message.EventSequence != nil && message.Role != "user" {
+		var assembled bool
+		message.Payload, assembled = projection.showDelta(messageDeltaEvent, *message.EventSequence, message.Payload)
+		payloadChanged = payloadChanged || assembled
 	}
-	message.Content, contentChanged = side.Text(message.Content)
+	// 由负载生成的正文按过滤后的负载重新生成，截断不会留下无法识别的残段。
+	if side.Active() && message.Content == messageContentFromMap(stored) {
+		if payloadChanged {
+			message.Content = messageContentFromMap(message.Payload)
+		}
+	} else {
+		message.Content, contentChanged = side.StoredText(message.Content, maxRunMessageContentLen)
+	}
 	message.OutputRedacted = payloadChanged || contentChanged
 	return message
 }
@@ -253,15 +318,11 @@ func joinedArtifactContent(stored, filtered map[string]interface{}) map[string]i
 		}
 		chunk = maps.Clone(chunk)
 		chunk["parts"], text = partsShowing(interfaceSliceFromAny(chunk["parts"]), text)
-		for _, digest := range []string{"parts_sha256", "payload_sha256", "declared_sha256"} {
-			delete(chunk, digest)
-		}
 		rewritten[i] = chunk
 	}
 	if _, ok := filtered["chunks"]; ok {
 		out["chunks"] = rewritten
 	}
-	delete(out, "last_parts_sha256")
 	return out
 }
 
