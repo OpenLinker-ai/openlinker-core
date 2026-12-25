@@ -311,22 +311,7 @@ func (s *Service) attemptTaskCallbackEffectDelivery(
 		)
 	}
 
-	payload, err := outboundTaskCallbackPayload(ctx, q, row)
-	if err != nil {
-		return runtimepkg.RetryableRunEffectAttempt(
-			"CALLBACK_PAYLOAD_UNAVAILABLE", "task callback payload cannot be checked", err,
-		)
-	}
-	statusCode, responseBody, attemptErr := s.doDeliverWithEvent(
-		ctx,
-		row.TargetURL,
-		row.Secret,
-		effect.ID,
-		payload,
-		row.EventType,
-		row.AuthScheme,
-		row.AuthCredentials,
-	)
+	statusCode, responseBody, attemptErr := s.deliverStoredTaskCallback(ctx, q, row, effect.ID)
 	statusPtr, bodyPtr, errorMessage := effectHTTPOutcome(statusCode, responseBody, attemptErr)
 	if attemptErr == nil && statusCode >= http.StatusOK && statusCode < http.StatusMultipleChoices {
 		rows, err := q.MarkTaskCallbackEffectDeliverySuccess(ctx, db.MarkTaskCallbackEffectDeliverySuccessParams{

@@ -33,6 +33,16 @@ runtime protocol, and migration contract are declared stable.
   Agent belongs to the caller, so a query can no longer probe hidden values.
   Search by input, id, status, node and Agent is unchanged.
 - Unparseable JSON text that carries a source IP in `origin` is hidden as a whole.
+  Prose, logs and object dumps are masked in place instead: the endpoint token
+  header, internal identity keys and source IPs everywhere, and generic
+  credential headers next to a quoted `"headers":`. Code samples that only
+  mention `Authorization` or `Cookie` are left alone.
+- Each Workflow step is filtered against the other creators' steps that finished
+  before it started, so later steps do not hide the viewer's earlier output.
+- A2A task lists no longer match `contextId` against the input of Workflow child
+  Runs. Matching by Run id and by recorded context is unchanged.
+- A delivery or task callback whose filtering cannot be decided counts as a
+  failed attempt and is not sent, so it still ends as `failed` after the last try.
   Callback envelopes keep their protocol fields, and A2A callbacks carry
   `metadata.openlinker_output_redacted` when their content was filtered.
 

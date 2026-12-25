@@ -171,13 +171,14 @@ func TestUpstreamValuesStayHiddenInA2AContextAndWorkbench(t *testing.T) {
 	refusing, slug := projectionTestAgent(t, pool, buyer, nil, projectionReply(t, func(_ *http.Request, input map[string]interface{}) map[string]interface{} {
 		return map[string]interface{}{"error": map[string]interface{}{"code": "REFUSED", "message": "refused " + input["context_id"].(string)}}
 	}))
+	upstreamToken := map[string]interface{}{
+		"source": "dependency", "node_key": "first", "path": []interface{}{"headers", "X-Openlinker-Token"},
+	}
 	created, err := services.Workflow.CreateWorkflow(ctx, buyer, &workflow.CreateWorkflowRequest{
 		Name: "Projection", Description: "projection", Nodes: []workflow.WorkflowNodeRequest{
 			{Key: "first", AgentID: upstream},
 			{Key: "second", AgentID: refusing, Config: map[string]interface{}{"input_mapping": map[string]interface{}{
-				"version": "v1", "fields": map[string]interface{}{"context_id": map[string]interface{}{
-					"source": "dependency", "node_key": "first", "path": []interface{}{"headers", "X-Openlinker-Token"},
-				}},
+				"version": "v1", "fields": map[string]interface{}{"context_id": upstreamToken, "a2a_context_id": upstreamToken},
 			}}},
 		},
 	})
@@ -194,6 +195,14 @@ func TestUpstreamValuesStayHiddenInA2AContextAndWorkbench(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, tasks.Tasks, 1)
 	requireProjectionHides(t, "A2A task list", tasks)
+	probed, err := services.A2A.ListProtocolTasks(ctx, buyer, slug, &a2a.A2ATaskListParams{ContextID: token})
+	require.NoError(t, err)
+	require.Empty(t, probed.Tasks, "a hidden value must not be confirmed by filtering on it")
+	require.Zero(t, probed.TotalSize)
+	byRun, err := services.A2A.ListProtocolTasks(ctx, buyer, slug, &a2a.A2ATaskListParams{ContextID: childID.String()})
+	require.NoError(t, err)
+	require.Len(t, byRun.Tasks, 1)
+	require.EqualValues(t, 1, byRun.TotalSize)
 	events, _, _, err := services.A2A.ListProtocolTaskEvents(ctx, buyer, slug, childID.String(), 0)
 	require.NoError(t, err)
 	require.NotEmpty(t, events)

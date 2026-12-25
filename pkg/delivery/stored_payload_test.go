@@ -86,7 +86,7 @@ func TestStoredDeliveryIsNotSentWhenOwnershipCannotBeChecked(t *testing.T) {
 		TargetSecret: &secret,
 	}}
 	svc := &Service{queries: q, httpClient: server.Client()}
-	require.Error(t, svc.AttemptDelivery(context.Background(), q.runDeliveryRow.ID))
+	require.NoError(t, svc.AttemptDelivery(context.Background(), q.runDeliveryRow.ID))
 	require.Empty(t, body)
 }
 

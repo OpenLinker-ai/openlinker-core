@@ -3,6 +3,7 @@ package runoutput
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"slices"
 	"strconv"
@@ -15,6 +16,7 @@ const (
 	maxSecretEscapeLevels = 3
 	maxSecretBytes        = 16 << 20
 	maxLengthsPerPrefix   = 64
+	maxCutSecretLength    = 8 << 10
 )
 
 type secretSet struct {
@@ -22,6 +24,7 @@ type secretSet struct {
 	exact     map[string]struct{}
 	numbers   map[string]struct{}
 	lengths   map[string][]int
+	sorted    []string
 	bytes     int
 	overflow  bool
 }
@@ -43,13 +46,11 @@ func (s *secretSet) with(values []any) *secretSet {
 		maps.Copy(next.numbers, s.numbers)
 	}
 	for _, value := range values {
-		if next.overflow {
-			break
-		}
 		if text, ok := value.(string); ok {
 			next.addText(text)
 		} else if number, ok := numberKey(value); ok {
 			next.numbers[number] = struct{}{}
+			next.addExact(numberText(value))
 		}
 	}
 	for fragment := range next.fragments {
@@ -59,9 +60,13 @@ func (s *secretSet) with(values []any) *secretSet {
 			next.overflow = next.overflow || len(next.lengths[prefix]) > maxLengthsPerPrefix
 		}
 		if next.overflow {
-			return &secretSet{overflow: true}
+			break
 		}
 	}
+	if next.overflow {
+		return &secretSet{overflow: true, numbers: next.numbers}
+	}
+	next.sorted = slices.Sorted(maps.Keys(next.fragments))
 	for _, lengths := range next.lengths {
 		slices.SortFunc(lengths, func(left, right int) int { return right - left })
 	}
@@ -70,18 +75,20 @@ func (s *secretSet) with(values []any) *secretSet {
 
 func (s *secretSet) addText(value string) {
 	value = strings.TrimSpace(value)
-	if value == "" {
+	if value == "" || s.overflow {
 		return
 	}
 	s.addExact(value)
 	s.addFragment(value)
 	if len(value) > 7 && strings.EqualFold(value[:7], "bearer ") {
-		s.addFragment(strings.TrimSpace(value[7:]))
+		value = strings.TrimSpace(value[7:])
+		s.addExact(value)
+		s.addFragment(value)
 	}
 }
 
 func (s *secretSet) addExact(value string) {
-	if _, seen := s.exact[value]; !seen {
+	if _, seen := s.exact[value]; !seen && value != "" && !s.overflow {
 		s.exact[value] = struct{}{}
 		s.grow(len(value))
 	}
@@ -131,7 +138,7 @@ func (s *secretSet) maskKey(key string) string {
 	if s.overflow {
 		return redactedText
 	}
-	if _, hidden := s.exact[key]; hidden && isIPList(key) {
+	if _, hidden := s.exact[key]; hidden {
 		return redactedText
 	}
 	return s.maskFragments(key)
@@ -168,6 +175,13 @@ func (s *secretSet) maskFragments(text string) string {
 			break
 		}
 	}
+	if cut, cutEnd := s.cutSecret(text); cut >= 0 {
+		if start < 0 || cut >= end {
+			flush()
+			start = cut
+		}
+		end = max(end, cutEnd)
+	}
 	if start < 0 && copied == 0 {
 		return text
 	}
@@ -176,8 +190,23 @@ func (s *secretSet) maskFragments(text string) string {
 	return out.String()
 }
 
+// cutSecret 找出被存储长度截断、只剩开头的值；太短的残段不处理。
+func (s *secretSet) cutSecret(text string) (int, int) {
+	end := len(strings.TrimRightFunc(text, isTruncationMark))
+	for i := max(0, end-maxCutSecretLength); i+minMaskedSecretLength <= end; i++ {
+		if _, known := s.lengths[text[i:i+secretPrefixLength]]; !known {
+			continue
+		}
+		tail := text[i:end]
+		if index, _ := slices.BinarySearch(s.sorted, tail); index < len(s.sorted) && strings.HasPrefix(s.sorted[index], tail) {
+			return i, end
+		}
+	}
+	return -1, -1
+}
+
 func (s *secretSet) hidesNumber(value any) bool {
-	if s.empty() || s.overflow {
+	if s.empty() {
 		return false
 	}
 	number, ok := numberKey(value)
@@ -200,6 +229,13 @@ func numberKey(value any) (string, bool) {
 	default:
 		return "", false
 	}
+}
+
+func numberText(value any) string {
+	if number, ok := value.(float64); ok {
+		return strconv.FormatFloat(number, 'f', -1, 64)
+	}
+	return fmt.Sprint(value)
 }
 
 func escapedJSONText(text string, escapeHTML bool) string {

@@ -171,7 +171,9 @@ WHERE r.user_id = $1
       $10::text = ''
       OR ctx.protocol_context_id = $10
       OR ctx.root_context_id = $10
-      OR r.input->>'a2a_context_id' = $10
+      OR (r.input->>'a2a_context_id' = $10
+          AND NOT (r.request_metadata ? 'workflow_run_id')
+          AND NOT EXISTS (SELECT 1 FROM workflow_run_steps step WHERE step.run_id IN (r.id, r.replay_of_run_id)))
       OR r.id::text = $10
   )
 ORDER BY r.started_at DESC, r.id DESC
@@ -225,7 +227,9 @@ WHERE r.user_id = $1
       $7::text = ''
       OR ctx.protocol_context_id = $7
       OR ctx.root_context_id = $7
-      OR r.input->>'a2a_context_id' = $7
+      OR (r.input->>'a2a_context_id' = $7
+          AND NOT (r.request_metadata ? 'workflow_run_id')
+          AND NOT EXISTS (SELECT 1 FROM workflow_run_steps step WHERE step.run_id IN (r.id, r.replay_of_run_id)))
       OR r.id::text = $7
   )`
 

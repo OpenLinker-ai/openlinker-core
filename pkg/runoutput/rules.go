@@ -41,27 +41,39 @@ var (
 		"set-cookie",
 		"x-api-key",
 		// Core 把卖家登记的 endpoint_auth_header 放在这个头里发给上游。
-		"x-openlinker-token",
+		endpointTokenHeader,
+	}
+	addressKeys = []string{
+		"origin", "x-forwarded-for", "x-real-ip", "cf-connecting-ip", "true-client-ip", "x-envoy-external-address",
 	}
 )
 
 const (
-	maxIPListLength = 512
+	maxIPAddressLength = 45
 	// 字符串里还能再嵌字符串 JSON；超过这个层数不再解析，按无法安全处理对待。
 	maxEmbeddedJSONDepth = 4
 	// 单个 JSON 文本的结构嵌套上限，超过时同样按无法安全处理对待。
 	maxEmbeddedJSONNesting = 1000
 	redactedText           = "[redacted]"
+	endpointTokenHeader    = "x-openlinker-token"
+	proseSeparatorPattern  = `\\*["']?` + rawSpacePattern + `(?:=>|[:=])` + rawSpacePattern
+	proseQuotedPattern     = `"(?:[^"\\]|\\.)*"?|'(?:[^'\\]|\\.)*'?|\\+"[^"\\]*|\\+'[^'\\]*|\[[^\[\]]*\]?`
 	rawSpacePattern        = `[\s\v\p{Z}\x{85}\x{FEFF}]*`
 )
 
 var (
 	ipv4Pattern          = regexp.MustCompile(`^\d{1,3}(?:\.\d{1,3}){3}$`)
+	addressTailPattern   = regexp.MustCompile(`^(?:[0-9a-fA-F:.]*[0-9][0-9a-fA-F:.]*)?$`)
 	ipv6GroupPattern     = regexp.MustCompile(`^[0-9a-fA-F]{1,4}$`)
 	identityKeyPattern   = regexp.MustCompile(`(?i)` + strings.Join(internalIdentityKeys, "|"))
 	headerContainerInRaw = jsonKeyPattern(headerContainerKeys)
 	transportKeyInRaw    = jsonKeyPattern(transportHeaderKeys)
 	originInRaw          = regexp.MustCompile(`(?i)["']origin\\*["']` + rawSpacePattern + `:` + rawSpacePattern + `\\*["']([^"'\\]*)`)
+	escapedSpaceInRaw    = regexp.MustCompile(`\\[nrtfb]`)
+	platformValueInProse = proseValuePattern(slices.Concat(internalIdentityKeys, transportHeaderKeys),
+		`(?:(?:bearer|basic)[ \t]+)?[^\s"'=>,;{}()\[\]\\][^\s"',;})\]\\]*`)
+	addressValueInProse  = proseValuePattern(addressKeys, `[0-9a-f:.]+\b(?:[ \t]*,[ \t]*[0-9a-f:.]+\b)*`)
+	proseWrapping        = strings.NewReplacer(`"`, "", `'`, "", `\`, "", "[", "", "]", "")
 	backslashRunPattern  = regexp.MustCompile(`\\+`)
 	unicodeEscapePattern = regexp.MustCompile(`\\u([0-9a-fA-F]{4})`)
 	errMalformedEmbedded = errors.New("malformed embedded JSON")
@@ -70,6 +82,10 @@ var (
 // 传输层字段名也是普通英文词或业务字段，只有处在 JSON 键的位置才算命中。
 func jsonKeyPattern(keys []string) *regexp.Regexp {
 	return regexp.MustCompile(`(?i)["'](?:` + strings.Join(keys, "|") + `)\\*["']` + rawSpacePattern + `:`)
+}
+
+func proseValuePattern(keys []string, bare string) *regexp.Regexp {
+	return regexp.MustCompile(`(?is)(^|[^\w-])(` + strings.Join(keys, "|") + `)(` + proseSeparatorPattern + `)(` + proseQuotedPattern + `|` + bare + `)`)
 }
 
 // Redact 返回剔除后的副本，不修改入参；nil 保持 nil。
@@ -136,16 +152,25 @@ func isRedactedMember(key string, value any) bool {
 }
 
 func isIPList(value string) bool {
-	if len(value) > maxIPListLength {
-		return false
-	}
-	for _, part := range strings.Split(value, ",") {
-		address := strings.TrimFunc(part, isTextSpace)
-		if !isIPv4(address) && !isIPv6(address) {
+	parts := strings.Split(strings.TrimRightFunc(value, isTruncationMark), ",")
+	for i, part := range parts {
+		if isIPAddress(part) {
+			continue
+		}
+		if i == 0 || i < len(parts)-1 || !addressTailPattern.MatchString(strings.TrimFunc(part, isTextSpace)) {
 			return false
 		}
 	}
 	return true
+}
+
+func isTruncationMark(r rune) bool {
+	return r == '.' || r == '…' || isTextSpace(r)
+}
+
+func isIPAddress(text string) bool {
+	address := strings.TrimFunc(text, isTextSpace)
+	return len(address) <= maxIPAddressLength && (isIPv4(address) || isIPv6(address))
 }
 
 func isIPv4(address string) bool {
@@ -199,8 +224,8 @@ func isTextSpace(r rune) bool {
 //   - 无法安全处理（解析失败、嵌套过深）时，只要文本里出现相应字段名就整体隐藏。
 func redactEmbeddedJSON(text string, depth int) string {
 	trimmed := strings.TrimLeftFunc(text, isTextSpace)
-	if trimmed == "" || (trimmed[0] != '[' && trimmed[0] != '{') {
-		return text
+	if !startsJSON(trimmed) {
+		return maskProse(text, nil)
 	}
 	if depth >= maxEmbeddedJSONDepth {
 		return redactUnparsedJSON(text)
@@ -218,6 +243,10 @@ func redactEmbeddedJSON(text string, depth int) string {
 	return buffer.String()
 }
 
+func startsJSON(trimmed string) bool {
+	return trimmed != "" && strings.IndexByte(`[{"`, trimmed[0]) >= 0
+}
+
 func redactUnparsedJSON(text string) string {
 	decoded := decodeUnicodeEscapes(text)
 	if identityKeyPattern.MatchString(decoded) ||
@@ -225,7 +254,64 @@ func redactUnparsedJSON(text string) string {
 		mentionsSourceIP(decoded) {
 		return redactedText
 	}
-	return text
+	return maskProse(text, nil)
+}
+
+func maskProse(text string, found func(string)) string {
+	hasContainer := headerContainerInRaw.MatchString(text)
+	text = maskProseValues(text, platformValueInProse, found, func(prefix, key, separator, _ string) bool {
+		key = strings.ToLower(key)
+		if key == endpointTokenHeader || slices.Contains(internalIdentityKeys, key) {
+			return true
+		}
+		return hasContainer && strings.ContainsAny(prefix, `"'`) && strings.ContainsAny(separator, `"'`)
+	})
+	return maskProseValues(text, addressValueInProse, found, func(_, _, _, value string) bool {
+		return isIPList(proseWrapping.Replace(value))
+	})
+}
+
+func maskProseValues(text string, pattern *regexp.Regexp, found func(string), hidden func(prefix, key, separator, value string) bool) string {
+	var out strings.Builder
+	copied, offset := 0, 0
+	for {
+		match := pattern.FindStringSubmatchIndex(text[offset:])
+		if match == nil {
+			break
+		}
+		part := func(group int) string { return text[offset+match[2*group] : offset+match[2*group+1]] }
+		start, end, value := offset+match[8], offset+match[9], part(4)
+		if !hidden(part(1), part(2), part(3), value) {
+			offset = start - 1
+			continue
+		}
+		if found != nil {
+			found(proseWrapping.Replace(value))
+		}
+		opening, closing := proseQuotes(value)
+		out.WriteString(text[copied:start])
+		out.WriteString(opening + redactedText + closing)
+		copied, offset = end, end
+	}
+	if copied == 0 {
+		return text
+	}
+	out.WriteString(text[copied:])
+	return out.String()
+}
+
+func proseQuotes(value string) (string, string) {
+	quote := strings.TrimLeft(value, `\`)[:1]
+	switch {
+	case quote != `"` && quote != `'`:
+		return "", ""
+	case value[0] == '\\':
+		return value[:strings.Index(value, quote)+1], ""
+	case len(value) > 1 && strings.HasSuffix(value, quote):
+		return quote, quote
+	default:
+		return quote, ""
+	}
 }
 
 func mentionsSourceIP(decoded string) bool {
@@ -250,6 +336,7 @@ func decodeUnicodeEscapes(text string) string {
 			return string(rune(code))
 		})
 		next = backslashRunPattern.ReplaceAllString(next, `\`)
+		next = escapedSpaceInRaw.ReplaceAllString(next, " ")
 		if next == current {
 			break
 		}
@@ -454,7 +541,8 @@ func collectRedactedValues(value any, depth int, add func(any)) {
 		}
 	case string:
 		trimmed := strings.TrimLeftFunc(typed, isTextSpace)
-		if trimmed == "" || (trimmed[0] != '[' && trimmed[0] != '{') {
+		if !startsJSON(trimmed) {
+			maskProse(typed, func(value string) { collectLeafValues(value, add) })
 			return
 		}
 		if depth < maxEmbeddedJSONDepth {
@@ -463,9 +551,11 @@ func collectRedactedValues(value any, depth int, add func(any)) {
 				return
 			}
 		}
-		if redactUnparsedJSON(typed) != typed {
+		if redactUnparsedJSON(typed) == redactedText {
 			add(typed)
+			return
 		}
+		maskProse(typed, func(value string) { collectLeafValues(value, add) })
 	}
 }
 

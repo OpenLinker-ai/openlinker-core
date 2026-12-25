@@ -914,11 +914,7 @@ func (s *Service) AttemptTaskCallbackDelivery(ctx context.Context, deliveryID uu
 		return nil
 	}
 
-	payload, err := outboundTaskCallbackPayload(ctx, s.queries, row)
-	if err != nil {
-		return err
-	}
-	statusCode, respBody, attemptErr := s.doDeliverWithEvent(ctx, row.TargetURL, row.Secret, deliveryID, payload, row.EventType, row.AuthScheme, row.AuthCredentials)
+	statusCode, respBody, attemptErr := s.deliverStoredTaskCallback(ctx, s.queries, row, deliveryID)
 	if attemptErr == nil && statusCode >= 200 && statusCode < 300 {
 		statusPtr := responseStatusPtr(statusCode)
 		bodyPtr := truncate(respBody, responseBodyMaxLen)
@@ -989,6 +985,18 @@ func (s *Service) processPending(ctx context.Context) {
 				Msg("webhook.processPending: AttemptTaskCallbackDelivery")
 		}
 	}
+}
+
+var errCallbackPayloadUnchecked = errors.New("task callback payload cannot be checked")
+
+// deliverStoredTaskCallback 过滤并发送已存的负载。无法确认过滤方式时不发送，按一次失败的尝试处理，重试耗尽后仍会落到终态。
+func (s *Service) deliverStoredTaskCallback(ctx context.Context, q taskCallbackAgentLookup, row db.GetTaskCallbackDeliveryByIDRow, deliveryID uuid.UUID) (int, string, error) {
+	payload, err := outboundTaskCallbackPayload(ctx, q, row)
+	if err != nil {
+		log.Error().Err(err).Str("delivery_id", deliveryID.String()).Msg("webhook.deliverStoredTaskCallback")
+		return 0, "", errCallbackPayloadUnchecked
+	}
+	return s.doDeliverWithEvent(ctx, row.TargetURL, row.Secret, deliveryID, payload, row.EventType, row.AuthScheme, row.AuthCredentials)
 }
 
 // doDeliver 真正发起 HTTP POST。

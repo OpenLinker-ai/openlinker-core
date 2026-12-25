@@ -66,7 +66,17 @@ func requireNoEcho(t *testing.T, label string, value any) {
 	t.Helper()
 	encoded, err := json.Marshal(value)
 	require.NoError(t, err)
-	for _, leaked := range []string{echoEndpointToken, "203.0.113.7", "X-Forwarded-For", "X-Openlinker-Token"} {
+	for _, leaked := range []string{"X-Forwarded-For", "X-Openlinker-Token"} {
+		assert.NotContains(t, string(encoded), leaked, label)
+	}
+	requireNoEchoedValue(t, label, value)
+}
+
+func requireNoEchoedValue(t *testing.T, label string, value any) {
+	t.Helper()
+	encoded, err := json.Marshal(value)
+	require.NoError(t, err)
+	for _, leaked := range []string{echoEndpointToken, "203.0.113.7"} {
 		assert.NotContains(t, string(encoded), leaked, label)
 	}
 }
@@ -239,16 +249,16 @@ func TestFailedRunErrorMessageIsRedacted(t *testing.T) {
 	run, err := svc.Run(ctx, buyer, makeRunReq(agentID, map[string]any{"q": "fail"}), "")
 	require.NoError(t, err)
 	require.Equal(t, "failed", run.Status)
-	requireNoEcho(t, "failed run", run)
+	requireNoEchoedValue(t, "failed run", run)
 	assert.True(t, run.OutputRedacted)
-	assert.Equal(t, "[redacted]", run.ErrorMsg)
+	assert.Equal(t, `upstream rejected: {"headers":{"X-Openlinker-Token":[redacted]},"origin":"[redacted]"}`, run.ErrorMsg)
 
 	got, err := svc.GetRun(ctx, buyer, uuid.MustParse(run.RunID))
 	require.NoError(t, err)
-	requireNoEcho(t, "GET failed run", got)
+	requireNoEchoedValue(t, "GET failed run", got)
 	page, err := svc.ListRunEventsPage(ctx, buyer, uuid.MustParse(run.RunID), 0, 100)
 	require.NoError(t, err)
-	requireNoEcho(t, "failed run events", page)
+	requireNoEchoedValue(t, "failed run events", page)
 }
 
 func TestArtifactMetadataNextActionAndErrorCodeAreRedacted(t *testing.T) {

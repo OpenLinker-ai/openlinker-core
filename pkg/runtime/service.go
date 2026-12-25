@@ -45,6 +45,8 @@ const maxAgentResponseEvents = 50
 const maxAgentResponseBodyBytes = 4 << 20
 const taskCallbackSecretByteLen = 32
 const maxRunMessageContentLen = 10000
+
+const nextActionSourceAgent = "agent"
 const maxA2AContextIDLen = 200
 const maxConversationHistoryRuns int32 = 50
 const maxConversationHistoryMessages = 120
@@ -3898,7 +3900,7 @@ func nextActionFromOutput(output map[string]interface{}) (*RunNextAction, bool) 
 			Type:          "agent_suggested",
 			Label:         "执行 Agent 建议",
 			Hint:          hint,
-			Source:        "agent",
+			Source:        nextActionSourceAgent,
 			RequiresHuman: true,
 		}, true
 	case map[string]interface{}:
@@ -3925,7 +3927,7 @@ func nextActionFromOutput(output map[string]interface{}) (*RunNextAction, bool) 
 			RequiresHuman:   true,
 			ResourceType:    stringFromMap(v, "resource_type"),
 			ResourceID:      stringFromMap(v, "resource_id"),
-			Source:          "agent",
+			Source:          nextActionSourceAgent,
 			AdditionalProps: v,
 		}, true
 	default:

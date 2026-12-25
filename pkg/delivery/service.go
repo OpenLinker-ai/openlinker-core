@@ -579,11 +579,7 @@ func (s *Service) AttemptDelivery(ctx context.Context, deliveryID uuid.UUID) err
 		})
 	}
 
-	payload, err := outboundDeliveryPayload(ctx, s.queries, row)
-	if err != nil {
-		return err
-	}
-	statusCode, respBody, attemptErr := s.doDeliver(ctx, row.TargetType, row.TargetURL, *row.TargetSecret, deliveryID, payload)
+	statusCode, respBody, attemptErr := s.deliverStored(ctx, s.queries, row, deliveryID)
 
 	if attemptErr == nil && statusCode >= 200 && statusCode < 300 {
 		statusPtr := responseStatusPtr(statusCode)
@@ -631,6 +627,18 @@ func (s *Service) AttemptDelivery(ctx context.Context, deliveryID uuid.UUID) err
 		ErrorMessage:   &errMsgPtr,
 		NextRetryAt:    nextAt,
 	})
+}
+
+var errDeliveryPayloadUnchecked = errors.New("delivery payload cannot be checked")
+
+// deliverStored 过滤并发送已存的负载。无法确认过滤方式时不发送，按一次失败的尝试处理，重试耗尽后仍会落到终态。
+func (s *Service) deliverStored(ctx context.Context, queries storedDeliveryQueries, row db.GetRunDeliveryRow, deliveryID uuid.UUID) (int, string, error) {
+	payload, err := outboundDeliveryPayload(ctx, queries, row)
+	if err != nil {
+		log.Error().Err(err).Str("delivery_id", deliveryID.String()).Msg("delivery.deliverStored")
+		return 0, "", errDeliveryPayloadUnchecked
+	}
+	return s.doDeliver(ctx, row.TargetType, row.TargetURL, *row.TargetSecret, deliveryID, payload)
 }
 
 // doDeliver 根据 type 走不同的投递格式。
@@ -781,7 +789,7 @@ func projectDeliveryPayload(
 }
 
 func applyDeliveryProjection(projection runtimepkg.RunProjection, payload DeliveryPayload) (DeliveryPayload, bool) {
-	input, inputChanged := projection.Input.Message(payload.Input)
+	input, inputChanged := projection.Input.Object(payload.Input)
 	output, outputChanged := projection.Output.Object(payload.Output)
 	payload.Input, payload.Output = input, output
 	changed := inputChanged || outputChanged

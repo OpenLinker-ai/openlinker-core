@@ -114,13 +114,16 @@ func ProjectRunResponse(projection RunProjection, resp *RunResponse) *RunRespons
 	}
 	out := *resp
 	var inputChanged, outputChanged, codeChanged, errorChanged bool
-	out.Input, inputChanged = projection.Input.Message(resp.Input)
+	out.Input, inputChanged = projection.Input.Object(resp.Input)
 	out.Output, outputChanged = projection.Output.Object(resp.Output)
 	out.ErrorCode, codeChanged = projection.Output.Token(resp.ErrorCode)
 	out.ErrorMsg, errorChanged = projection.Output.Text(resp.ErrorMsg)
 	out.OutputRedacted = inputChanged || outputChanged || codeChanged || errorChanged
 	if resp.NextAction != nil {
 		action := *resp.NextAction
+		if action.Source == nextActionSourceAgent {
+			action = *nextActionForSuccess(out.Output, resp.ParentRunID, resp.BillingMode)
+		}
 		action.Label, _ = projection.Output.Text(action.Label)
 		action.Hint, _ = projection.Output.Text(action.Hint)
 		action.Href, _ = projection.Output.Text(action.Href)
@@ -129,7 +132,7 @@ func ProjectRunResponse(projection RunProjection, resp *RunResponse) *RunRespons
 		action.ResourceType, _ = projection.Output.Token(action.ResourceType)
 		action.ResourceID, _ = projection.Output.Token(action.ResourceID)
 		action.Source, _ = projection.Output.Token(action.Source)
-		action.AdditionalProps, _ = projection.Output.Message(action.AdditionalProps)
+		action.AdditionalProps, _ = projection.Output.Object(action.AdditionalProps)
 		out.NextAction = &action
 	}
 	return &out
@@ -154,6 +157,10 @@ func projectRunArtifact(projection RunProjection, artifact RunArtifactResponse) 
 		*field = masked
 		changed = changed || fieldChanged
 	}
+	if artifact.FileSizeBytes != nil && projection.Output.HidesNumber(*artifact.FileSizeBytes) {
+		artifact.FileSizeBytes = nil
+		changed = true
+	}
 	artifact.OutputRedacted = changed
 	return artifact
 }
@@ -164,7 +171,12 @@ func projectRunMessage(projection RunProjection, message RunMessageResponse) Run
 		side = projection.Input
 	}
 	var payloadChanged, contentChanged bool
-	message.Payload, payloadChanged = side.Message(message.Payload)
+	stored := message.Payload
+	message.Payload, payloadChanged = side.Object(stored)
+	// 由负载生成的正文按过滤后的负载重新生成，截断不会留下无法识别的残段。
+	if payloadChanged && message.Content == messageContentFromMap(stored) {
+		message.Content = messageContentFromMap(message.Payload)
+	}
 	message.Content, contentChanged = side.Text(message.Content)
 	message.OutputRedacted = payloadChanged || contentChanged
 	return message

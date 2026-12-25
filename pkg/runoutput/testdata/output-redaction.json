@@ -211,5 +211,167 @@
       "time": "{\"origin\":\"12:30\",",
       "empty": "{\"origin\":\"\","
     }
+  },
+  {
+    "name": "JSON encoded twice is redacted and keeps its wrapping",
+    "input": {
+      "data": "\"{\\\"headers\\\":{\\\"X-OpenLinker-Token\\\":\\\"secret\\\",\\\"Accept\\\":\\\"*/*\\\"},\\\"seller_user_id\\\":\\\"private\\\"}\"",
+      "thrice": "\"\\\"{\\\\\\\"headers\\\\\\\":{\\\\\\\"X-OpenLinker-Token\\\\\\\":\\\\\\\"secret\\\\\\\",\\\\\\\"Accept\\\\\\\":\\\\\\\"*/*\\\\\\\"},\\\\\\\"seller_user_id\\\\\\\":\\\\\\\"private\\\\\\\"}\\\"\"",
+      "quoted": "\"hello\" said the agent",
+      "word": "\"hello\""
+    },
+    "expected": {
+      "data": "\"{\\\"headers\\\":{\\\"Accept\\\":\\\"*/*\\\"}}\"",
+      "thrice": "\"\\\"{\\\\\\\"headers\\\\\\\":{\\\\\\\"Accept\\\\\\\":\\\\\\\"*/*\\\\\\\"}}\\\"\"",
+      "quoted": "\"hello\" said the agent",
+      "word": "\"hello\""
+    }
+  },
+  {
+    "name": "escaped whitespace beyond the parsing depth does not hide a header",
+    "input": {
+      "data": "{\"body\":\"{\\\"body\\\":\\\"{\\\\\\\"body\\\\\\\":\\\\\\\"{\\\\\\\\\\\\\\\"body\\\\\\\\\\\\\\\":\\\\\\\\\\\\\\\"{\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"body\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\":\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"{\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"headers\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\n:{\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"X-OpenLinker-Token\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\t:\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"secret\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"}}\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"}\\\\\\\\\\\\\\\"}\\\\\\\"}\\\"}\"}",
+      "business": "{\"body\":\"{\\\"body\\\":\\\"{\\\\\\\"body\\\\\\\":\\\\\\\"{\\\\\\\\\\\\\\\"body\\\\\\\\\\\\\\\":\\\\\\\\\\\\\\\"{\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"body\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\":\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"{\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"cookie\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\n:\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"oatmeal\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"}\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"}\\\\\\\\\\\\\\\"}\\\\\\\"}\\\"}\"}"
+    },
+    "expected": {
+      "data": "{\"body\":\"{\\\"body\\\":\\\"{\\\\\\\"body\\\\\\\":\\\\\\\"{\\\\\\\\\\\\\\\"body\\\\\\\\\\\\\\\":\\\\\\\\\\\\\\\"[redacted]\\\\\\\\\\\\\\\"}\\\\\\\"}\\\"}\"}",
+      "business": "{\"body\":\"{\\\"body\\\":\\\"{\\\\\\\"body\\\\\\\":\\\\\\\"{\\\\\\\\\\\\\\\"body\\\\\\\\\\\\\\\":\\\\\\\\\\\\\\\"{\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"body\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\":\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"{\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"cookie\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\n:\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"oatmeal\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"}\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"}\\\\\\\\\\\\\\\"}\\\\\\\"}\\\"}\"}"
+    }
+  },
+  {
+    "name": "long address lists in origin are removed",
+    "input": {
+      "wide": {
+        "origin": "2001:0db8:1234:1234::1,\u30002001:0db8:1234:1234::1,\u30002001:0db8:1234:1234::1,\u30002001:0db8:1234:1234::1,\u30002001:0db8:1234:1234::1,\u30002001:0db8:1234:1234::1,\u30002001:0db8:1234:1234::1,\u30002001:0db8:1234:1234::1,\u30002001:0db8:1234:1234::1,\u30002001:0db8:1234:1234::1,\u30002001:0db8:1234:1234::1,\u30002001:0db8:1234:1234::1,\u30002001:0db8:1234:1234::1,\u30002001:0db8:1234:1234::1,\u30002001:0db8:1234:1234::1,\u30002001:0db8:1234:1234::1,\u30002001:0db8:1234:1234::1,\u30002001:0db8:1234:1234::1,\u30002001:0db8:1234:1234::1,\u30002001:0db8:1234:1234::1"
+      },
+      "long": {
+        "origin": "203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7"
+      },
+      "text": {
+        "origin": "Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai "
+      }
+    },
+    "expected": {
+      "wide": {},
+      "long": {},
+      "text": {
+        "origin": "Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai Shanghai "
+      }
+    }
+  },
+  {
+    "name": "an address before a truncated tail is hidden",
+    "input": {
+      "tail": "{\"origin\":\"203.0.113.7, 198.51.",
+      "comma": "{\"origin\":\"203.0.113.7,",
+      "mixed": "{\"origin\":\"203.0.113.7, Shanghai\",",
+      "city": "{\"origin\":\"Shanghai, 203."
+    },
+    "expected": {
+      "tail": "[redacted]",
+      "comma": "[redacted]",
+      "mixed": "{\"origin\":\"203.0.113.7, Shanghai\",",
+      "city": "{\"origin\":\"Shanghai, 203."
+    }
+  },
+  {
+    "name": "echoed platform fields inside prose, logs and object dumps are masked in place",
+    "input": {
+      "log": "INFO request: {\"headers\":{\"X-OpenLinker-Token\":\"se\\\"cret\",\"Accept\":\"*/*\"}}",
+      "list": "got {\"X-Openlinker-Token\":[\"Bearer secret\"],\"x-real-ip\":[\"203.0.113.7\"]} back",
+      "inspect": "{ headers: { 'X-OpenLinker-Token': 'secret' }, origin: '203.0.113.7' }",
+      "raw": "POST / HTTP/1.1\nX-OpenLinker-Token: Bearer secret\nX-Forwarded-For: 203.0.113.7, 10.0.0.1\nAccept: */*",
+      "escaped": "body {\\\"seller_user_id\\\":\\\"u-1\\\",\\\"n\\\":1}",
+      "assign": "bad seller_user_id=42 and caller_service_id: svc",
+      "bracket": "[INFO] X-OpenLinker-Token: secret",
+      "many": "origin=203.0.113.7;origin=Shanghai;origin=10.0.0.1",
+      "addresses": "from {\"X-Forwarded-For\":[\"203.0.113.7\",\"10.0.0.1\"]}"
+    },
+    "expected": {
+      "log": "INFO request: {\"headers\":{\"X-OpenLinker-Token\":\"[redacted]\",\"Accept\":\"*/*\"}}",
+      "list": "got {\"X-Openlinker-Token\":[redacted],\"x-real-ip\":[redacted]} back",
+      "inspect": "{ headers: { 'X-OpenLinker-Token': '[redacted]' }, origin: '[redacted]' }",
+      "raw": "POST / HTTP/1.1\nX-OpenLinker-Token: [redacted]\nX-Forwarded-For: [redacted]\nAccept: */*",
+      "escaped": "body {\\\"seller_user_id\\\":\\\"[redacted]\\\",\\\"n\\\":1}",
+      "assign": "bad seller_user_id=[redacted] and caller_service_id: [redacted]",
+      "bracket": "[INFO] X-OpenLinker-Token: [redacted]",
+      "many": "origin=[redacted];origin=Shanghai;origin=[redacted]",
+      "addresses": "from {\"X-Forwarded-For\":[redacted]}"
+    }
+  },
+  {
+    "name": "credential headers inside prose are masked only next to a quoted headers container",
+    "input": {
+      "echo": "echo: {\"headers\":{\"Cookie\":\"sid=private\",\"authorization\":[\"Basic private\"],\"Accept\":\"*/*\"}}",
+      "settings": "saved {\"cookie\":\"oatmeal\",\"authorization\":\"reviewed\"}"
+    },
+    "expected": {
+      "echo": "echo: {\"headers\":{\"Cookie\":\"[redacted]\",\"authorization\":[redacted],\"Accept\":\"*/*\"}}",
+      "settings": "saved {\"cookie\":\"oatmeal\",\"authorization\":\"reviewed\"}"
+    }
+  },
+  {
+    "name": "prose and code that only name the fields stay",
+    "input": {
+      "code": "fetch(url, { headers: { Authorization: 'Bearer ' + token, Cookie: jar } })",
+      "column": "The seller_user_id column is indexed",
+      "city": "origin: Shanghai, cookie: oatmeal",
+      "compare": "if seller_user_id == other",
+      "version": "origin: 1.2.3 and x-real-ip: unknown",
+      "word": "my-origin: 203.0.113.7"
+    },
+    "expected": {
+      "code": "fetch(url, { headers: { Authorization: 'Bearer ' + token, Cookie: jar } })",
+      "column": "The seller_user_id column is indexed",
+      "city": "origin: Shanghai, cookie: oatmeal",
+      "compare": "if seller_user_id == other",
+      "version": "origin: 1.2.3 and x-real-ip: unknown",
+      "word": "my-origin: 203.0.113.7"
+    }
+  },
+  {
+    "name": "truncated address lists in origin are removed",
+    "input": {
+      "partial": {
+        "origin": "203.0.113.7, 198.51."
+      },
+      "dots": {
+        "origin": "203.0.113.7..."
+      },
+      "ellipsis": {
+        "origin": "203.0.113.7, 2001:db8::1, 198\u2026"
+      },
+      "raw": "{\"origin\":\"203.0.113.7\u2026",
+      "only": {
+        "origin": "203.0."
+      },
+      "mixed": {
+        "origin": "203.0.113.7, Shanghai\u2026"
+      },
+      "order": {
+        "origin": "203., 10.0.0.1"
+      },
+      "letters": {
+        "origin": "203.0.113.7, cafe"
+      }
+    },
+    "expected": {
+      "partial": {},
+      "dots": {},
+      "ellipsis": {},
+      "raw": "[redacted]",
+      "only": {
+        "origin": "203.0."
+      },
+      "mixed": {
+        "origin": "203.0.113.7, Shanghai\u2026"
+      },
+      "order": {
+        "origin": "203., 10.0.0.1"
+      },
+      "letters": {
+        "origin": "203.0.113.7, cafe"
+      }
+    }
   }
 ]

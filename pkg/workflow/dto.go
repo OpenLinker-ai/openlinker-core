@@ -1,5 +1,7 @@
 package workflow
 
+import "time"
+
 import "github.com/google/uuid"
 
 // CreateWorkflowRequest creates a DAG of Agent nodes. Omitted/null edges use
@@ -218,4 +220,7 @@ type WorkflowRunStepResponse struct {
 	// Effective marks the node's latest listed attempt, the one readers use.
 	Effective bool   `json:"effective"`
 	Source    string `json:"source"`
+
+	startedAt  time.Time
+	finishedAt time.Time
 }

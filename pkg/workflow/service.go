@@ -2100,6 +2100,7 @@ func workflowRunStepToResponse(step db.WorkflowRunStep) WorkflowRunStepResponse 
 		StartedAt: step.StartedAt.UTC().Format(time.RFC3339),
 		Attempt:   step.Attempt,
 		Source:    step.Source,
+		startedAt: step.StartedAt,
 	}
 	if step.RunID != nil {
 		resp.RunID = step.RunID.String()
@@ -2109,6 +2110,7 @@ func workflowRunStepToResponse(step db.WorkflowRunStep) WorkflowRunStepResponse 
 	}
 	if step.FinishedAt != nil {
 		resp.FinishedAt = step.FinishedAt.UTC().Format(time.RFC3339)
+		resp.finishedAt = *step.FinishedAt
 	}
 	return resp
 }

@@ -162,20 +162,7 @@ func (s *Service) attemptDefaultEffectDelivery(
 		)
 	}
 
-	payload, err := outboundDeliveryPayload(ctx, q, row)
-	if err != nil {
-		return runtimepkg.RetryableRunEffectAttempt(
-			"DELIVERY_PAYLOAD_UNAVAILABLE", "default delivery payload cannot be checked", err,
-		)
-	}
-	statusCode, responseBody, attemptErr := s.doDeliver(
-		ctx,
-		row.TargetType,
-		row.TargetURL,
-		*row.TargetSecret,
-		effect.ID,
-		payload,
-	)
+	statusCode, responseBody, attemptErr := s.deliverStored(ctx, q, row, effect.ID)
 	statusPtr, bodyPtr, errorMessage := deliveryEffectHTTPOutcome(statusCode, responseBody, attemptErr)
 	if attemptErr == nil && statusCode >= http.StatusOK && statusCode < http.StatusMultipleChoices {
 		rows, err := q.MarkRunEffectDeliverySuccess(ctx, db.MarkRunEffectDeliverySuccessParams{

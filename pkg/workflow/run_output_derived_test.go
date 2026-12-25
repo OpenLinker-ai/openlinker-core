@@ -47,7 +47,7 @@ func setupDerivedFixture(t *testing.T) derivedFixture {
 	}
 	upstream := reply(func(r *http.Request, _ map[string]interface{}) map[string]interface{} {
 		return map[string]interface{}{"output": map[string]interface{}{
-			"origin": derivedSourceIP, "marker": "kept",
+			"origin": derivedSourceIP, "marker": "kept", "list": []string{r.Header.Get("X-Openlinker-Token")},
 			"headers": map[string]interface{}{"Authorization": "Bearer internal-gateway-key", "X-Openlinker-Token": r.Header.Get("X-Openlinker-Token")},
 		}}
 	})
