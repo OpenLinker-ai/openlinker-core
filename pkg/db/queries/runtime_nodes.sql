@@ -65,7 +65,6 @@ SELECT EXISTS (
 );
 
 -- name: ListAgentSessionFeatureCounts :many
--- Keep the Session filter aligned with HasActiveRuntimeSessionForAgent.
 SELECT a.id AS agent_id, a.connection_mode,
        sessions.active_sessions, sessions.reporting_sessions
 FROM agents a
