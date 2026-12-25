@@ -1,0 +1,52 @@
+{
+  "mapping": {
+    "version": "v2",
+    "fields": {
+      "query": { "source": "workflow_input", "path": ["question"] },
+      "summary": { "source": "dependency", "node": "research", "path": ["items", 0, "text"], "default": "" },
+      "tag": { "source": "dependency", "node": "classify", "path": ["label"], "default": null },
+      "mode": { "source": "constant", "value": "fast" }
+    }
+  },
+  "cases": [
+    {
+      "name": "every source has a value",
+      "input": { "question": "退款进度？" },
+      "outputs": {
+        "research": { "items": [{ "text": "已受理" }, { "text": "ignored" }] },
+        "classify": { "label": "refund" }
+      },
+      "expect": { "query": "退款进度？", "summary": "已受理", "tag": "refund", "mode": "fast" }
+    },
+    {
+      "name": "unavailable source uses its default",
+      "input": { "question": "q" },
+      "outputs": { "classify": { "label": "other" } },
+      "expect": { "query": "q", "summary": "", "tag": "other", "mode": "fast" }
+    },
+    {
+      "name": "missing path uses explicit default null",
+      "input": { "question": "q" },
+      "outputs": { "research": { "items": [] }, "classify": {} },
+      "expect": { "query": "q", "summary": "", "tag": null, "mode": "fast" }
+    },
+    {
+      "name": "a value that is null is a value",
+      "input": { "question": null },
+      "outputs": { "research": { "items": [{ "text": null }] }, "classify": { "label": null } },
+      "expect": { "query": null, "summary": null, "tag": null, "mode": "fast" }
+    },
+    {
+      "name": "integer segment needs an array",
+      "input": { "question": "q" },
+      "outputs": { "research": { "items": { "0": { "text": "object key is not an index" } } }, "classify": { "label": 1.0 } },
+      "expect": { "query": "q", "summary": "", "tag": 1, "mode": "fast" }
+    },
+    {
+      "name": "missing field without default fails naming it",
+      "input": { "Question": "keys match exactly" },
+      "outputs": { "research": { "items": [{ "text": "t" }] }, "classify": { "label": "x" } },
+      "error_contains": ["query", "路径缺失"]
+    }
+  ]
+}

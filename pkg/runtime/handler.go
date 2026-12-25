@@ -48,6 +48,10 @@ type runtimeService interface {
 	ValidateRuntimeToken(context.Context, string, ...string) (db.AgentRuntimeToken, error)
 }
 
+type asyncRESTRunService interface {
+	StartAsyncRESTRun(context.Context, uuid.UUID, *RunRequest, string) (*RunResponse, error)
+}
+
 type runWaitStatusService interface {
 	GetRunWaitStatus(context.Context, uuid.UUID, uuid.UUID) (string, error)
 }
@@ -602,7 +606,11 @@ func (h *Handler) PostRunAsync(c echo.Context) error {
 	if err := bindRESTRunIdempotency(c, &req); err != nil {
 		return err
 	}
-	resp, err := h.svc.StartRun(c.Request().Context(), uid, &req, sourceFromCtx(c))
+	start := h.svc.StartRun
+	if asyncREST, ok := h.svc.(asyncRESTRunService); ok {
+		start = asyncREST.StartAsyncRESTRun
+	}
+	resp, err := start(c.Request().Context(), uid, &req, sourceFromCtx(c))
 	if err != nil {
 		return err
 	}
@@ -1042,10 +1050,13 @@ func (h *Handler) StreamRunEvents(c echo.Context) error {
 	}
 
 	res := c.Response()
-	flusher, ok := res.Writer.(http.Flusher)
-	if !ok {
+	if _, ok := res.Writer.(http.Flusher); !ok {
 		return httpx.Internal("当前响应不支持 streaming")
 	}
+	// Keep the stream alive past the server's absolute WriteTimeout: each
+	// write and heartbeat moves the write deadline forward instead.
+	res.Writer = httpx.NewStreamingResponseWriter(res.Writer, httpx.StreamWriteWindow)
+	flusher := res.Writer.(http.Flusher)
 	res.Header().Set(echo.HeaderContentType, "text/event-stream")
 	res.Header().Set(echo.HeaderCacheControl, "no-cache")
 	res.Header().Set(echo.HeaderConnection, "keep-alive")

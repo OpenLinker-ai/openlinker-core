@@ -29,6 +29,11 @@ type OpenLinkerManifest struct {
 	Policies    map[string]string      `json:"policies"`
 	States      ManifestStates         `json:"states"`
 	Workflows   ManifestWorkflowStatus `json:"workflows"`
+	Features    ManifestFeatures       `json:"features"`
+}
+
+type ManifestFeatures struct {
+	AgentPresence bool `json:"agent_presence"`
 }
 
 type ManifestBaseURLs struct {
@@ -246,6 +251,9 @@ func NewManifestWithRuntimeTransportPolicy(
 		Workflows: ManifestWorkflowStatus{
 			ProductionA2A: "platform_parent_child_runs",
 			Builder:       "dag_async_agent_workflow_api",
+		},
+		Features: ManifestFeatures{
+			AgentPresence: cfg.AgentPresenceOn(),
 		},
 		Runtime: ManifestRuntime{
 			Enabled:                  runtimeEnabled,

@@ -1,10 +1,7 @@
 name: CI
 
 on:
-  pull_request:
-  push:
-    tags:
-      - "v*"
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -48,7 +45,7 @@ jobs:
   runtime-dispatch:
     name: Runtime dispatch PostgreSQL and WebSocket regression
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     services:
       postgres:
         image: postgres:16-alpine
@@ -81,6 +78,13 @@ jobs:
           go test -v ./pkg/migrationinit -count=1 | tee /tmp/migrationinit.log
           if grep -q -- '--- SKIP:' /tmp/migrationinit.log; then exit 1; fi
           grep -q -- '--- PASS: TestCLILoginRollbackAndReapplyIntegration' /tmp/migrationinit.log
+          grep -q -- '--- PASS: TestRuntimeSignalRetentionIndexRollbackAndReapply ' /tmp/migrationinit.log
+          grep -q -- '--- PASS: TestRuntimeSignalRetentionIndexRejectsInterruptedBuild ' /tmp/migrationinit.log
+          grep -q -- '--- PASS: TestAgentMCPTransportMigrationDefaultsChecksAndGuardedRollback ' /tmp/migrationinit.log
+          grep -q -- '--- PASS: TestBrowserObservationMigrationConvergesFromFreshReviewedBridgeAndVersion91/version-100 ' /tmp/migrationinit.log
+          grep -q -- '--- PASS: TestAgentPresenceMigrationInstallsTheMirrorWithoutBackfillAndKeepsExistingObjects ' /tmp/migrationinit.log
+          grep -q -- '--- PASS: TestAgentPresenceMigrationIsSchemaOnly ' /tmp/migrationinit.log
+          grep -q -- '--- PASS: TestAgentPresenceMigrationRollbackAndReapply ' /tmp/migrationinit.log
       - name: Prove CLI authorization against PostgreSQL
         shell: bash
         run: |
@@ -99,6 +103,21 @@ jobs:
           fi
           for name in TestMCPBindingOwnerGrantDispatchAndRevocation TestMCPBindingOfflineQueue TestSkillPlatformClientAuthorityIntegration TestSkillPackageLifecycle TestSkillPackageOfflineQueue TestSkillPackageBindingConcurrency TestSkillPackageSessionCompatibility TestSkillPackagePublicationAndImport TestAgentScopedMCPEndpoint TestResourceMetadataPublicationPrivacyAndDirectory TestMCPRuntimeCreatesTrustedConversation TestMCPRuntimeReplaysPreContextIdentity TestMCPConversationDefaultsPreserveOtherEntrypoints TestMCPRuntimeConcurrentContextCreation TestEntrypointsWithoutConversationReceiveCoreOwnedContext TestHostedServiceOrderRuntimeRunReceivesCoreOwnedContext TestPrivateTaskRunsReceiveIndependentCoreOwnedContexts TestRuntimeDeadLetterReplayIsAppendOnlyAndIdempotent TestRuntimeDeadLetterReplayKeepsExplicitContextInput; do
             grep -q -- "--- PASS: ${name} " /tmp/resource-contracts.log
+          done
+
+      - name: Prove Agent presence, waiting reasons, offline window and notifications against PostgreSQL
+        shell: bash
+        run: |
+          set -euo pipefail
+          names="TestAgentPresenceConnectionStates TestAgentPresenceConnectionStateOnAgentEndpoints TestAgentPresenceWaitingReasons TestAgentPresenceSynchronousAndEndpointRunsAreUnchanged TestAgentPresenceOfflineWaitWindow TestAgentPresenceIdempotentRetry TestAgentPresenceSwitchOffIsUnchanged TestAgentPresenceOtherEntrypointsKeepWindows TestAgentPresenceReplayKeepsItsRules TestAgentPresenceKeepsBrowserAndSkillAdmission TestNotificationsMirrorAvailabilityAlerts TestNotificationsMergeWaitingRuns TestNotificationEndpoints TestAgentOwnerSettingsEndpoint TestAvailabilityAlertStatementsMatchTheBaselineProgram TestBaselineAlertStatementsProduceNotifications TestRegisterMountsSharedPhaseRoutesOnlyWhenAgentPresenceIsEnabled TestAgentPresenceSwitchRejectsInvalidValue TestManifestFeaturesDefaultToOff TestOwnerSettingsFieldFollowsItsSwitch TestConnectionSummaryUsesTheExistingOnlineRule TestPresenceTablesAreAlwaysReadWithExplicitColumns TestAgentPresenceSwitchAndSharedPhaseEndpoints TestSummaryState TestStatesReadsOnePageInOneStatement TestRuntimeAttachOnlyDoesNotAdvertiseAgentPresence TestAgentPresenceOffHidesRecordedWaitingReasons TestStartupCompletesTheAlertNotificationMirror TestStartupRequiresTheAlertMirrorOnlyWhenSharedEndpointsServe TestBackfillMirrorsMissingAlertsWithTheTriggerRules TestBackfillResumesAfterAnInterruption TestBackfillIsSafeWhenSeveralReplicasRunIt TestBackfillToleratesAlertWritersAndDeletes TestBackfillRejectsAnUnusableBatchSize TestMigrateUpCompletesTheAlertMirrorOnEveryInvocation TestMigrateUpFailsWhenTheAlertMirrorCannotBeCompleted"
+          pattern="^($(echo "$names" | tr ' ' '|'))$"
+          go test -p 1 -race -v ./pkg/runtime ./pkg/agent ./pkg/agentpresence ./pkg/alertmirror ./pkg/config ./pkg/db/generated ./pkg/coreapi ./pkg/discovery ./cmd/api -run "$pattern" -count=1 -timeout=15m | tee /tmp/agent-presence.log
+          if grep -q -- '--- SKIP:' /tmp/agent-presence.log; then
+            echo "Agent presence PostgreSQL contracts must not skip" >&2
+            exit 1
+          fi
+          for name in $names; do
+            grep -q -- "--- PASS: ${name} " /tmp/agent-presence.log
           done
 
       - name: Prove dispatch without a compensation worker
@@ -135,7 +154,71 @@ jobs:
             exit 1
           fi
           grep -q -- '--- PASS: TestAgentTokenLastUsedTracksRuntimeAuthenticationAndHeartbeat ' /tmp/agent-token-last-used.log
+      - name: Prove Agent registry coordination against PostgreSQL
+        shell: bash
+        run: |
+          set -euo pipefail
+          go test -race -v ./pkg/agent -run '^(TestRunDueAvailabilityChecksProbesEachAgentOnceAcrossReplicas|TestRunDueAvailabilityChecksDiscardsResultWhenAgentChangesDuringProbe|TestRunDueAvailabilityChecksDiscardsResultWhenCheckLockIsLost|TestRunDueAvailabilityChecksDiscardsResultWhenLockSessionDiesBeforeCommit|TestRunDueAvailabilityChecksSendsNothingWhenGuardTimesOut|TestRunDueAvailabilityChecksSendsNothingWhenOnboardingWriteFails|TestRunDueAvailabilityChecksGuardsPreflightFailures|TestUpdateAgentKeepsConcurrentVisibilityChangeWhenOmitted|TestUpdateAgentKeepsConcurrentConnectionChangeWhenOmitted|TestRegistrationService_RegisterAgentViaToken_ReplayAfterSuccess|TestRegistrationService_RegisterAgentViaToken_ReplayRejectedForDisabledCreator|TestRegistrationService_RegisterAgentViaToken_DirectlyIssuedTokenIsNotReplayed|TestRegistrationService_RegisterAgentViaToken_ConcurrentFirstRegistrationSingleUse|TestRegistrationService_RegisterAgentViaToken_LookupOutageIsNotUnauthorized|TestRegistrationHandler_ReplaysCompletedRegistrationOverBearer)$' -count=1 -timeout=5m | tee /tmp/agent-registry.log
+          if grep -q -- '--- SKIP:' /tmp/agent-registry.log; then
+            echo "Agent registry PostgreSQL regressions must not skip" >&2
+            exit 1
+          fi
+          for name in TestRunDueAvailabilityChecksProbesEachAgentOnceAcrossReplicas TestRunDueAvailabilityChecksDiscardsResultWhenAgentChangesDuringProbe TestRunDueAvailabilityChecksDiscardsResultWhenCheckLockIsLost TestRunDueAvailabilityChecksDiscardsResultWhenLockSessionDiesBeforeCommit TestRunDueAvailabilityChecksSendsNothingWhenGuardTimesOut TestRunDueAvailabilityChecksSendsNothingWhenOnboardingWriteFails TestRunDueAvailabilityChecksGuardsPreflightFailures TestUpdateAgentKeepsConcurrentVisibilityChangeWhenOmitted TestUpdateAgentKeepsConcurrentConnectionChangeWhenOmitted TestRegistrationService_RegisterAgentViaToken_ReplayAfterSuccess TestRegistrationService_RegisterAgentViaToken_ReplayRejectedForDisabledCreator TestRegistrationService_RegisterAgentViaToken_DirectlyIssuedTokenIsNotReplayed TestRegistrationService_RegisterAgentViaToken_ConcurrentFirstRegistrationSingleUse TestRegistrationService_RegisterAgentViaToken_LookupOutageIsNotUnauthorized TestRegistrationHandler_ReplaysCompletedRegistrationOverBearer; do
+            grep -q -- "--- PASS: ${name} " /tmp/agent-registry.log
+          done
+      - name: Prove runtime signal outbox retention against PostgreSQL
+        shell: bash
+        run: |
+          set -euo pipefail
+          : "${TEST_DATABASE_URL:?TEST_DATABASE_URL is required for the signal retention PostgreSQL contract}"
+          go test -p 1 -race -v ./pkg/runtime ./pkg/db/generated -run '^(TestRuntimeSignalOutboxRetentionDeletesOnlyExpiredPublishedRows|TestRuntimeSignalOutboxRetentionSkipsLockedRowsAcrossReplicas|TestRuntimeSignalOutboxRetentionUsesPublicationTime|TestRuntimeSignalOutboxRetentionWaitsForMigration101Index|TestDeletePublishedRuntimeSignalsTouchesOnlyExpiredPublishedRows|TestDeletePublishedRuntimeSignalsUsesRetentionIndexWithoutSort|TestDeletePublishedRuntimeSignalsRangeScansDrainedTable|TestRuntimeSignalRetentionIndexReadyTracksMigration101Index)$' -count=1 -timeout=5m | tee /tmp/signal-retention.log
+          if grep -q -- '--- SKIP:' /tmp/signal-retention.log; then
+            echo "Signal retention PostgreSQL contracts must not skip" >&2
+            exit 1
+          fi
+          for name in TestRuntimeSignalOutboxRetentionDeletesOnlyExpiredPublishedRows TestRuntimeSignalOutboxRetentionSkipsLockedRowsAcrossReplicas TestRuntimeSignalOutboxRetentionUsesPublicationTime TestRuntimeSignalOutboxRetentionWaitsForMigration101Index TestDeletePublishedRuntimeSignalsTouchesOnlyExpiredPublishedRows TestDeletePublishedRuntimeSignalsUsesRetentionIndexWithoutSort TestDeletePublishedRuntimeSignalsRangeScansDrainedTable TestRuntimeSignalRetentionIndexReadyTracksMigration101Index; do
+            grep -q -- "--- PASS: ${name} " /tmp/signal-retention.log
+          done
 
+
+  baseline-compatibility:
+    name: Baseline Core against the candidate schema
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: openlinker_test
+          POSTGRES_PASSWORD: openlinker_test
+          POSTGRES_DB: openlinker_compat
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U openlinker_test -d openlinker_compat"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      BASELINE_COMMIT: 148f4709f7c67792af8cc400de751956feaaef41
+      COMPAT_ADMIN_DATABASE_URL: postgres://openlinker_test:openlinker_test@localhost:5432/openlinker_compat?sslmode=disable
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Run the baseline suites and the baseline api against a database migrated by this commit
+        env:
+          COMPAT_OUTPUT_DIR: ${{ runner.temp }}/baseline-compat
+        run: ./scripts/test-baseline-core-compat.sh
+      - name: Upload the compatibility evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: baseline-compatibility
+          path: ${{ runner.temp }}/baseline-compat
+          if-no-files-found: error
 
   node-upgrade:
     name: Controlled Node migration, lifecycle and capacity

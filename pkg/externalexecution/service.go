@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/rs/zerolog/log"
 
 	"github.com/OpenLinker-ai/openlinker-core/pkg/agent"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/executioncontract"
@@ -44,6 +45,12 @@ type WorkflowTargetValidation struct {
 	Executable        bool
 	UnavailableReason string
 	ContractHash      string
+	TargetVersionID   string
+}
+
+// versionedWorkflowTargets validates a specific workflow definition version.
+type versionedWorkflowTargets interface {
+	ValidateExternalExecutionTargetVersion(context.Context, uuid.UUID, uuid.UUID, *uuid.UUID) (*WorkflowTargetValidation, error)
 }
 
 type workflowService interface {
@@ -83,6 +90,10 @@ func (s *Service) ValidateTarget(ctx context.Context, principal *Principal, req 
 	if err != nil {
 		return nil, err
 	}
+	targetVersionID, err := parseTargetVersionID(req.TargetVersionID, targetType)
+	if err != nil {
+		return nil, err
+	}
 	targetOwnerID, err := s.store.ResolveTargetOwner(ctx, targetType, targetID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return &TargetValidationResponse{
@@ -97,10 +108,10 @@ func (s *Service) ValidateTarget(ctx context.Context, principal *Principal, req 
 			TargetType: targetType, TargetID: targetID.String(), UnavailableReason: "not_found",
 		}, nil
 	}
-	return s.validateTarget(ctx, targetOwnerID, targetType, targetID, inputSchema)
+	return s.validateTarget(ctx, targetOwnerID, targetType, targetID, inputSchema, targetVersionID)
 }
 
-func (s *Service) validateTarget(ctx context.Context, targetOwnerID uuid.UUID, targetType string, targetID uuid.UUID, inputSchema map[string]interface{}) (*TargetValidationResponse, error) {
+func (s *Service) validateTarget(ctx context.Context, targetOwnerID uuid.UUID, targetType string, targetID uuid.UUID, inputSchema map[string]interface{}, targetVersionID *uuid.UUID) (*TargetValidationResponse, error) {
 	resp := &TargetValidationResponse{TargetType: targetType, TargetID: targetID.String()}
 	switch targetType {
 	case TargetTypeAgent:
@@ -130,9 +141,20 @@ func (s *Service) validateTarget(ctx context.Context, targetOwnerID uuid.UUID, t
 		if err != nil {
 			return nil, err
 		}
-		if onboarding.Capability == nil || (inputSchema != nil && !externalInputSchemaCompatible(inputSchema, onboarding.Capability.InputSchema)) {
+		// The detail describes the target owner's own capability. Only the
+		// owner-scoped ValidateTarget response carries it; Start authorization
+		// reads only UnavailableReason.
+		if onboarding.Capability == nil {
 			resp.UnavailableReason = "input_schema_incompatible"
+			resp.UnavailableDetail = &TargetUnavailableDetail{Rule: SchemaRuleCapabilityMissing}
 			return resp, nil
+		}
+		if inputSchema != nil {
+			if detail := externalInputSchemaIncompatibility(inputSchema, onboarding.Capability.InputSchema); detail != nil {
+				resp.UnavailableReason = "input_schema_incompatible"
+				resp.UnavailableDetail = detail
+				return resp, nil
+			}
 		}
 		connectionMode := strings.TrimSpace(target.ConnectionMode)
 		if connectionMode == "" {
@@ -142,10 +164,15 @@ func (s *Service) validateTarget(ctx context.Context, targetOwnerID uuid.UUID, t
 		if target.MCPToolName != nil {
 			mcpToolName = *target.MCPToolName
 		}
+		authHeaderName := ""
+		if target.EndpointAuthHeaderName != nil {
+			authHeaderName = *target.EndpointAuthHeaderName
+		}
 		contractHash, err := executioncontract.AgentHash(executioncontract.Agent{
 			ID: target.ID, ConnectionMode: connectionMode, EndpointURL: target.EndpointURL,
-			MCPToolName: mcpToolName, CapabilityVersion: onboarding.Capability.Version,
-			InputSchema: onboarding.Capability.InputSchema, OutputSchema: onboarding.Capability.OutputSchema,
+			MCPToolName: mcpToolName, MCPTransport: target.MCPTransport, AuthHeaderName: authHeaderName,
+			CapabilityVersion: onboarding.Capability.Version,
+			InputSchema:       onboarding.Capability.InputSchema, OutputSchema: onboarding.Capability.OutputSchema,
 		})
 		if err != nil {
 			return nil, httpx.Internal("计算 Agent contract 失败")
@@ -154,10 +181,19 @@ func (s *Service) validateTarget(ctx context.Context, targetOwnerID uuid.UUID, t
 		resp.ContractHash = contractHash
 		return resp, nil
 	case TargetTypeWorkflow:
-		target, err := s.workflows.ValidateExternalExecutionTarget(ctx, targetOwnerID, targetID)
+		var target *WorkflowTargetValidation
+		var err error
+		if versioned, ok := s.workflows.(versionedWorkflowTargets); ok {
+			target, err = versioned.ValidateExternalExecutionTargetVersion(ctx, targetOwnerID, targetID, targetVersionID)
+		} else if targetVersionID != nil {
+			target = &WorkflowTargetValidation{UnavailableReason: "not_found"}
+		} else {
+			target, err = s.workflows.ValidateExternalExecutionTarget(ctx, targetOwnerID, targetID)
+		}
 		if err != nil {
 			return nil, err
 		}
+		resp.TargetVersionID = target.TargetVersionID
 		resp.TargetName = target.TargetName
 		resp.Executable = target.Executable
 		resp.UnavailableReason = target.UnavailableReason
@@ -193,6 +229,13 @@ func (s *Service) StartExecution(ctx context.Context, principal *Principal, req 
 	// while one of them is already authorized to create the execution.
 	record, err := s.store.Get(ctx, parsed.callerServiceID, parsed.externalRequestID)
 	if errors.Is(err, pgx.ErrNoRows) {
+		// A new request must satisfy its own input_schema before anything is
+		// reserved. An existing record is checked only after its read-only
+		// downstream recovery misses (ensureExecutionStartAuthorized), so
+		// committed work is always recovered and attached executions replay.
+		if inputErr := validateExternalExecutionInput(parsed.input, parsed.inputSchema); inputErr != nil {
+			return nil, s.unreservedInputRejection(ctx, parsed, inputErr)
+		}
 		record, err = s.store.Reserve(ctx, ExecutionRecord{
 			CallerServiceID:           parsed.callerServiceID,
 			ExternalRequestID:         parsed.externalRequestID,
@@ -235,6 +278,11 @@ func (s *Service) StartExecution(ctx context.Context, principal *Principal, req 
 		if recovered {
 			return response, nil
 		}
+		// Recovery of committed work wins; only a miss is checked. A record
+		// authorized before input_schema enforcement existed is caught here.
+		if inputErr := validateExternalExecutionInput(parsed.input, parsed.inputSchema); inputErr != nil {
+			return nil, inputErr
+		}
 	case startStateLaunching:
 		response, recovered, recoveryErr := s.lookupAndAttachLaunchingExecution(ctx, record, parsed)
 		if recoveryErr != nil {
@@ -245,6 +293,18 @@ func (s *Service) StartExecution(ctx context.Context, principal *Principal, req 
 		}
 		if record.StartLeaseUntil != nil && record.StartLeaseUntil.After(time.Now()) {
 			return nil, httpx.ServiceUnavailable("外部执行正在启动，请重试")
+		}
+		// An expired launch with no recovered work is checked before the
+		// existing expired-launch handling below.
+		if inputErr := validateExternalExecutionInput(parsed.input, parsed.inputSchema); inputErr != nil {
+			return nil, inputErr
+		}
+		if record.TargetType == TargetTypeWorkflow {
+			var response *ExecutionStartResponse
+			record, response, err = s.recoverExpiredWorkflowLaunch(ctx, record)
+			if err != nil || response != nil {
+				return response, err
+			}
 		}
 	case startStatePending, startStateEvaluating:
 	default:
@@ -300,6 +360,14 @@ func (s *Service) StartExecution(ctx context.Context, principal *Principal, req 
 			if errors.Is(err, runtime.ErrExternalExecutionLaunchFenceRejected) {
 				return nil, s.launchFenceFailure(ctx, parsed)
 			}
+			// Runtime validates the input against the capability before it
+			// creates anything. The caller's listing passed its own check and
+			// was proven against the pinned capability contract, so the
+			// target no longer accepts this request: reject it durably under
+			// the launch token so it is never retried or launched later.
+			if isCapabilityInputRejection(err) {
+				return s.rejectLaunch(ctx, parsed, launchToken)
+			}
 			return nil, httpx.ServiceUnavailable("Runtime 启动状态正在确认，请重试")
 		}
 		executionID, err = uuid.Parse(started.RunID)
@@ -313,11 +381,21 @@ func (s *Service) StartExecution(ctx context.Context, principal *Principal, req 
 			workflow.ExternalExecutionLaunchFence{
 				CallerServiceID: parsed.callerServiceID, ExternalRequestID: parsed.externalRequestID,
 				ActorUserID: parsed.actorUserID, LaunchToken: launchToken,
+				ExpectedContractHash: parsed.expectedContractHash, TargetVersionID: parsed.targetVersionID,
 			},
 		)
 		if err != nil {
 			if errors.Is(err, workflow.ErrExternalWorkflowLaunchFenceRejected) {
 				return nil, s.launchFenceFailure(ctx, parsed)
+			}
+			// Deterministic refusals from the launch transaction are recorded
+			// under the launch token and returned as-is; only transient
+			// failures stay retryable.
+			if errors.Is(err, workflow.ErrExternalWorkflowTargetUnavailable) {
+				return s.rejectLaunchWithCode(ctx, parsed, launchToken, "TARGET_UNAVAILABLE")
+			}
+			if errors.Is(err, workflow.ErrExternalWorkflowTargetContractChanged) {
+				return s.rejectLaunchWithCode(ctx, parsed, launchToken, "TARGET_CONTRACT_CHANGED")
 			}
 			return nil, httpx.ServiceUnavailable("Workflow 启动状态正在确认，请重试")
 		}
@@ -329,6 +407,76 @@ func (s *Service) StartExecution(ctx context.Context, principal *Principal, req 
 	}
 
 	return s.attachLaunchedExecution(ctx, parsed, launchToken, executionKind, executionID)
+}
+
+// rejectLaunch records a terminal TARGET_CONTRACT_CHANGED for a launch that
+// Runtime refused. If the launch token is no longer current, the authoritative
+// record answers instead.
+func (s *Service) recoverExpiredWorkflowLaunch(ctx context.Context, record ExecutionRecord) (ExecutionRecord, *ExecutionStartResponse, error) {
+	if record.StartToken == nil || *record.StartToken == uuid.Nil {
+		return ExecutionRecord{}, nil, httpx.Internal("外部执行启动状态无效")
+	}
+	recovered, ok, err := s.store.RecoverExpiredLaunch(ctx, record.CallerServiceID, record.ExternalRequestID, *record.StartToken)
+	if err != nil {
+		return ExecutionRecord{}, nil, httpx.Internal("恢复外部执行启动状态失败")
+	}
+	if ok {
+		return recovered, nil, nil
+	}
+	if rejectionErr := executionStartRejection(recovered); rejectionErr != nil {
+		return ExecutionRecord{}, nil, rejectionErr
+	}
+	if response, complete, replayErr := s.responseForReservedRecord(ctx, recovered); complete || replayErr != nil {
+		return ExecutionRecord{}, response, replayErr
+	}
+	return ExecutionRecord{}, nil, httpx.ServiceUnavailable("外部执行启动状态正在确认，请重试")
+}
+
+func (s *Service) rejectLaunch(ctx context.Context, parsed parsedExecution, launchToken uuid.UUID) (*ExecutionStartResponse, error) {
+	return s.rejectLaunchWithCode(ctx, parsed, launchToken, "TARGET_CONTRACT_CHANGED")
+}
+
+// rejectLaunchWithCode records a terminal rejection under the launch token.
+// When the token is no longer current (canceled, reclaimed, or another
+// starter created the execution) the authoritative record answers instead:
+// created > canceled > rejected.
+func (s *Service) rejectLaunchWithCode(ctx context.Context, parsed parsedExecution, launchToken uuid.UUID, code string) (*ExecutionStartResponse, error) {
+	record, _, err := s.store.RejectLaunch(
+		ctx, parsed.callerServiceID, parsed.externalRequestID, launchToken, code,
+	)
+	if err != nil {
+		return nil, httpx.Internal("保存外部执行拒绝状态失败")
+	}
+	if rejectionErr := executionStartRejection(record); rejectionErr != nil {
+		return nil, rejectionErr
+	}
+	if response, complete, replayErr := s.responseForReservedRecord(ctx, record); complete || replayErr != nil {
+		return response, replayErr
+	}
+	return nil, s.launchFenceFailure(ctx, parsed)
+}
+
+// unreservedInputRejection keeps the answers Reserve would have given for an
+// identity that already exists without an execution record (another actor's
+// key, or a cancellation recorded before start); otherwise the input error
+// stands. It only reads.
+func (s *Service) unreservedInputRejection(ctx context.Context, parsed parsedExecution, inputErr error) error {
+	key, err := s.store.GetKey(ctx, parsed.callerServiceID, parsed.externalRequestID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return inputErr
+	}
+	if err != nil {
+		return httpx.Internal("查询外部执行 identity 失败")
+	}
+	if key.ActorUserID != parsed.actorUserID {
+		return httpx.Conflict("external_request_id 已绑定其他 actor")
+	}
+	if _, err := s.store.GetCancellation(ctx, parsed.callerServiceID, parsed.externalRequestID); err == nil {
+		return externalExecutionCanceledError()
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return httpx.Internal("查询外部执行取消 evidence 失败")
+	}
+	return inputErr
 }
 
 const startEvaluationLease = 30 * time.Second
@@ -422,6 +570,13 @@ func (s *Service) ensureExecutionStartAuthorized(
 		claimActive = false
 		return ExecutionRecord{}, response, nil
 	}
+	// Only after the read-only recovery missed: a reservation that already
+	// has committed work is recovered above even if its input predates
+	// input_schema enforcement. The deferred release returns the record to
+	// pending, so the same request keeps getting the same answer.
+	if inputErr := validateExternalExecutionInput(parsed.input, parsed.inputSchema); inputErr != nil {
+		return ExecutionRecord{}, nil, inputErr
+	}
 
 	if claimedRecord.RequestFingerprintVersion == legacyRequestFingerprintVersion &&
 		claimedRecord.TargetType != TargetTypeAgent && claimedRecord.ExecutionID == nil && claimedRecord.ExecutionKind == nil {
@@ -462,7 +617,7 @@ func (s *Service) ensureExecutionStartAuthorized(
 		}
 		return ExecutionRecord{}, nil, err
 	}
-	validation, err := s.validateTarget(ctx, targetOwnerID, parsed.targetType, parsed.targetID, parsed.inputSchema)
+	validation, err := s.validateTarget(ctx, targetOwnerID, parsed.targetType, parsed.targetID, parsed.inputSchema, parsed.targetVersionID)
 	if err != nil {
 		var validationHTTPError *httpx.HTTPError
 		if errors.As(err, &validationHTTPError) && validationHTTPError.Status >= 400 && validationHTTPError.Status < 500 {
@@ -753,7 +908,9 @@ func (s *Service) responseForReservedRecord(ctx context.Context, record Executio
 	if !attachmentComplete {
 		return nil, false, nil
 	}
-	status, err := s.getExecutionStatus(ctx, record)
+	// A Start replay reports only the status, so it skips the workflow
+	// child-run reads that failure_category needs.
+	status, err := s.executionStatus(ctx, record, false)
 	if err != nil {
 		return nil, true, httpx.ServiceUnavailable("外部执行状态正在确认，请重试")
 	}
@@ -801,6 +958,13 @@ func (s *Service) GetExecution(ctx context.Context, principal *Principal, extern
 }
 
 func (s *Service) getExecutionStatus(ctx context.Context, record ExecutionRecord) (*ExecutionStatusResponse, error) {
+	return s.executionStatus(ctx, record, true)
+}
+
+// executionStatus reads the downstream status. failure_category is set only
+// for a failed status; withWorkflowFailureCategory controls the extra child
+// run reads a failed workflow run needs for it.
+func (s *Service) executionStatus(ctx context.Context, record ExecutionRecord, withWorkflowFailureCategory bool) (*ExecutionStatusResponse, error) {
 	if rejectionErr := executionStartRejection(record); rejectionErr != nil {
 		return nil, rejectionErr
 	}
@@ -826,6 +990,9 @@ func (s *Service) getExecutionStatus(ctx context.Context, record ExecutionRecord
 		if resp.Status == "succeeded" {
 			resp.Output = run.Output
 		}
+		if resp.Status == "failed" {
+			resp.FailureCategory = runFailureCategory(run.Status, run.ErrorCode)
+		}
 		artifacts, err := s.runtime.ListRunArtifactsUnprojected(ctx, record.ActorUserID, *record.ExecutionID)
 		if err != nil {
 			return nil, err
@@ -846,6 +1013,21 @@ func (s *Service) getExecutionStatus(ctx context.Context, record ExecutionRecord
 		setSafeExecutionError(resp, safeError)
 		if resp.Status == "succeeded" {
 			resp.Output = run.Output
+		}
+		if resp.Status == "failed" {
+			resp.FailureCategory = FailureCategoryUnknown
+			if withWorkflowFailureCategory {
+				// The category is an additive diagnostic. A failed child read
+				// must not turn main's readable terminal status into an error,
+				// so it falls back to unknown.
+				category, err := s.workflowFailureCategory(ctx, record.ActorUserID, run)
+				if err != nil {
+					log.Warn().Err(err).Str("workflow_run_id", record.ExecutionID.String()).
+						Msg("externalexecution: workflow failure category unavailable")
+					category = FailureCategoryUnknown
+				}
+				resp.FailureCategory = category
+			}
 		}
 		resp.StartedAt = run.StartedAt
 		resp.FinishedAt = run.FinishedAt
@@ -886,6 +1068,7 @@ type parsedExecution struct {
 	expectedContractHash   string
 	inputSchema            map[string]interface{}
 	inputSchemaFingerprint [sha256.Size]byte
+	targetVersionID        *uuid.UUID
 }
 
 type downstreamReplayIdentity struct {
@@ -1033,20 +1216,31 @@ func parseExecutionRequest(req *ExecutionRequest) (parsedExecution, error) {
 		return parsedExecution{}, httpx.BadRequest("input_schema 不是合法 I-JSON")
 	}
 	schemaFingerprint := sha256.Sum256(canonicalSchema)
+	targetVersionID, err := parseTargetVersionID(req.TargetVersionID, targetType)
+	if err != nil {
+		return parsedExecution{}, err
+	}
 	return parsedExecution{
 		externalRequestID: externalRequestID,
 		targetType:        targetType, targetID: targetID, input: input, metadata: metadata, traceID: traceID,
 		expectedContractHash: expectedContractHash, inputSchema: inputSchema, inputSchemaFingerprint: schemaFingerprint,
+		targetVersionID: targetVersionID,
 	}, nil
 }
 
 func executionRequestFingerprint(parsed parsedExecution) ([sha256.Size]byte, error) {
-	canonical, err := runtime.CanonicalizeRFC8785(map[string]interface{}{
+	document := map[string]interface{}{
 		"caller_service_id": parsed.callerServiceID, "actor_user_id": parsed.actorUserID.String(),
 		"target_type": parsed.targetType, "target_id": parsed.targetID.String(),
 		"input": parsed.input, "metadata": parsed.metadata, "trace_id": parsed.traceID, "expected_contract_hash": parsed.expectedContractHash,
 		"input_schema": parsed.inputSchema,
-	})
+	}
+	// Only a request that names a version fingerprints it: requests without
+	// one keep their exact fingerprint, so they replay across edits.
+	if parsed.targetVersionID != nil {
+		document["target_version_id"] = parsed.targetVersionID.String()
+	}
+	canonical, err := runtime.CanonicalizeRFC8785(document)
 	if err != nil {
 		return [sha256.Size]byte{}, httpx.BadRequest("input 不是合法 I-JSON")
 	}
@@ -1094,6 +1288,21 @@ func normalizeExternalMetadata(input map[string]interface{}) (map[string]interfa
 func externalExecutionIdempotencyKey(callerServiceID string, externalRequestID uuid.UUID) string {
 	digest := sha256.Sum256([]byte(callerServiceID))
 	return "external-execution/" + hex.EncodeToString(digest[:]) + "/" + externalRequestID.String()
+}
+
+func parseTargetVersionID(raw, targetType string) (*uuid.UUID, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	if targetType != TargetTypeWorkflow {
+		return nil, httpx.BadRequest("target_version_id 只适用于 workflow 目标")
+	}
+	id, err := uuid.Parse(raw)
+	if err != nil || id == uuid.Nil {
+		return nil, httpx.BadRequest("target_version_id 不是合法 uuid")
+	}
+	return &id, nil
 }
 
 func parseTargetIdentity(targetRaw, targetTypeRaw string) (uuid.UUID, string, error) {

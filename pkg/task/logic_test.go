@@ -221,9 +221,10 @@ func TestPrivateTaskIntentAndTemplateHelpers(t *testing.T) {
 	_, err = svc.taskTemplateByID(context.Background(), "missing")
 	require.Error(t, err)
 
-	items, err := svc.ListTaskTemplates(context.Background())
-	require.NoError(t, err)
-	require.Len(t, items, len(taskTemplateCatalog))
+	items := make([]TaskTemplateResponse, 0, len(taskTemplateCatalog))
+	for _, tmpl := range taskTemplateCatalog {
+		items = append(items, taskTemplateResponse(tmpl, map[string]db.Skill{}))
+	}
 	han := regexp.MustCompile(`\p{Han}`)
 	for _, item := range items {
 		require.True(t, han.MatchString(item.Title+item.Summary+item.ExampleQuery), item.ID)
@@ -234,6 +235,33 @@ func TestPrivateTaskIntentAndTemplateHelpers(t *testing.T) {
 		require.NotEmpty(t, en.ExampleQuery, item.ID)
 		require.False(t, han.MatchString(en.Title+en.Summary+en.ExampleQuery), item.ID)
 	}
+}
+
+func TestTaskServiceWithoutSkillRecommenderDoesNotPanic(t *testing.T) {
+	svc := &Service{allSkills: []db.Skill{{ID: "content/summarization", Category: "content", Name: "摘要"}}}
+	items, err := svc.ListTaskTemplates(context.Background())
+	require.NoError(t, err)
+	require.Len(t, items, len(taskTemplateCatalog))
+
+	recs, err := svc.generalAgentRecommendations(context.Background())
+	require.NoError(t, err)
+	require.Empty(t, recs)
+
+	recs, reasonCode, _, err := svc.skillRecommendations(context.Background(), []string{"dev/code-review"}, nil)
+	require.NoError(t, err)
+	require.Empty(t, recs)
+	require.Equal(t, "no_public_agent", reasonCode)
+}
+
+func TestTaskTemplateAvailabilityIsCachedBriefly(t *testing.T) {
+	fake := &fakeTaskSkillRecommender{matches: []AgentMatch{{AgentID: uuid.New(), MatchCount: 1}}}
+	svc := &Service{allSkills: []db.Skill{{ID: "content/summarization", Category: "content", Name: "摘要"}}, skillSvc: fake}
+	for i := 0; i < 3; i++ {
+		items, err := svc.ListTaskTemplates(context.Background())
+		require.NoError(t, err)
+		require.Len(t, items, len(taskTemplateCatalog))
+	}
+	require.Equal(t, 1, fake.recommendCalls)
 }
 
 func TestTaskDTOHelpers(t *testing.T) {
@@ -426,7 +454,10 @@ func TestTaskHandlersValidateBeforeServiceDispatch(t *testing.T) {
 
 func TestTaskHandlerRoutesAndTemplates(t *testing.T) {
 	e := echo.New()
-	h := NewHandler(&Service{allSkills: []db.Skill{{ID: "content/summarization", Category: "content", Name: "摘要"}}})
+	h := NewHandler(&Service{
+		allSkills: []db.Skill{{ID: "content/summarization", Category: "content", Name: "摘要"}},
+		skillSvc:  &fakeTaskSkillRecommender{matches: []AgentMatch{{AgentID: uuid.New(), MatchCount: 1}}},
+	})
 	h.RegisterProtected(e.Group("/api/v1"), func(next echo.HandlerFunc) echo.HandlerFunc { return next })
 
 	routes := map[string]bool{}
@@ -490,9 +521,11 @@ func (f *fakeLLMClient) Complete(_ context.Context, system, user string) (string
 }
 
 type fakeTaskSkillRecommender struct {
-	skills    []db.Skill
-	err       error
-	listCalls int
+	skills         []db.Skill
+	matches        []AgentMatch
+	err            error
+	listCalls      int
+	recommendCalls int
 }
 
 func (f *fakeTaskSkillRecommender) ListAll(context.Context) ([]db.Skill, error) {
@@ -504,7 +537,8 @@ func (f *fakeTaskSkillRecommender) ListAll(context.Context) ([]db.Skill, error) 
 }
 
 func (f *fakeTaskSkillRecommender) RecommendAgentsBySkills(context.Context, []string, int) ([]AgentMatch, error) {
-	return nil, nil
+	f.recommendCalls++
+	return append([]AgentMatch{}, f.matches...), nil
 }
 
 type fakeTaskRuntimeStarter struct{}

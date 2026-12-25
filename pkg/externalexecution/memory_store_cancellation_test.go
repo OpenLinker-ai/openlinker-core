@@ -50,6 +50,34 @@ func (m *memoryStore) ClaimLaunch(
 	return record, true, nil
 }
 
+func (m *memoryStore) RecoverExpiredLaunch(
+	_ context.Context, caller string, requestID, token uuid.UUID,
+) (ExecutionRecord, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	key := executionStoreKey(caller, requestID)
+	record, ok := m.records[key]
+	if !ok {
+		return ExecutionRecord{}, false, pgx.ErrNoRows
+	}
+	record = memoryExecutionRecordDefaults(record)
+	_, canceled := memoryCancellationState(m).cancellations[key]
+	recoverable := !canceled && record.TargetType == TargetTypeWorkflow && record.ExecutionID == nil &&
+		record.StartState == startStateLaunching && record.StartToken != nil && *record.StartToken == token &&
+		record.StartLeaseUntil != nil && !record.StartLeaseUntil.After(m.now()) &&
+		len(record.DownstreamKeyHash) == 0 && len(record.DownstreamFingerprint) == 0
+	if !recoverable {
+		return record, false, nil
+	}
+	record.StartState = startStatePending
+	record.StartToken = nil
+	record.StartLeaseUntil = nil
+	record.AuthorizedTargetOwnerID = nil
+	record.RejectionCode = nil
+	m.records[key] = record
+	return record, true, nil
+}
+
 func (m *memoryStore) AttachLaunched(
 	_ context.Context, caller string, requestID, token uuid.UUID, kind string, executionID uuid.UUID,
 ) (ExecutionRecord, bool, error) {

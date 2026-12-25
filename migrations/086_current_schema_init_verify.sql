@@ -13,8 +13,8 @@ BEGIN
     FROM pg_catalog.pg_tables
     WHERE schemaname = 'public'
       AND tablename NOT IN ('schema_migrations', 'schema_migrations_cloud');
-    IF public_tables <> 91 THEN
-        RAISE EXCEPTION 'Core initializer table count is %, expected 91', public_tables;
+    IF public_tables <> 106 THEN
+        RAISE EXCEPTION 'Core initializer table count is %, expected 106', public_tables;
     END IF;
 
     SELECT count(*) INTO public_constraints
@@ -23,16 +23,16 @@ BEGIN
     JOIN pg_catalog.pg_namespace n ON n.oid = r.relnamespace
     WHERE n.nspname = 'public'
       AND r.relname NOT IN ('schema_migrations', 'schema_migrations_cloud');
-    IF public_constraints <> 728 THEN
-        RAISE EXCEPTION 'Core initializer constraint count is %, expected 728', public_constraints;
+    IF public_constraints <> 829 THEN
+        RAISE EXCEPTION 'Core initializer constraint count is %, expected 829', public_constraints;
     END IF;
 
     SELECT count(*) INTO public_indexes
     FROM pg_catalog.pg_indexes
     WHERE schemaname = 'public'
       AND tablename NOT IN ('schema_migrations', 'schema_migrations_cloud');
-    IF public_indexes <> 308 THEN
-        RAISE EXCEPTION 'Core initializer index count is %, expected 308', public_indexes;
+    IF public_indexes <> 339 THEN
+        RAISE EXCEPTION 'Core initializer index count is %, expected 339', public_indexes;
     END IF;
 
     SELECT count(*) INTO public_triggers
@@ -42,16 +42,16 @@ BEGIN
     WHERE n.nspname = 'public'
       AND c.relname NOT IN ('schema_migrations', 'schema_migrations_cloud')
       AND NOT t.tgisinternal;
-    IF public_triggers <> 80 THEN
-        RAISE EXCEPTION 'Core initializer trigger count is %, expected 80', public_triggers;
+    IF public_triggers <> 86 THEN
+        RAISE EXCEPTION 'Core initializer trigger count is %, expected 86', public_triggers;
     END IF;
 
     SELECT count(*) INTO public_functions
     FROM pg_catalog.pg_proc p
     JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
     WHERE n.nspname = 'public';
-    IF public_functions <> 72 THEN
-        RAISE EXCEPTION 'Core initializer function count is %, expected 72', public_functions;
+    IF public_functions <> 80 THEN
+        RAISE EXCEPTION 'Core initializer function count is %, expected 80', public_functions;
     END IF;
 
     IF (SELECT count(*) FROM skills WHERE id IN (
@@ -143,6 +143,40 @@ BEGIN
     END IF;
 
     IF NOT EXISTS (
+        SELECT 1
+        FROM pg_catalog.pg_index index_metadata
+        JOIN pg_catalog.pg_class index_relation
+          ON index_relation.oid = index_metadata.indexrelid
+        JOIN pg_catalog.pg_namespace index_namespace
+          ON index_namespace.oid = index_relation.relnamespace
+        JOIN pg_catalog.pg_class table_relation
+          ON table_relation.oid = index_metadata.indrelid
+        JOIN pg_catalog.pg_namespace table_namespace
+          ON table_namespace.oid = table_relation.relnamespace
+        WHERE index_namespace.nspname = 'public'
+          AND index_relation.relname = 'idx_runtime_signal_outbox_published_retention'
+          AND table_namespace.nspname = 'public'
+          AND table_relation.relname = 'runtime_signal_outbox'
+          AND index_metadata.indisvalid
+          AND index_metadata.indisready
+    ) THEN
+        RAISE EXCEPTION 'idx_runtime_signal_outbox_published_retention is missing or invalid';
+    END IF;
+
+    IF EXISTS (
+        SELECT 1
+        FROM pg_catalog.pg_index index_metadata
+        JOIN pg_catalog.pg_class table_relation
+          ON table_relation.oid = index_metadata.indrelid
+        JOIN pg_catalog.pg_namespace table_namespace
+          ON table_namespace.oid = table_relation.relnamespace
+        WHERE table_namespace.nspname = 'public'
+          AND NOT (index_metadata.indisvalid AND index_metadata.indisready)
+    ) THEN
+        RAISE EXCEPTION 'Core has an invalid index; drop and rebuild it before continuing';
+    END IF;
+
+    IF NOT EXISTS (
         SELECT 1 FROM information_schema.columns
         WHERE table_schema = 'public'
           AND table_name = 'skill_packages'
@@ -191,6 +225,156 @@ BEGIN
           AND constraint_row.convalidated
     ) THEN
         RAISE EXCEPTION 'Core initializer is missing the JWT token-version contract';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'agents'
+          AND column_name = 'mcp_transport'
+          AND data_type = 'text'
+          AND is_nullable = 'NO'
+          AND column_default = '''legacy_json''::text'
+    ) OR NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'agents'
+          AND column_name = 'endpoint_auth_header_name'
+          AND data_type = 'text'
+          AND is_nullable = 'YES'
+          AND column_default IS NULL
+    ) OR (
+        SELECT count(*)
+        FROM pg_catalog.pg_constraint constraint_row
+        JOIN pg_catalog.pg_class relation ON relation.oid = constraint_row.conrelid
+        JOIN pg_catalog.pg_namespace namespace ON namespace.oid = relation.relnamespace
+        WHERE namespace.nspname = 'public'
+          AND relation.relname = 'agents'
+          AND constraint_row.conname IN ('agents_mcp_transport_valid', 'agents_endpoint_auth_header_name_token')
+          AND constraint_row.contype = 'c'
+          AND constraint_row.convalidated
+    ) <> 2 THEN
+        RAISE EXCEPTION 'Core initializer is missing the Agent MCP transport contract';
+    END IF;
+
+    IF (
+        SELECT count(*) FROM public.workflow_admission
+        WHERE singleton AND state = 'open'
+    ) <> 1 OR (
+        SELECT count(*) FROM public.workflow_admission
+    ) <> 1 OR NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'workflow_run_cancellations'
+          AND column_name = 'requested_by'
+          AND data_type = 'uuid'
+          AND is_nullable = 'NO'
+    ) OR NOT EXISTS (
+        SELECT 1
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'workflow_run_cancellations'
+          AND column_name = 'requested_via'
+          AND data_type = 'text'
+          AND is_nullable = 'NO'
+          AND column_default = '''owner''::text'
+    ) OR (
+        SELECT count(*)
+        FROM pg_catalog.pg_constraint constraint_row
+        JOIN pg_catalog.pg_class relation ON relation.oid = constraint_row.conrelid
+        JOIN pg_catalog.pg_namespace namespace ON namespace.oid = relation.relnamespace
+        WHERE namespace.nspname = 'public'
+          AND relation.relname = 'workflow_run_cancellations'
+          AND constraint_row.conname IN ('workflow_run_cancellations_requested_via_valid', 'workflow_run_cancellations_requested_by_fkey')
+          AND constraint_row.convalidated
+    ) <> 2 THEN
+        RAISE EXCEPTION 'Core initializer is missing the workflow admission contract';
+    END IF;
+
+    IF to_regclass('public.workflow_run_nodes') IS NULL
+       OR to_regclass('public.workflow_step_stops') IS NULL
+       OR (
+        SELECT count(*)
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND (table_name, column_name) IN (
+              ('workflow_runs', 'lease_owner'), ('workflow_runs', 'lease_expires_at'),
+              ('workflow_runs', 'lease_epoch'), ('workflow_runs', 'lease_mode'),
+              ('workflow_runs', 'recovery_count'),
+              ('workflow_run_steps', 'attempt'), ('workflow_run_steps', 'deadline_at'),
+              ('workflow_run_steps', 'not_before'), ('workflow_run_steps', 'legacy_unfinished'),
+              ('workflow_step_launches', 'attempt'), ('workflow_step_launches', 'legacy_orphan')
+          )
+       ) <> 11
+       OR NOT EXISTS (
+        SELECT 1
+        FROM pg_catalog.pg_constraint constraint_row
+        JOIN pg_catalog.pg_class relation ON relation.oid = constraint_row.conrelid
+        JOIN pg_catalog.pg_namespace namespace ON namespace.oid = relation.relnamespace
+        WHERE namespace.nspname = 'public'
+          AND relation.relname = 'workflow_step_launches'
+          AND constraint_row.conname = 'workflow_step_launches_pkey'
+          AND pg_catalog.pg_get_constraintdef(constraint_row.oid) = 'PRIMARY KEY (workflow_run_id, workflow_node_id, attempt)'
+       ) THEN
+        RAISE EXCEPTION 'Core initializer is missing the workflow attempt contract';
+    END IF;
+
+    IF to_regclass('public.workflow_versions') IS NULL
+       OR to_regclass('public.workflow_version_nodes') IS NULL
+       OR NOT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'workflow_runs'
+          AND column_name = 'workflow_version_id' AND is_nullable = 'NO'
+       )
+       OR (
+        SELECT count(*)
+        FROM pg_catalog.pg_constraint constraint_row
+        WHERE constraint_row.conname IN (
+            'workflow_run_steps_workflow_version_node_id_fkey',
+            'workflow_step_launches_workflow_version_node_id_fkey',
+            'workflow_run_nodes_workflow_version_node_id_fkey',
+            'workflow_runs_workflow_version_fkey',
+            'workflows_current_version_fkey'
+        )
+          AND constraint_row.convalidated
+       ) <> 5 THEN
+        RAISE EXCEPTION 'Core initializer is missing the workflow version contract';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'workflow_runs'
+          AND column_name = 'revision' AND is_nullable = 'NO'
+    ) THEN
+        RAISE EXCEPTION 'Core initializer is missing the workflow run revision';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_catalog.pg_constraint
+        WHERE conname = 'skill_source_complete'
+          AND conrelid = 'public.skill_package_versions'::regclass
+    ) OR to_regclass('public.agent_catalog_sources') IS NULL THEN
+        RAISE EXCEPTION 'Core initializer is missing the registry catalog sources';
+    END IF;
+
+    IF to_regclass('public.registry_projection_settings') IS NULL OR to_regclass('public.registry_projection_dirty') IS NULL
+       OR NOT EXISTS (SELECT 1 FROM public.registry_projection_settings WHERE mode = 'local') THEN
+        RAISE EXCEPTION 'Core initializer is missing the registry projection state';
+    END IF;
+
+    IF to_regclass('public.agent_owner_settings') IS NULL OR to_regclass('public.notifications') IS NULL
+       OR NOT EXISTS (
+        SELECT 1
+        FROM pg_catalog.pg_trigger trigger_row
+        WHERE trigger_row.tgrelid = 'public.agent_availability_alerts'::regclass
+          AND trigger_row.tgname = 'agent_availability_alerts_mirror_notification'
+          AND trigger_row.tgenabled = 'O'
+          AND NOT trigger_row.tgisinternal
+       ) THEN
+        RAISE EXCEPTION 'Core initializer is missing the notification mirror of availability alerts';
     END IF;
 
     IF NOT EXISTS (

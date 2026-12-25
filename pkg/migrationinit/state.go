@@ -16,14 +16,32 @@ import (
 )
 
 const (
-	CoreVersion int64 = 100
+	CoreVersion int64 = 109
 	// CoreShapeVersion is the migration version the shape constants below were
 	// measured against. The digest and the object counts come from a live
 	// catalog, so adding a migration cannot update them offline; leaving them
 	// stale would pass every test and then fail the postflight shape check at
 	// deploy time. A test requires these two to match, turning that into a
 	// local failure with an explicit instruction.
-	CoreShapeVersion                         int64 = 100
+	CoreShapeVersion                         int64 = 109
+	CoreAgentPresencePredecessorVersion      int64 = 108
+	CoreAgentPresencePredecessorDigest             = "ec366f14eb5007a3b94e0ffffb6623c7e85a88ffce225b5a043583d8e6c91ca7"
+	CoreRegistryProjectionPredecessorVersion int64 = 107
+	CoreRegistryProjectionPredecessorDigest        = "e766a409d2fffee1d65ee11582a110889e5552996c07eb4f3c3c6dabd782ddee"
+	CoreCatalogSourcesPredecessorVersion     int64 = 106
+	CoreCatalogSourcesPredecessorDigest            = "6e042db058efb79f5058c97a50dc11c1429cbc3f4cc2ca384894d894f671db99"
+	CoreWorkflowRevisionPredecessorVersion   int64 = 105
+	CoreWorkflowRevisionPredecessorDigest          = "10c810c51b90d5a9c72d23b37e8e1156e28b7c1ff9a201b0ef1c8f3587eb4f40"
+	CoreWorkflowVersionsPredecessorVersion   int64 = 104
+	CoreWorkflowVersionsPredecessorDigest          = "075688903f447bdad2d2d1f7de2388d55321b11c6cff20905677407e2cc33d38"
+	CoreWorkflowAttemptsPredecessorVersion   int64 = 103
+	CoreWorkflowAttemptsPredecessorDigest          = "15631bcf706a5d7c0b4e3996822d045e377e7bfd39b9679a414ce2fe7a8522f2"
+	CoreWorkflowAdmissionPredecessorVersion  int64 = 102
+	CoreWorkflowAdmissionPredecessorDigest         = "27fd7dff35713e59ecea9b3d9da03a36f701be1051661af98725032e91398adb"
+	CoreMCPTransportPredecessorVersion       int64 = 101
+	CoreMCPTransportPredecessorDigest              = "d85f44ea4e5381bf8708bc6d3f1a0f14c10dc42206270e6da2da8858a70ceb7a"
+	CoreSignalRetentionPredecessorVersion    int64 = 100
+	CoreSignalRetentionPredecessorDigest           = "64a634ba38a93340806555751838772e0534341d4306920eb1ccbb7b0ab4910a"
 	CoreAuthenticationPredecessorVersion     int64 = 99
 	CoreAuthenticationPredecessorDigest            = "d7ec84e9ffe0aa26261b73a98cd03e4006ecedd7e40005299649d330ea0281c2"
 	CoreFeatureUpgradePredecessorVersion     int64 = 98
@@ -49,7 +67,7 @@ const (
 	CoreReviewedBridgeVersion      int64 = 88
 	CoreLegacyBridgeVersion        int64 = 86
 	CloudVersion                   int64 = 55
-	CoreSchemaDigest                     = "64a634ba38a93340806555751838772e0534341d4306920eb1ccbb7b0ab4910a"
+	CoreSchemaDigest                     = "7c3480b9bb47b269d2f9281e27df1596746be6de8919b9f5194c0017ca654ca7"
 	CoreUpgradeSchemaDigest              = "1b2591b579018b4edd6465e19f36823fca28af01068742358293d1367c1c1ed8"
 	CoreReviewedBridgeSchemaDigest       = "fb26f772c0a32842f968a7b6f3b6afcf0b0cdf89f20df556a7df6d67e0aa1e3e"
 	CoreLegacyBridgeSchemaDigest         = "6c22808a8cd658cf827a5828a92d3343f040d7d6ff3302f9fdab691fe90aec5b"
@@ -132,11 +150,26 @@ var coreTables = []string{
 	"user_tokens",
 	"users",
 	"webhook_deliveries",
+	"workflow_admission",
 	"workflow_nodes",
 	"workflow_run_cancellations",
+	"workflow_run_nodes",
 	"workflow_run_steps",
 	"workflow_runs",
 	"workflow_step_launches",
+	"workflow_step_stops",
+	"workflow_version_nodes",
+	"workflow_versions",
+	"agent_catalog_sources",
+	"registry_projection_settings",
+	"registry_projection_revisions",
+	"registry_projection_dirty",
+	"registry_projection_links",
+	"skill_package_registry_links",
+	"registry_projection_version_errors",
+	"registry_projection_exclusions",
+	"agent_owner_settings",
+	"notifications",
 	"workflows",
 }
 
@@ -206,6 +239,11 @@ type Snapshot struct {
 	ObsoleteCloudObjects      int64
 	UnclassifiedBrowserAgents int64
 	CallbackOwnerIndexValid   bool
+	// InvalidCoreIndexes counts indexes on Core tables that PostgreSQL left
+	// invalid or not ready, which an interrupted CREATE INDEX CONCURRENTLY
+	// does. The catalog digest cannot see validity, so the current version
+	// requires zero. The zero value is the healthy state.
+	InvalidCoreIndexes int64
 }
 
 // Inspect reads initialization evidence without creating migration tables.
@@ -270,6 +308,19 @@ func Inspect(ctx context.Context, databaseURL string) (Snapshot, error) {
 	}
 	if err := conn.QueryRow(ctx, `
 		SELECT count(*)
+		FROM pg_catalog.pg_index index_metadata
+		JOIN pg_catalog.pg_class table_relation
+		  ON table_relation.oid = index_metadata.indrelid
+		JOIN pg_catalog.pg_namespace table_namespace
+		  ON table_namespace.oid = table_relation.relnamespace
+		WHERE table_namespace.nspname = 'public'
+		  AND table_relation.relname = ANY($1::text[])
+		  AND NOT (index_metadata.indisvalid AND index_metadata.indisready)
+	`, coreTables).Scan(&snapshot.InvalidCoreIndexes); err != nil {
+		return Snapshot{}, fmt.Errorf("inspect Core index validity: %w", err)
+	}
+	if err := conn.QueryRow(ctx, `
+		SELECT count(*)
 		FROM pg_catalog.pg_class c
 		JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
 		WHERE n.nspname = 'public'
@@ -285,19 +336,34 @@ func Inspect(ctx context.Context, databaseURL string) (Snapshot, error) {
 	// shape, which reads as a corrupt install rather than a stale constant.
 	// 097 adds one table. Both 096 and 095 are one table short; older
 	// predecessors retain their measured absolute counts and fingerprints.
+	// 101 adds only an index, so the exact 100 predecessor has every table.
+	// 102 adds only Agent columns and checks, so the exact 101 predecessor
+	// also has every table of 102.
+	// 103 adds workflow_admission, so 102, 101 and 100 are one table short.
+	// 104 adds workflow_run_nodes and workflow_step_stops, so 103 is two
+	// tables short, 102..100 three, and every older delta grows by two.
+	// 105 adds workflow_versions and workflow_version_nodes: 104 is two
+	// tables short and every older delta grows by two again.
+	// 106 adds only the run revision column, so 105 has every table.
 	if snapshot.CoreShape.Tables == int64(len(coreTables)) ||
+		(snapshot.Core.Version == CoreAgentPresencePredecessorVersion && snapshot.CoreShape.Tables == int64(len(coreTables)-2)) ||
+		(snapshot.Core.Version == CoreRegistryProjectionPredecessorVersion && snapshot.CoreShape.Tables == int64(len(coreTables)-9)) ||
+		((snapshot.Core.Version == CoreCatalogSourcesPredecessorVersion || snapshot.Core.Version == CoreWorkflowRevisionPredecessorVersion) && snapshot.CoreShape.Tables == int64(len(coreTables)-10)) ||
+		(snapshot.Core.Version == CoreWorkflowVersionsPredecessorVersion && snapshot.CoreShape.Tables == int64(len(coreTables)-12)) ||
+		(snapshot.Core.Version == CoreWorkflowAttemptsPredecessorVersion && snapshot.CoreShape.Tables == int64(len(coreTables)-14)) ||
+		((snapshot.Core.Version == CoreWorkflowAdmissionPredecessorVersion || snapshot.Core.Version == CoreMCPTransportPredecessorVersion || snapshot.Core.Version == CoreSignalRetentionPredecessorVersion) && snapshot.CoreShape.Tables == int64(len(coreTables)-15)) ||
 		((snapshot.Core.Version == CoreAuthenticationPredecessorVersion || snapshot.Core.Version == CoreFeatureUpgradePredecessorVersion) && snapshot.CoreShape.Tables == 88) ||
 		(snapshot.Core.Version == CoreMCPBindingPredecessorVersion && snapshot.CoreShape.Tables == 85) ||
-		((snapshot.Core.Version == CoreResourceMetadataPredecessorVersion || snapshot.Core.Version == CorePackagePublicationPredecessorVersion) && snapshot.CoreShape.Tables == int64(len(coreTables)-7)) ||
-		(snapshot.Core.Version == CoreNodeUpgradePredecessorVersion && snapshot.CoreShape.Tables == int64(len(coreTables)-10)) ||
-		(snapshot.Core.Version == CoreCLILoginPredecessorVersion && snapshot.CoreShape.Tables == int64(len(coreTables)-12)) ||
-		(snapshot.Core.Version == CoreSkillPackagePredecessorVersion && snapshot.CoreShape.Tables == int64(len(coreTables)-16)) ||
+		((snapshot.Core.Version == CoreResourceMetadataPredecessorVersion || snapshot.Core.Version == CorePackagePublicationPredecessorVersion) && snapshot.CoreShape.Tables == int64(len(coreTables)-22)) ||
+		(snapshot.Core.Version == CoreNodeUpgradePredecessorVersion && snapshot.CoreShape.Tables == int64(len(coreTables)-25)) ||
+		(snapshot.Core.Version == CoreCLILoginPredecessorVersion && snapshot.CoreShape.Tables == int64(len(coreTables)-27)) ||
+		(snapshot.Core.Version == CoreSkillPackagePredecessorVersion && snapshot.CoreShape.Tables == int64(len(coreTables)-31)) ||
 		(snapshot.Core.Version == CoreUpgradeVersion &&
-			snapshot.CoreShape.Tables == int64(len(coreTables)-18)) ||
+			snapshot.CoreShape.Tables == int64(len(coreTables)-33)) ||
 		(snapshot.Core.Version == CoreReviewedBridgeVersion &&
-			snapshot.CoreShape.Tables == int64(len(coreTables)-19)) ||
+			snapshot.CoreShape.Tables == int64(len(coreTables)-34)) ||
 		(snapshot.Core.Version == CoreLegacyBridgeVersion &&
-			snapshot.CoreShape.Tables == int64(len(coreTables)-22)) {
+			snapshot.CoreShape.Tables == int64(len(coreTables)-37)) {
 		if err := inspectCoreSeeds(ctx, conn, &snapshot.CoreShape, snapshot.Core.Version); err != nil {
 			return Snapshot{}, err
 		}
@@ -557,6 +623,9 @@ func (s Snapshot) ValidateCoreUp() (bool, error) {
 		if !s.CallbackOwnerIndexValid {
 			return false, errors.New("idx_task_callback_subscriptions_owner is missing or invalid")
 		}
+		if s.InvalidCoreIndexes != 0 {
+			return false, fmt.Errorf("Core has %d invalid indexes; an interrupted concurrent index build must be dropped and rebuilt", s.InvalidCoreIndexes)
+		}
 		if err := validateCoreShape(s.CoreShape); err != nil {
 			return false, err
 		}
@@ -570,9 +639,14 @@ func (s Snapshot) ValidateCoreUp() (bool, error) {
 			return false, err
 		}
 		return true, nil
-	case CoreUpgradeVersion, CoreSkillPackagePredecessorVersion, CoreCLILoginPredecessorVersion, CoreNodeUpgradePredecessorVersion, CorePackagePublicationPredecessorVersion, CoreResourceMetadataPredecessorVersion, CoreMCPBindingPredecessorVersion, CoreFeatureUpgradePredecessorVersion, CoreAuthenticationPredecessorVersion:
+	case CoreUpgradeVersion, CoreSkillPackagePredecessorVersion, CoreCLILoginPredecessorVersion, CoreNodeUpgradePredecessorVersion, CorePackagePublicationPredecessorVersion, CoreResourceMetadataPredecessorVersion, CoreMCPBindingPredecessorVersion, CoreFeatureUpgradePredecessorVersion, CoreAuthenticationPredecessorVersion, CoreSignalRetentionPredecessorVersion, CoreMCPTransportPredecessorVersion, CoreWorkflowAdmissionPredecessorVersion, CoreWorkflowAttemptsPredecessorVersion, CoreWorkflowVersionsPredecessorVersion, CoreWorkflowRevisionPredecessorVersion, CoreCatalogSourcesPredecessorVersion, CoreRegistryProjectionPredecessorVersion, CoreAgentPresencePredecessorVersion:
 		if s.Core.Version >= CoreCLILoginPredecessorVersion && (!s.CallbackOwnerIndexValid || s.UnclassifiedBrowserAgents != 0) {
 			return false, errors.New("Core predecessor has invalid callback index or incomplete Browser profile backfill")
+		}
+		// The postflight requires zero invalid indexes and no migration
+		// rebuilds an existing one, so reject before mutating anything.
+		if s.InvalidCoreIndexes != 0 {
+			return false, fmt.Errorf("Core predecessor has %d invalid indexes; drop and rebuild them before migrating", s.InvalidCoreIndexes)
 		}
 		if err := validateCorePredecessorShape(s.CoreShape, s.Core.Version); err != nil {
 			return false, err
@@ -617,6 +691,9 @@ func (s Snapshot) ValidateCloudUp() (bool, error) {
 		if !s.CallbackOwnerIndexValid {
 			return false, errors.New("Cloud initialization requires current Core: idx_task_callback_subscriptions_owner is missing or invalid")
 		}
+		if s.InvalidCoreIndexes != 0 {
+			return false, fmt.Errorf("Cloud initialization requires current Core: Core has %d invalid indexes", s.InvalidCoreIndexes)
+		}
 		if err := validateCoreShape(s.CoreShape); err != nil {
 			return false, fmt.Errorf("Cloud initialization requires current Core: %w", err)
 		}
@@ -626,9 +703,14 @@ func (s Snapshot) ValidateCloudUp() (bool, error) {
 				s.UnclassifiedBrowserAgents,
 			)
 		}
-	case CoreUpgradeVersion, CoreSkillPackagePredecessorVersion, CoreCLILoginPredecessorVersion, CoreNodeUpgradePredecessorVersion, CorePackagePublicationPredecessorVersion, CoreResourceMetadataPredecessorVersion, CoreMCPBindingPredecessorVersion, CoreFeatureUpgradePredecessorVersion, CoreAuthenticationPredecessorVersion:
+	case CoreUpgradeVersion, CoreSkillPackagePredecessorVersion, CoreCLILoginPredecessorVersion, CoreNodeUpgradePredecessorVersion, CorePackagePublicationPredecessorVersion, CoreResourceMetadataPredecessorVersion, CoreMCPBindingPredecessorVersion, CoreFeatureUpgradePredecessorVersion, CoreAuthenticationPredecessorVersion, CoreSignalRetentionPredecessorVersion, CoreMCPTransportPredecessorVersion, CoreWorkflowAdmissionPredecessorVersion, CoreWorkflowAttemptsPredecessorVersion, CoreWorkflowVersionsPredecessorVersion, CoreWorkflowRevisionPredecessorVersion, CoreCatalogSourcesPredecessorVersion, CoreRegistryProjectionPredecessorVersion, CoreAgentPresencePredecessorVersion:
 		if s.Core.Version >= CoreCLILoginPredecessorVersion && (!s.CallbackOwnerIndexValid || s.UnclassifiedBrowserAgents != 0) {
 			return false, errors.New("Core predecessor has invalid callback index or incomplete Browser profile backfill")
+		}
+		// The postflight requires zero invalid indexes and no migration
+		// rebuilds an existing one, so reject before mutating anything.
+		if s.InvalidCoreIndexes != 0 {
+			return false, fmt.Errorf("Core predecessor has %d invalid indexes; drop and rebuild them before migrating", s.InvalidCoreIndexes)
 		}
 		if err := validateCorePredecessorShape(s.CoreShape, s.Core.Version); err != nil {
 			return false, fmt.Errorf(
@@ -719,7 +801,287 @@ func validateMigrationTableState(owner string, state MigrationTableState) error 
 
 func validateCoreShape(shape SchemaShape) error {
 	want := SchemaShape{
-		Digest: CoreSchemaDigest,
+		Digest:            CoreSchemaDigest,
+		Tables:            106,
+		Constraints:       829,
+		Indexes:           339,
+		Triggers:          86,
+		CoreIdentities:    1,
+		RuntimeControls:   1,
+		RuntimeSchemas:    13,
+		CurrentRuntime:    1,
+		RuntimeWires:      5,
+		CurrentWire:       1,
+		PreviousWire:      1,
+		BuiltInSkills:     30,
+		BuiltInSkillCases: 15,
+	}
+	if shape.Digest != want.Digest || shape.Tables != want.Tables || shape.Constraints != want.Constraints ||
+		shape.Indexes != want.Indexes || shape.Triggers != want.Triggers ||
+		shape.CoreIdentities != want.CoreIdentities || shape.RuntimeControls != want.RuntimeControls ||
+		shape.RuntimeSchemas != want.RuntimeSchemas || shape.CurrentRuntime != want.CurrentRuntime ||
+		shape.RuntimeWires != want.RuntimeWires || shape.CurrentWire != want.CurrentWire ||
+		shape.PreviousWire != want.PreviousWire || shape.BuiltInSkills != want.BuiltInSkills ||
+		shape.BuiltInSkillCases < want.BuiltInSkillCases {
+		return fmt.Errorf("Core schema fingerprint mismatch: %s", formatShape(shape))
+	}
+	return nil
+}
+
+func validateCoreAgentPresencePredecessorShape(shape SchemaShape) error {
+	want := SchemaShape{
+		Digest:            CoreAgentPresencePredecessorDigest,
+		Tables:            104,
+		Constraints:       817,
+		Indexes:           333,
+		Triggers:          85,
+		CoreIdentities:    1,
+		RuntimeControls:   1,
+		RuntimeSchemas:    13,
+		CurrentRuntime:    1,
+		RuntimeWires:      5,
+		CurrentWire:       1,
+		PreviousWire:      1,
+		BuiltInSkills:     30,
+		BuiltInSkillCases: 15,
+	}
+	if shape.Digest != want.Digest || shape.Tables != want.Tables || shape.Constraints != want.Constraints ||
+		shape.Indexes != want.Indexes || shape.Triggers != want.Triggers ||
+		shape.CoreIdentities != want.CoreIdentities || shape.RuntimeControls != want.RuntimeControls ||
+		shape.RuntimeSchemas != want.RuntimeSchemas || shape.CurrentRuntime != want.CurrentRuntime ||
+		shape.RuntimeWires != want.RuntimeWires || shape.CurrentWire != want.CurrentWire ||
+		shape.PreviousWire != want.PreviousWire || shape.BuiltInSkills != want.BuiltInSkills ||
+		shape.BuiltInSkillCases < want.BuiltInSkillCases {
+		return fmt.Errorf("Core agent presence predecessor fingerprint mismatch: %s", formatShape(shape))
+	}
+	return nil
+}
+
+func validateCoreRegistryProjectionPredecessorShape(shape SchemaShape) error {
+	want := SchemaShape{
+		Digest:            CoreRegistryProjectionPredecessorDigest,
+		Tables:            97,
+		Constraints:       791,
+		Indexes:           324,
+		Triggers:          80,
+		CoreIdentities:    1,
+		RuntimeControls:   1,
+		RuntimeSchemas:    13,
+		CurrentRuntime:    1,
+		RuntimeWires:      5,
+		CurrentWire:       1,
+		PreviousWire:      1,
+		BuiltInSkills:     30,
+		BuiltInSkillCases: 15,
+	}
+	if shape.Digest != want.Digest || shape.Tables != want.Tables || shape.Constraints != want.Constraints ||
+		shape.Indexes != want.Indexes || shape.Triggers != want.Triggers ||
+		shape.CoreIdentities != want.CoreIdentities || shape.RuntimeControls != want.RuntimeControls ||
+		shape.RuntimeSchemas != want.RuntimeSchemas || shape.CurrentRuntime != want.CurrentRuntime ||
+		shape.RuntimeWires != want.RuntimeWires || shape.CurrentWire != want.CurrentWire ||
+		shape.PreviousWire != want.PreviousWire || shape.BuiltInSkills != want.BuiltInSkills ||
+		shape.BuiltInSkillCases < want.BuiltInSkillCases {
+		return fmt.Errorf("Core registry projection predecessor fingerprint mismatch: %s", formatShape(shape))
+	}
+	return nil
+}
+
+func validateCoreCatalogSourcesPredecessorShape(shape SchemaShape) error {
+	want := SchemaShape{
+		Digest:            CoreCatalogSourcesPredecessorDigest,
+		Tables:            96,
+		Constraints:       782,
+		Indexes:           322,
+		Triggers:          80,
+		CoreIdentities:    1,
+		RuntimeControls:   1,
+		RuntimeSchemas:    13,
+		CurrentRuntime:    1,
+		RuntimeWires:      5,
+		CurrentWire:       1,
+		PreviousWire:      1,
+		BuiltInSkills:     30,
+		BuiltInSkillCases: 15,
+	}
+	if shape.Digest != want.Digest || shape.Tables != want.Tables || shape.Constraints != want.Constraints ||
+		shape.Indexes != want.Indexes || shape.Triggers != want.Triggers ||
+		shape.CoreIdentities != want.CoreIdentities || shape.RuntimeControls != want.RuntimeControls ||
+		shape.RuntimeSchemas != want.RuntimeSchemas || shape.CurrentRuntime != want.CurrentRuntime ||
+		shape.RuntimeWires != want.RuntimeWires || shape.CurrentWire != want.CurrentWire ||
+		shape.PreviousWire != want.PreviousWire || shape.BuiltInSkills != want.BuiltInSkills ||
+		shape.BuiltInSkillCases < want.BuiltInSkillCases {
+		return fmt.Errorf("Core schema fingerprint mismatch: %s", formatShape(shape))
+	}
+	return nil
+}
+
+func validateCoreWorkflowRevisionPredecessorShape(shape SchemaShape) error {
+	want := SchemaShape{
+		Digest: CoreWorkflowRevisionPredecessorDigest,
+		// The exact 105 shape (workflow versions and version foreign keys).
+		// Measured on a clean PostgreSQL 16 with 086..105 applied; the digest is
+		// a catalog fingerprint and cannot be derived from the DDL alone.
+		Tables:            96,
+		Constraints:       781,
+		Indexes:           322,
+		Triggers:          80,
+		CoreIdentities:    1,
+		RuntimeControls:   1,
+		RuntimeSchemas:    13,
+		CurrentRuntime:    1,
+		RuntimeWires:      5,
+		CurrentWire:       1,
+		PreviousWire:      1,
+		BuiltInSkills:     30,
+		BuiltInSkillCases: 15,
+	}
+	if shape.Digest != want.Digest || shape.Tables != want.Tables || shape.Constraints != want.Constraints ||
+		shape.Indexes != want.Indexes || shape.Triggers != want.Triggers ||
+		shape.CoreIdentities != want.CoreIdentities || shape.RuntimeControls != want.RuntimeControls ||
+		shape.RuntimeSchemas != want.RuntimeSchemas || shape.CurrentRuntime != want.CurrentRuntime ||
+		shape.RuntimeWires != want.RuntimeWires || shape.CurrentWire != want.CurrentWire ||
+		shape.PreviousWire != want.PreviousWire || shape.BuiltInSkills != want.BuiltInSkills ||
+		shape.BuiltInSkillCases < want.BuiltInSkillCases {
+		return fmt.Errorf("Core schema fingerprint mismatch: %s", formatShape(shape))
+	}
+	return nil
+}
+
+func validateCoreWorkflowVersionsPredecessorShape(shape SchemaShape) error {
+	want := SchemaShape{
+		Digest: CoreWorkflowVersionsPredecessorDigest,
+		// The exact 104 shape (workflow attempts, logical nodes, stop records,
+		// run leases and their indexes).
+		// Measured on a clean PostgreSQL 16 with 086..104 applied; the digest is
+		// a catalog fingerprint and cannot be derived from the DDL alone.
+		Tables:            94,
+		Constraints:       761,
+		Indexes:           316,
+		Triggers:          80,
+		CoreIdentities:    1,
+		RuntimeControls:   1,
+		RuntimeSchemas:    13,
+		CurrentRuntime:    1,
+		RuntimeWires:      5,
+		CurrentWire:       1,
+		PreviousWire:      1,
+		BuiltInSkills:     30,
+		BuiltInSkillCases: 15,
+	}
+	if shape.Digest != want.Digest || shape.Tables != want.Tables || shape.Constraints != want.Constraints ||
+		shape.Indexes != want.Indexes || shape.Triggers != want.Triggers ||
+		shape.CoreIdentities != want.CoreIdentities || shape.RuntimeControls != want.RuntimeControls ||
+		shape.RuntimeSchemas != want.RuntimeSchemas || shape.CurrentRuntime != want.CurrentRuntime ||
+		shape.RuntimeWires != want.RuntimeWires || shape.CurrentWire != want.CurrentWire ||
+		shape.PreviousWire != want.PreviousWire || shape.BuiltInSkills != want.BuiltInSkills ||
+		shape.BuiltInSkillCases < want.BuiltInSkillCases {
+		return fmt.Errorf("Core schema fingerprint mismatch: %s", formatShape(shape))
+	}
+	return nil
+}
+
+func validateCoreWorkflowAttemptsPredecessorShape(shape SchemaShape) error {
+	want := SchemaShape{
+		Digest: CoreWorkflowAttemptsPredecessorDigest,
+		// 103 adds the workflow_admission singleton (primary key, three CHECKs)
+		// and the workflow cancellation request columns (one CHECK, one foreign
+		// key); Runtime seeds stay fixed.
+		// Measured on a clean PostgreSQL 16 with 086..103 applied; the digest is
+		// a catalog fingerprint and cannot be derived from the DDL alone.
+		Tables:            92,
+		Constraints:       736,
+		Indexes:           310,
+		Triggers:          80,
+		CoreIdentities:    1,
+		RuntimeControls:   1,
+		RuntimeSchemas:    13,
+		CurrentRuntime:    1,
+		RuntimeWires:      5,
+		CurrentWire:       1,
+		PreviousWire:      1,
+		BuiltInSkills:     30,
+		BuiltInSkillCases: 15,
+	}
+	if shape.Digest != want.Digest || shape.Tables != want.Tables || shape.Constraints != want.Constraints ||
+		shape.Indexes != want.Indexes || shape.Triggers != want.Triggers ||
+		shape.CoreIdentities != want.CoreIdentities || shape.RuntimeControls != want.RuntimeControls ||
+		shape.RuntimeSchemas != want.RuntimeSchemas || shape.CurrentRuntime != want.CurrentRuntime ||
+		shape.RuntimeWires != want.RuntimeWires || shape.CurrentWire != want.CurrentWire ||
+		shape.PreviousWire != want.PreviousWire || shape.BuiltInSkills != want.BuiltInSkills ||
+		shape.BuiltInSkillCases < want.BuiltInSkillCases {
+		return fmt.Errorf("Core schema fingerprint mismatch: %s", formatShape(shape))
+	}
+	return nil
+}
+
+func validateCoreWorkflowAdmissionPredecessorShape(shape SchemaShape) error {
+	want := SchemaShape{
+		Digest: CoreWorkflowAdmissionPredecessorDigest,
+		// 102 adds agents.mcp_transport and agents.endpoint_auth_header_name
+		// with one CHECK each; Runtime seeds stay fixed.
+		// Measured on a clean PostgreSQL 16 with 086..102 applied; the digest is
+		// a catalog fingerprint and cannot be derived from the DDL alone.
+		Tables:            91,
+		Constraints:       730,
+		Indexes:           309,
+		Triggers:          80,
+		CoreIdentities:    1,
+		RuntimeControls:   1,
+		RuntimeSchemas:    13,
+		CurrentRuntime:    1,
+		RuntimeWires:      5,
+		CurrentWire:       1,
+		PreviousWire:      1,
+		BuiltInSkills:     30,
+		BuiltInSkillCases: 15,
+	}
+	if shape.Digest != want.Digest || shape.Tables != want.Tables || shape.Constraints != want.Constraints ||
+		shape.Indexes != want.Indexes || shape.Triggers != want.Triggers ||
+		shape.CoreIdentities != want.CoreIdentities || shape.RuntimeControls != want.RuntimeControls ||
+		shape.RuntimeSchemas != want.RuntimeSchemas || shape.CurrentRuntime != want.CurrentRuntime ||
+		shape.RuntimeWires != want.RuntimeWires || shape.CurrentWire != want.CurrentWire ||
+		shape.PreviousWire != want.PreviousWire || shape.BuiltInSkills != want.BuiltInSkills ||
+		shape.BuiltInSkillCases < want.BuiltInSkillCases {
+		return fmt.Errorf("Core schema fingerprint mismatch: %s", formatShape(shape))
+	}
+	return nil
+}
+
+func validateCoreMCPTransportPredecessorShape(shape SchemaShape) error {
+	want := SchemaShape{
+		Digest: CoreMCPTransportPredecessorDigest,
+		// 101 adds the published-signal retention index; Runtime seeds stay fixed.
+		// Measured on a clean PostgreSQL 16 with 086..101 applied; the digest is
+		// a catalog fingerprint and cannot be derived from the DDL alone.
+		Tables:            91,
+		Constraints:       728,
+		Indexes:           309,
+		Triggers:          80,
+		CoreIdentities:    1,
+		RuntimeControls:   1,
+		RuntimeSchemas:    13,
+		CurrentRuntime:    1,
+		RuntimeWires:      5,
+		CurrentWire:       1,
+		PreviousWire:      1,
+		BuiltInSkills:     30,
+		BuiltInSkillCases: 15,
+	}
+	if shape.Digest != want.Digest || shape.Tables != want.Tables || shape.Constraints != want.Constraints ||
+		shape.Indexes != want.Indexes || shape.Triggers != want.Triggers ||
+		shape.CoreIdentities != want.CoreIdentities || shape.RuntimeControls != want.RuntimeControls ||
+		shape.RuntimeSchemas != want.RuntimeSchemas || shape.CurrentRuntime != want.CurrentRuntime ||
+		shape.RuntimeWires != want.RuntimeWires || shape.CurrentWire != want.CurrentWire ||
+		shape.PreviousWire != want.PreviousWire || shape.BuiltInSkills != want.BuiltInSkills ||
+		shape.BuiltInSkillCases < want.BuiltInSkillCases {
+		return fmt.Errorf("Core schema fingerprint mismatch: %s", formatShape(shape))
+	}
+	return nil
+}
+
+func validateCoreSignalRetentionPredecessorShape(shape SchemaShape) error {
+	want := SchemaShape{
+		Digest: CoreSignalRetentionPredecessorDigest,
 		// 100 adds controlled authentication migration and certificate rotation.
 		// Measured on a clean PostgreSQL 16 with 086..100 applied; the digest is
 		// a catalog fingerprint and cannot be derived from the DDL alone.
@@ -1006,6 +1368,33 @@ func validateCorePackagePredecessorShape(shape SchemaShape) error {
 }
 
 func validateCorePredecessorShape(shape SchemaShape, version int64) error {
+	if version == CoreAgentPresencePredecessorVersion {
+		return validateCoreAgentPresencePredecessorShape(shape)
+	}
+	if version == CoreRegistryProjectionPredecessorVersion {
+		return validateCoreRegistryProjectionPredecessorShape(shape)
+	}
+	if version == CoreCatalogSourcesPredecessorVersion {
+		return validateCoreCatalogSourcesPredecessorShape(shape)
+	}
+	if version == CoreWorkflowRevisionPredecessorVersion {
+		return validateCoreWorkflowRevisionPredecessorShape(shape)
+	}
+	if version == CoreWorkflowVersionsPredecessorVersion {
+		return validateCoreWorkflowVersionsPredecessorShape(shape)
+	}
+	if version == CoreWorkflowAttemptsPredecessorVersion {
+		return validateCoreWorkflowAttemptsPredecessorShape(shape)
+	}
+	if version == CoreWorkflowAdmissionPredecessorVersion {
+		return validateCoreWorkflowAdmissionPredecessorShape(shape)
+	}
+	if version == CoreMCPTransportPredecessorVersion {
+		return validateCoreMCPTransportPredecessorShape(shape)
+	}
+	if version == CoreSignalRetentionPredecessorVersion {
+		return validateCoreSignalRetentionPredecessorShape(shape)
+	}
 	if version == CoreAuthenticationPredecessorVersion {
 		return validateCoreAuthenticationPredecessorShape(shape)
 	}

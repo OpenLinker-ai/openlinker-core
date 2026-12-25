@@ -26,8 +26,9 @@ import (
 // 设计与模块 2 (Agent 注册写入) 隔离：本 service 只调用 SELECT，
 // 不持有事务，也不依赖任何写入逻辑。
 type MarketService struct {
-	queries          *db.Queries
-	a2aGRPCPublicURL string
+	queries              *db.Queries
+	a2aGRPCPublicURL     string
+	agentPresenceEnabled bool
 }
 
 // NewMarketService 构造 MarketService，pool 仅用于读。
@@ -140,6 +141,19 @@ func (s *MarketService) ListMarketWithSkills(ctx context.Context, tags []string,
 				latestBenchmarkID,
 			),
 		})
+	}
+
+	if s.agentPresenceEnabled {
+		targets := make([]connectionStateTarget, 0, len(items))
+		for i := range items {
+			item := &items[i]
+			targets = append(targets, connectionStateTarget{
+				agentID:        rows[i].ID,
+				connectionMode: item.ConnectionMode,
+				assign:         func(state string) { item.ConnectionState = state },
+			})
+		}
+		attachConnectionStates(ctx, s.queries, targets)
 	}
 
 	return &MarketListResponse{
@@ -274,6 +288,13 @@ func (s *MarketService) detailResponseFromSlugRow(ctx context.Context, r db.GetA
 	resp.LifecycleStatus = r.LifecycleStatus
 	resp.Visibility = r.Visibility
 	resp.CertificationStatus = r.CertificationStatus
+	if s.agentPresenceEnabled {
+		attachConnectionStates(ctx, s.queries, []connectionStateTarget{{
+			agentID:        r.ID,
+			connectionMode: r.ConnectionMode,
+			assign:         func(state string) { resp.ConnectionState = state },
+		}})
+	}
 
 	if stats, err := s.queries.GetAgentVerifiedSkillStats(ctx, r.ID); err == nil {
 		resp.VerifiedSkillCount = stats.VerifiedCount

@@ -85,7 +85,7 @@ flowchart LR
 
 Prerequisites:
 
-- Go 1.25 or newer
+- Go 1.26 or newer (builds use the toolchain pinned in `go.mod`)
 - Docker or a local Postgres and Redis installation
 - `make`
 
@@ -194,6 +194,9 @@ Common optional values:
 - `GOOGLE_OAUTH_CLIENT_SECRET` / `GITHUB_OAUTH_CLIENT_SECRET`
 - `ALLOW_LOCAL_HTTP_ENDPOINTS` — set `true` for local development
 - `RUNTIME_ENDPOINT_RUN_*` — run timeout worker tuning
+- `AGENT_PRESENCE_ENABLED` — default `false`; turns on Agent connection
+  states, Run waiting reasons, the per-Agent offline wait and the notification
+  endpoints ([Agent presence](docs/agent-presence.md))
 
 Google OAuth requests account selection on every sign-in with
 `prompt=select_account`, so users explicitly choose their Google account.
@@ -396,6 +399,8 @@ Important rules:
 - `/api/v1/tasks`
 - `/api/v1/workflows`
 - `/api/v1/delivery/*`
+- `/api/v1/notifications` and `/api/v1/creator/agents/:id/owner-settings`, only while
+  `AGENT_PRESENCE_ENABLED=true` ([Agent presence](docs/agent-presence.md))
 - `/api/v1/admin/*`
 
 The canonical Runtime contract is embedded in Core and mirrored byte-for-byte by

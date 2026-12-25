@@ -95,7 +95,7 @@ func (s *Service) ListRunEventsPage(
 
 	items := make([]RunEventResponse, 0, len(events))
 	for _, event := range events {
-		items = append(items, projectRunEvent(projection, runEventToResponse(event)))
+		items = append(items, projectRunEvent(projection, s.runEventResponse(event)))
 	}
 	terminal := isTerminalRunStatus(run.Status)
 	streamComplete := false
