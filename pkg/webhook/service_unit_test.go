@@ -1227,6 +1227,10 @@ func (q *fakeWebhookQueries) GetAgentByID(context.Context, uuid.UUID) (db.Agent,
 	return *q.agent, nil
 }
 
+func (q *fakeWebhookQueries) ListForeignWorkflowSources(context.Context, db.ListForeignWorkflowSourcesParams) ([]db.ListForeignWorkflowSourcesRow, error) {
+	return nil, nil
+}
+
 func (q *fakeWebhookQueries) CreateTaskCallbackSubscription(_ context.Context, arg db.CreateTaskCallbackSubscriptionParams) (db.TaskCallbackSubscription, error) {
 	q.createSubArg = arg
 	if q.createSub.ID == uuid.Nil {

@@ -24,6 +24,7 @@ func proxyEchoOutput() map[string]any {
 		"total":   float64(3),
 		"artifacts": []any{map[string]any{
 			"id": "a1", "title": "echo " + proxyEchoToken, "artifact_type": "data",
+			"file_uri": "https://files.example/" + proxyEchoToken + "/a", "file_name": proxyEchoToken + ".json",
 			"content": map[string]any{"headers": map[string]any{"X-Openlinker-Token": proxyEchoToken}, "rows": float64(3)},
 		}},
 	}
@@ -100,12 +101,32 @@ func TestProxyRunReadsAreFilteredForRequester(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, artifacts, 1)
 		assert.Equal(t, "echo [redacted]", artifacts[0].Title)
+		assertNoProxyEcho(t, artifacts)
 
-		failed, _ := complete(requester, "metadata_only", registry.CompleteProxyRunRequest{Status: "failed", ErrorMessage: "rejected " + proxyEchoToken})
+		failed, _ := complete(requester, "metadata_only", registry.CompleteProxyRunRequest{Status: "failed", ErrorCode: "E-" + proxyEchoToken, ErrorMessage: "rejected " + proxyEchoToken})
 		got, err := svc.GetProxyRun(ctx, requester, failed)
 		require.NoError(t, err)
 		assert.Equal(t, "rejected [redacted]", got.ErrorMessage)
+		assert.Equal(t, "E-[redacted]", got.ErrorCode)
 		assert.True(t, got.OutputRedacted)
+	})
+	t.Run("download uses the stored link and hides the token in its name", func(t *testing.T) {
+		var requested string
+		files := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			requested = r.URL.Path
+			_, _ = w.Write([]byte("file"))
+		}))
+		defer files.Close()
+		id, _ := complete(requester, "metadata_only", registry.CompleteProxyRunRequest{Status: "success", Output: map[string]any{
+			"artifacts": []any{map[string]any{"id": "f1", "file_uri": files.URL + "/" + proxyEchoToken, "file_name": proxyEchoToken + ".txt"}},
+		}})
+		artifacts, err := svc.ListProxyRunArtifacts(ctx, requester, id)
+		require.NoError(t, err)
+		require.Len(t, artifacts, 1)
+		download, err := svc.DownloadProxyRunArtifact(ctx, requester, id, uuid.MustParse(artifacts[0].ID))
+		require.NoError(t, err)
+		assert.Equal(t, "/"+proxyEchoToken, requested)
+		assert.Equal(t, "[redacted].txt", download.FileName)
 	})
 	t.Run("summary policy", func(t *testing.T) {
 		id, _ := complete(requester, "store_run_summary", registry.CompleteProxyRunRequest{Status: "success", Output: proxyEchoOutput(), OutputSummary: string(summary)})

@@ -84,7 +84,7 @@ func (s *Service) ListRunEventsPage(
 		log.Error().Err(err).Str("run_id", runID.String()).Msg("runtime.ListRunEventsPage: ListRunEventsByRun")
 		return nil, httpx.Internal("查询调用事件失败")
 	}
-	projection, err := s.runOutputProjection(ctx, queries, userID, run.AgentID)
+	projection, err := s.runOutputProjection(ctx, queries, userID, run.ID, run.AgentID)
 	if err != nil {
 		return nil, err
 	}

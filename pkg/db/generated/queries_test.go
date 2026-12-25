@@ -1603,7 +1603,7 @@ func TestProxyRunAndTaskCallbackQueriesScanRowsAndArgs(t *testing.T) {
 		t.Fatalf("CreateTaskCallbackDelivery scan = %#v", delivery)
 	}
 
-	deliveryWithTarget := append(append([]any{}, deliveryValues...), "https://hooks.example/run", "secret", &pushScheme, &pushCredentials, "completed")
+	deliveryWithTarget := append(append([]any{}, deliveryValues...), "https://hooks.example/run", "secret", &pushScheme, &pushCredentials, "completed", uuid.New(), uuid.New())
 	dbtx.row = fakeRow{values: deliveryWithTarget}
 	deliveryDetail, err := q.GetTaskCallbackDeliveryByID(context.Background(), deliveryID)
 	if err != nil {

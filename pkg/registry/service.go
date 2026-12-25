@@ -1109,6 +1109,20 @@ func (s *Service) DownloadProxyRunArtifact(ctx context.Context, requestingUserID
 	if artifact.FileName != nil && strings.TrimSpace(*artifact.FileName) != "" {
 		fileName = strings.TrimSpace(*artifact.FileName)
 	}
+	run, err := s.q.GetProxyRunForRequester(ctx, db.GetProxyRunForRequesterParams{ID: runID, RequestingUserID: requestingUserID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, httpx.NotFound("Proxy Run 不存在")
+	}
+	if err != nil {
+		log.Error().Err(err).Str("run_id", runID.String()).Msg("registry.DownloadProxyRunArtifact: run")
+		return nil, httpx.Internal("查询 Proxy Run 失败")
+	}
+	projection, err := s.proxyRunProjection(ctx, requestingUserID, run.LocalAgentID.String())
+	if err != nil {
+		return nil, err
+	}
+	fileName, _ = projection.Token(fileName)
+	contentType, _ = projection.Token(contentType)
 	return &ProxyRunArtifactDownload{
 		ArtifactID:  artifact.ID.String(),
 		FileName:    fileName,

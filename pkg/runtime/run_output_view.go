@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -15,30 +16,78 @@ import (
 	"github.com/OpenLinker-ai/openlinker-core/pkg/runoutput"
 )
 
-type agentLookup interface {
+// RunProjectionQueries 是确定一次读取如何过滤所需的查询。
+type RunProjectionQueries interface {
 	GetAgentByID(context.Context, uuid.UUID) (db.Agent, error)
+	ListForeignWorkflowSources(context.Context, db.ListForeignWorkflowSourcesParams) ([]db.ListForeignWorkflowSourcesRow, error)
 }
 
-// RunOutputProjection 给出 viewerID 读取该 Agent 的 Run 时要用的过滤方式。
+// RunProjection 分别给出输出和输入的过滤方式。
+// 输入通常由查看者自己提供，只有工作流把其他创作者的输出传给这个 Run 时才需要过滤。
+type RunProjection struct {
+	Output runoutput.Projection
+	Input  runoutput.Projection
+}
+
+// RunOutputProjection 给出 viewerID 读取该 Run 时要用的过滤方式。
 // Agent 已不存在时无法确认创作者，按非创作者处理；查询失败时不返回原文。
-func (s *Service) RunOutputProjection(ctx context.Context, viewerID, agentID uuid.UUID) (runoutput.Projection, error) {
-	return s.runOutputProjection(ctx, s.queries, viewerID, agentID)
+func (s *Service) RunOutputProjection(ctx context.Context, viewerID, runID, agentID uuid.UUID) (RunProjection, error) {
+	return s.runOutputProjection(ctx, s.queries, viewerID, runID, agentID)
 }
 
 func (s *Service) runOutputProjection(
 	ctx context.Context,
-	queries agentLookup,
-	viewerID, agentID uuid.UUID,
-) (runoutput.Projection, error) {
-	agent, err := queries.GetAgentByID(ctx, agentID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return runoutput.ForNonCreator(), nil
-	}
+	queries RunProjectionQueries,
+	viewerID, runID, agentID uuid.UUID,
+) (RunProjection, error) {
+	projection, err := RunProjectionForViewer(ctx, queries, viewerID, runID, agentID)
 	if err != nil {
-		log.Error().Err(err).Str("agent_id", agentID.String()).Msg("runtime.runOutputProjection")
-		return runoutput.Projection{}, httpx.Internal("查询调用记录失败")
+		log.Error().Err(err).Str("run_id", runID.String()).Str("agent_id", agentID.String()).Msg("runtime.runOutputProjection")
+		return RunProjection{}, httpx.Internal("查询调用记录失败")
 	}
-	return runoutput.ForViewer(viewerID, agent.CreatorID, agent.EndpointAuthHeader), nil
+	return projection, nil
+}
+
+// RunProjectionForViewer 供读取接口和对外投递共用同一套判断。
+func RunProjectionForViewer(ctx context.Context, queries RunProjectionQueries, viewerID, runID, agentID uuid.UUID) (RunProjection, error) {
+	projection := RunProjection{Output: runoutput.ForNonCreator()}
+	tokens := []string{}
+	agent, err := queries.GetAgentByID(ctx, agentID)
+	switch {
+	case err == nil:
+		projection.Output = runoutput.ForViewer(viewerID, agent.CreatorID, agent.EndpointAuthHeader)
+		if projection.Output.Active() && agent.EndpointAuthHeader != nil {
+			tokens = append(tokens, *agent.EndpointAuthHeader)
+		}
+	case !errors.Is(err, pgx.ErrNoRows):
+		return RunProjection{}, fmt.Errorf("get agent for run projection: %w", err)
+	}
+	sources, err := queries.ListForeignWorkflowSources(ctx, db.ListForeignWorkflowSourcesParams{RunID: runID, ViewerID: viewerID})
+	if err != nil {
+		return RunProjection{}, fmt.Errorf("list workflow sources for run projection: %w", err)
+	}
+	if len(sources) == 0 {
+		return projection, nil
+	}
+	outputs := make([]map[string]any, 0, len(sources))
+	for _, source := range sources {
+		if source.EndpointAuthHeader != nil {
+			tokens = append(tokens, *source.EndpointAuthHeader)
+		}
+		output := map[string]any{}
+		if err := json.Unmarshal(source.Output, &output); err != nil {
+			return RunProjection{}, fmt.Errorf("decode workflow source output: %w", err)
+		}
+		outputs = append(outputs, output)
+	}
+	combined := runoutput.ForNonCreator(tokens...).WithRedactedValuesOf(outputs...)
+	projection.Input = combined
+	if projection.Output.Active() {
+		projection.Output = combined
+	} else {
+		projection.Output = combined.ValuesOnly()
+	}
+	return projection, nil
 }
 
 // ProjectRunForViewer 过滤要返回给 viewerID 的 Run，所有把 Run 交给查看者的入口都要经过这里。
@@ -46,12 +95,13 @@ func (s *Service) ProjectRunForViewer(ctx context.Context, viewerID uuid.UUID, r
 	if resp == nil {
 		return nil, nil
 	}
-	agentID, err := uuid.Parse(resp.AgentID)
-	if err != nil {
+	agentID, agentErr := uuid.Parse(resp.AgentID)
+	runID, runErr := uuid.Parse(resp.RunID)
+	if agentErr != nil || runErr != nil {
 		// 不知道是哪个 Agent 就没有创作者可以比对。
-		return ProjectRunResponse(runoutput.ForNonCreator(), resp), nil
+		return ProjectRunResponse(RunProjection{Output: runoutput.ForNonCreator()}, resp), nil
 	}
-	projection, err := s.runOutputProjection(ctx, s.queries, viewerID, agentID)
+	projection, err := s.runOutputProjection(ctx, s.queries, viewerID, runID, agentID)
 	if err != nil {
 		return nil, err
 	}
@@ -59,46 +109,63 @@ func (s *Service) ProjectRunForViewer(ctx context.Context, viewerID uuid.UUID, r
 }
 
 // ProjectRunResponse 返回过滤后的副本。next_action 取自输出或错误信息，要一起过滤。
-func ProjectRunResponse(projection runoutput.Projection, resp *RunResponse) *RunResponse {
-	if resp == nil || !projection.Active() {
+func ProjectRunResponse(projection RunProjection, resp *RunResponse) *RunResponse {
+	if resp == nil || (!projection.Output.Active() && !projection.Input.Active()) {
 		return resp
 	}
 	out := *resp
-	var outputChanged, errorChanged bool
-	out.Output, outputChanged = projection.Object(resp.Output)
-	out.ErrorMsg, errorChanged = projection.Text(resp.ErrorMsg)
-	out.OutputRedacted = outputChanged || errorChanged
+	var inputChanged, outputChanged, codeChanged, errorChanged bool
+	out.Input, inputChanged = projection.Input.Message(resp.Input)
+	out.Output, outputChanged = projection.Output.Object(resp.Output)
+	out.ErrorCode, codeChanged = projection.Output.Token(resp.ErrorCode)
+	out.ErrorMsg, errorChanged = projection.Output.Text(resp.ErrorMsg)
+	out.OutputRedacted = inputChanged || outputChanged || codeChanged || errorChanged
 	if resp.NextAction != nil {
 		action := *resp.NextAction
-		action.Label, _ = projection.Text(action.Label)
-		action.Hint, _ = projection.Text(action.Hint)
-		action.Href, _ = projection.Text(action.Href)
-		action.AdditionalProps, _ = projection.Object(action.AdditionalProps)
-		if message, ok := action.AdditionalProps["error_message"].(string); ok {
-			action.AdditionalProps["error_message"], _ = projection.Text(message)
-		}
+		action.Label, _ = projection.Output.Text(action.Label)
+		action.Hint, _ = projection.Output.Text(action.Hint)
+		action.Href, _ = projection.Output.Text(action.Href)
+		action.Type, _ = projection.Output.Token(action.Type)
+		action.Method, _ = projection.Output.Token(action.Method)
+		action.ResourceType, _ = projection.Output.Token(action.ResourceType)
+		action.ResourceID, _ = projection.Output.Token(action.ResourceID)
+		action.Source, _ = projection.Output.Token(action.Source)
+		action.AdditionalProps, _ = projection.Output.Message(action.AdditionalProps)
 		out.NextAction = &action
 	}
 	return &out
 }
 
-func projectRunEvent(projection runoutput.Projection, event RunEventResponse) RunEventResponse {
-	event.Payload, event.OutputRedacted = projection.EventPayload(event.EventType, event.Payload)
+func projectRunEvent(projection RunProjection, event RunEventResponse) RunEventResponse {
+	event.Payload, event.OutputRedacted = projection.Output.EventPayload(event.EventType, event.Payload)
 	return event
 }
 
-func projectRunArtifact(projection runoutput.Projection, artifact RunArtifactResponse) RunArtifactResponse {
-	var contentChanged, titleChanged bool
-	artifact.Content, contentChanged = projection.Object(artifact.Content)
-	artifact.Title, titleChanged = projection.Text(artifact.Title)
-	artifact.OutputRedacted = contentChanged || titleChanged
+func projectRunArtifact(projection RunProjection, artifact RunArtifactResponse) RunArtifactResponse {
+	content, changed := projection.Output.Object(artifact.Content)
+	artifact.Content = content
+	title, titleChanged := projection.Output.Text(artifact.Title)
+	artifact.Title = title
+	changed = changed || titleChanged
+	for _, field := range []*string{
+		&artifact.ArtifactType, &artifact.SourceArtifactID, &artifact.MimeType, &artifact.FileURI, &artifact.FileName,
+	} {
+		masked, fieldChanged := projection.Output.Token(*field)
+		*field = masked
+		changed = changed || fieldChanged
+	}
+	artifact.OutputRedacted = changed
 	return artifact
 }
 
-func projectRunMessage(projection runoutput.Projection, message RunMessageResponse) RunMessageResponse {
+func projectRunMessage(projection RunProjection, message RunMessageResponse) RunMessageResponse {
+	side := projection.Output
+	if message.Role == "user" {
+		side = projection.Input
+	}
 	var payloadChanged, contentChanged bool
-	message.Payload, payloadChanged = projection.Object(message.Payload)
-	message.Content, contentChanged = projection.Text(message.Content)
+	message.Payload, payloadChanged = side.Message(message.Payload)
+	message.Content, contentChanged = side.Text(message.Content)
 	message.OutputRedacted = payloadChanged || contentChanged
 	return message
 }
@@ -139,7 +206,8 @@ func projectDelegatedRun(view *DelegatedRunView, projection runoutput.Projection
 			outputChanged = true
 		}
 	}
-	var errorChanged bool
+	var codeChanged, errorChanged bool
+	view.ErrorCode, codeChanged = projection.Token(view.ErrorCode)
 	view.ErrorMessage, errorChanged = projection.Text(view.ErrorMessage)
-	return outputChanged || errorChanged, nil
+	return outputChanged || codeChanged || errorChanged, nil
 }

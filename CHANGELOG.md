@@ -27,8 +27,16 @@ runtime protocol, and migration contract are declared stable.
   change and carries no marker, because every SDK rejects unknown fields there.
   `completion_summary` on task and admin task reads is re-derived from the filtered
   Run output and carries `completion_summary_redacted`. Proxy Run reads and
-  `POST /proxy/remote-runs` filter `output`, `output_summary`, `error_message` and
-  artifact `title`/`content`, and carry `output_redacted`.
+  `POST /proxy/remote-runs` filter `output`, `output_summary`, error fields and
+  artifact title, content and file metadata, and carry `output_redacted`.
+- Values removed from another creator's Workflow step are also masked where a
+  later step renamed or repeated them: step inputs, the Workflow result, the
+  child Run's input, output, events, messages and artifacts, and synchronous
+  Workflow errors. The viewer's own steps keep their original output, and the
+  caller's own Run input is returned unchanged. Artifact file names and links,
+  `next_action` and error codes mask known credentials.
+- Deliveries and task callbacks queued by an earlier version are filtered
+  before each send. Stored rows are not rewritten.
 
 ### Agent presence and notifications
 

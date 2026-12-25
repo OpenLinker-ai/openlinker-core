@@ -865,6 +865,8 @@ type fakeDeliveryQueries struct {
 	run    db.Run
 	runErr error
 
+	workflowSources []db.ListForeignWorkflowSourcesRow
+
 	target           db.DeliveryTarget
 	targetErr        error
 	targetForUserArg db.GetDeliveryTargetByIDForUserParams
@@ -976,6 +978,10 @@ func (q *fakeDeliveryQueries) GetRunByID(context.Context, uuid.UUID) (db.Run, er
 	return q.run, q.runErr
 }
 
+func (q *fakeDeliveryQueries) ListForeignWorkflowSources(context.Context, db.ListForeignWorkflowSourcesParams) ([]db.ListForeignWorkflowSourcesRow, error) {
+	return q.workflowSources, nil
+}
+
 func (q *fakeDeliveryQueries) GetDeliveryTargetByID(context.Context, uuid.UUID) (db.DeliveryTarget, error) {
 	return q.target, q.targetErr
 }
@@ -1061,12 +1067,16 @@ func (q *fakeDeliveryQueries) ListPendingRunDeliveries(context.Context) ([]db.Ru
 func TestProjectDeliveryPayloadFiltersForNonCreatorOwner(t *testing.T) {
 	token := "seller-endpoint-token"
 	creatorID := uuid.New()
-	agent := db.Agent{CreatorID: creatorID, EndpointAuthHeader: &token}
+	ctx := context.Background()
+	q := &fakeDeliveryQueries{agent: db.Agent{CreatorID: creatorID, EndpointAuthHeader: &token}}
 	payload := DeliveryPayload{Output: map[string]interface{}{
 		"origin": "203.0.113.7", "marker": "kept", "note": "used " + token,
 	}}
 
-	buyer := projectDeliveryPayload(payload, uuid.New(), agent)
+	buyer, err := projectDeliveryPayload(ctx, q, payload, uuid.New(), uuid.New(), uuid.New())
+	if err != nil {
+		t.Fatal(err)
+	}
 	if !buyer.OutputRedacted {
 		t.Fatal("expected output_redacted for a non-creator owner")
 	}
@@ -1074,7 +1084,10 @@ func TestProjectDeliveryPayloadFiltersForNonCreatorOwner(t *testing.T) {
 		t.Fatalf("unexpected filtered output: %#v", buyer.Output)
 	}
 
-	creator := projectDeliveryPayload(payload, creatorID, agent)
+	creator, err := projectDeliveryPayload(ctx, q, payload, creatorID, uuid.New(), uuid.New())
+	if err != nil {
+		t.Fatal(err)
+	}
 	if creator.OutputRedacted || creator.Output["origin"] != "203.0.113.7" {
 		t.Fatalf("creator delivery should keep the original: %#v", creator)
 	}

@@ -395,3 +395,85 @@ func writeEmbeddedString(buffer *bytes.Buffer, text string) {
 	_ = encoder.Encode(text)
 	buffer.Truncate(buffer.Len() - 1)
 }
+
+func collectRedactedValues(value any, depth int, add func(string)) {
+	member := func(key string, item any) {
+		if isRedactedMember(key, item) {
+			collectLeafText(item, add)
+			return
+		}
+		if isHeaderContainer(key) {
+			switch headers := item.(type) {
+			case map[string]any:
+				for name, header := range headers {
+					if isTransportHeader(name) {
+						collectLeafText(header, add)
+						continue
+					}
+					collectRedactedValues(header, depth, add)
+				}
+				return
+			case embeddedObject:
+				for _, header := range headers {
+					if isTransportHeader(header.key) {
+						collectLeafText(header.value, add)
+						continue
+					}
+					collectRedactedValues(header.value, depth, add)
+				}
+				return
+			}
+		}
+		collectRedactedValues(item, depth, add)
+	}
+	switch typed := value.(type) {
+	case map[string]any:
+		for key, item := range typed {
+			member(key, item)
+		}
+	case embeddedObject:
+		for _, item := range typed {
+			member(item.key, item.value)
+		}
+	case []any:
+		for _, item := range typed {
+			collectRedactedValues(item, depth, add)
+		}
+	case string:
+		trimmed := strings.TrimLeftFunc(typed, isTextSpace)
+		if trimmed == "" || (trimmed[0] != '[' && trimmed[0] != '{') {
+			return
+		}
+		if depth < maxEmbeddedJSONDepth {
+			if parsed, err := parseEmbeddedJSON(typed); err == nil {
+				collectRedactedValues(parsed, depth+1, add)
+				return
+			}
+		}
+		if redactUnparsedJSON(typed) != typed {
+			add(typed)
+		}
+	}
+}
+
+func collectLeafText(value any, add func(string)) {
+	switch typed := value.(type) {
+	case string:
+		add(typed)
+		for _, part := range strings.Split(typed, ",") {
+			add(part)
+		}
+	case []any:
+		for _, item := range typed {
+			collectLeafText(item, add)
+		}
+	case map[string]any:
+		for _, item := range typed {
+			collectLeafText(item, add)
+		}
+	case embeddedObject:
+		for _, item := range typed {
+			collectLeafText(item.value, add)
+		}
+	}
+}

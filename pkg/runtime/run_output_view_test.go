@@ -38,6 +38,13 @@ func TestProjectDelegatedRun(t *testing.T) {
 		assert.Empty(t, view.Output)
 		assert.Equal(t, "rejected [redacted]", view.ErrorMessage)
 	})
+	t.Run("error code", func(t *testing.T) {
+		view := DelegatedRunView{ErrorCode: "E-child-endpoint-token"}
+		redacted, err := projectDelegatedRun(&view, filter)
+		require.NoError(t, err)
+		assert.True(t, redacted)
+		assert.Equal(t, "E-[redacted]", view.ErrorCode)
+	})
 	t.Run("output that is not an object is refused rather than passed on", func(t *testing.T) {
 		view := DelegatedRunView{Output: json.RawMessage(`["child-endpoint-token"]`)}
 		_, err := projectDelegatedRun(&view, filter)

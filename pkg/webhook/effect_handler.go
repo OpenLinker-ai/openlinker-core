@@ -311,12 +311,18 @@ func (s *Service) attemptTaskCallbackEffectDelivery(
 		)
 	}
 
+	payload, err := outboundTaskCallbackPayload(ctx, q, row)
+	if err != nil {
+		return runtimepkg.RetryableRunEffectAttempt(
+			"CALLBACK_PAYLOAD_UNAVAILABLE", "task callback payload cannot be checked", err,
+		)
+	}
 	statusCode, responseBody, attemptErr := s.doDeliverWithEvent(
 		ctx,
 		row.TargetURL,
 		row.Secret,
 		effect.ID,
-		row.Payload,
+		payload,
 		row.EventType,
 		row.AuthScheme,
 		row.AuthCredentials,

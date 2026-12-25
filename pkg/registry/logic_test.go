@@ -1192,7 +1192,11 @@ func TestRegistryArtifactDownloadHTTPEdges(t *testing.T) {
 		resp.Header.Set("Content-Type", "text/custom")
 		return resp, nil
 	})
-	got, err := newSvc(registryFakeArtifactValuesWithMetadata(artifactID, runID, registryRunID, &fileURI, nil, nil, nil, registryInt64Ptr(3))).
+	got, err := (&Service{q: db.New(&registryFakeDBTX{queryRowRows: []registryFakeRow{
+		{values: registryFakeArtifactValuesWithMetadata(artifactID, runID, registryRunID, &fileURI, nil, nil, nil, registryInt64Ptr(3))},
+		{values: registryFakeProxyRunValues(runID, uuid.New(), uuid.New(), uuid.New(), uuid.New(), ownerID)},
+		{err: pgx.ErrNoRows},
+	}})}).
 		DownloadProxyRunArtifact(context.Background(), ownerID, runID, artifactID)
 	if err != nil || got.FileName != "artifact-1" || got.ContentType != "text/custom" || got.SizeBytes != 3 || string(got.Body) != "abc" {
 		t.Fatalf("DownloadProxyRunArtifact success = %#v, %v", got, err)

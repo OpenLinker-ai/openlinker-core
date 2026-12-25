@@ -40,12 +40,13 @@ func (s *Service) projectProxyRunForRequester(ctx context.Context, requestingUse
 }
 
 func projectProxyRun(projection runoutput.Projection, resp ProxyRunResponse) ProxyRunResponse {
-	var outputChanged, summaryChanged, errorChanged bool
+	var outputChanged, summaryChanged, codeChanged, errorChanged bool
 	resp.Output, outputChanged = projection.Object(resp.Output)
 	resp.OutputSummary, summaryChanged = projection.Text(resp.OutputSummary)
+	resp.ErrorCode, codeChanged = projection.Token(resp.ErrorCode)
 	resp.ErrorMessage, errorChanged = projection.Text(resp.ErrorMessage)
 	// 远端 Registry 可能已经过滤过。
-	resp.OutputRedacted = resp.OutputRedacted || outputChanged || summaryChanged || errorChanged
+	resp.OutputRedacted = resp.OutputRedacted || outputChanged || summaryChanged || codeChanged || errorChanged
 	return resp
 }
 
@@ -54,5 +55,12 @@ func projectProxyRunArtifact(projection runoutput.Projection, artifact ProxyRunA
 	artifact.Title, titleChanged = projection.Text(artifact.Title)
 	artifact.Content, contentChanged = projection.Object(artifact.Content)
 	artifact.OutputRedacted = titleChanged || contentChanged
+	for _, field := range []*string{
+		&artifact.ArtifactType, &artifact.SourceArtifactID, &artifact.MimeType, &artifact.FileURI, &artifact.FileName,
+	} {
+		masked, changed := projection.Token(*field)
+		*field = masked
+		artifact.OutputRedacted = artifact.OutputRedacted || changed
+	}
 	return artifact
 }

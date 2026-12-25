@@ -19,7 +19,6 @@ import (
 
 	db "github.com/OpenLinker-ai/openlinker-core/pkg/db/generated"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/httpx"
-	"github.com/OpenLinker-ai/openlinker-core/pkg/runoutput"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/runtime"
 )
 
@@ -622,7 +621,6 @@ func (s *Service) ListProtocolTasks(ctx context.Context, userID uuid.UUID, slug 
 	}
 	includeArtifacts := params.IncludeArtifacts != nil && *params.IncludeArtifacts
 	tasks := make([]A2ATask, 0, len(rows))
-	projections := map[uuid.UUID]runoutput.Projection{}
 	for _, row := range rows {
 		var artifacts []runtime.RunArtifactResponse
 		if includeArtifacts {
@@ -641,13 +639,9 @@ func (s *Service) ListProtocolTasks(ctx context.Context, userID uuid.UUID, slug 
 				messages = messages[len(messages)-*params.HistoryLength:]
 			}
 		}
-		projection, cached := projections[row.AgentID]
-		if !cached {
-			projection, err = s.runtime.RunOutputProjection(ctx, userID, row.AgentID)
-			if err != nil {
-				return nil, err
-			}
-			projections[row.AgentID] = projection
+		projection, err := s.runtime.RunOutputProjection(ctx, userID, row.ID, row.AgentID)
+		if err != nil {
+			return nil, err
 		}
 		task := taskFromDBRun(row, includeArtifacts, artifacts, messages, projection)
 		if params.HistoryLength != nil {
@@ -893,7 +887,7 @@ func parseA2AStatusTimestampAfter(raw string) (time.Time, bool, error) {
 	return value, false, nil
 }
 
-func taskFromDBRun(run db.Run, includeArtifacts bool, artifacts []runtime.RunArtifactResponse, messages []runtime.RunMessageResponse, projection runoutput.Projection) *A2ATask {
+func taskFromDBRun(run db.Run, includeArtifacts bool, artifacts []runtime.RunArtifactResponse, messages []runtime.RunMessageResponse, projection runtime.RunProjection) *A2ATask {
 	resp := &runtime.RunResponse{
 		RunID:     run.ID.String(),
 		Status:    run.Status,

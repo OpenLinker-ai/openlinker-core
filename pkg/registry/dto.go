@@ -202,7 +202,7 @@ type ProxyRunResponse struct {
 	CreatedAt             string         `json:"created_at"`
 	UpdatedAt             string         `json:"updated_at"`
 
-	// OutputRedacted 表示 output、output_summary 或 error_message 已按查看者过滤。
+	// OutputRedacted 表示 output、output_summary、error_code 或 error_message 已按查看者过滤。
 	OutputRedacted bool `json:"output_redacted,omitempty"`
 }
 
@@ -228,7 +228,7 @@ type ProxyRunArtifactResponse struct {
 	FileSizeBytes    *int64         `json:"file_size_bytes,omitempty"`
 	CreatedAt        string         `json:"created_at"`
 
-	// OutputRedacted 表示 title 或 content 已按查看者过滤。file_uri 指向的文件内容不处理。
+	// OutputRedacted 表示标题、内容或文件信息已按查看者过滤。file_uri 指向的文件内容不处理。
 	OutputRedacted bool `json:"output_redacted,omitempty"`
 }
 

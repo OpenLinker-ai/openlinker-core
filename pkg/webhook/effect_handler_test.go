@@ -272,6 +272,10 @@ func (q *fakeWebhookEffectQueries) GetAgentByID(context.Context, uuid.UUID) (db.
 	return *q.agent, nil
 }
 
+func (q *fakeWebhookEffectQueries) ListForeignWorkflowSources(context.Context, db.ListForeignWorkflowSourcesParams) ([]db.ListForeignWorkflowSourcesRow, error) {
+	return nil, nil
+}
+
 func (q *fakeWebhookEffectQueries) GetAgentWebhookConfig(context.Context, uuid.UUID) (db.GetAgentWebhookConfigRow, error) {
 	if q.webhookConfig.ID == uuid.Nil {
 		return db.GetAgentWebhookConfigRow{}, pgx.ErrNoRows
@@ -373,6 +377,8 @@ func (q *fakeWebhookEffectQueries) GetTaskCallbackDeliveryByID(context.Context, 
 		AuthScheme:           q.subscription.AuthScheme,
 		AuthCredentials:      q.subscription.AuthCredentials,
 		EventType:            q.event.EventType,
+		OwnerUserID:          q.subscription.OwnerUserID,
+		RunID:                q.subscription.RunID,
 	}, nil
 }
 

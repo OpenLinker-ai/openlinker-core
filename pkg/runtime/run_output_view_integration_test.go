@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/OpenLinker-ai/openlinker-core/pkg/runoutput"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/runtime"
 )
 
@@ -248,4 +249,73 @@ func TestFailedRunErrorMessageIsRedacted(t *testing.T) {
 	page, err := svc.ListRunEventsPage(ctx, buyer, uuid.MustParse(run.RunID), 0, 100)
 	require.NoError(t, err)
 	requireNoEcho(t, "failed run events", page)
+}
+
+func TestArtifactMetadataNextActionAndErrorCodeAreRedacted(t *testing.T) {
+	pool := setupTestDB(t)
+	svc := newTestService(t, pool)
+	ctx := context.Background()
+	buyer := insertRuntimeUser(t, pool)
+	creatorID := insertCreator(t, pool)
+	endpoint := startMockEndpointForService(t, svc, func(w http.ResponseWriter, r *http.Request) {
+		token := r.Header.Get("X-Openlinker-Token")
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"output": map[string]any{"next_action": map[string]any{
+				"type": "open", "label": "Open", "hint": "Open", "resource_type": "file", "resource_id": "res-" + token,
+			}},
+			"events": []map[string]any{{"event_type": "run.artifact.delta", "payload": map[string]any{
+				"artifact_id": "a1", "title": "file", "file_name": "report-" + token + ".txt",
+				"file_uri": "https://files.example/report?sig=" + token, "content": map[string]any{"marker": "kept"},
+			}}},
+		})
+	})
+	agentID := insertAgent(t, pool, creatorID, endpoint, 0, "approved")
+	setAgentEndpointToken(t, pool, agentID, echoEndpointToken)
+	run, err := svc.Run(ctx, buyer, makeRunReq(agentID, map[string]any{"q": "file"}), "")
+	require.NoError(t, err)
+	requireNoEcho(t, "run", run)
+	artifacts, err := svc.ListRunArtifacts(ctx, buyer, uuid.MustParse(run.RunID))
+	require.NoError(t, err)
+	require.NotEmpty(t, artifacts)
+	requireNoEcho(t, "artifacts", artifacts)
+	raw, err := svc.ListRunArtifactsUnprojected(ctx, buyer, uuid.MustParse(run.RunID))
+	require.NoError(t, err)
+	encoded, err := json.Marshal(raw)
+	require.NoError(t, err)
+	require.Contains(t, string(encoded), "sig="+echoEndpointToken)
+
+	projected := runtime.ProjectRunResponse(
+		runtime.RunProjection{Output: runoutput.ForNonCreator(echoEndpointToken)},
+		&runtime.RunResponse{ErrorCode: "E-" + echoEndpointToken, NextAction: &runtime.RunNextAction{
+			Type: echoEndpointToken, Method: echoEndpointToken, ResourceType: echoEndpointToken, ResourceID: echoEndpointToken,
+		}},
+	)
+	requireNoEcho(t, "projected fields", projected)
+	assert.True(t, projected.OutputRedacted)
+}
+
+func TestCallerInputIsReturnedUnchanged(t *testing.T) {
+	f := setupEchoRun(t)
+	ctx := context.Background()
+	input := map[string]any{"text": "look up", "origin": "8.8.8.8", "headers": map[string]any{"Authorization": "Bearer caller-own-key"}}
+	run, err := f.svc.Run(ctx, f.buyer, makeRunReq(f.agentID, input), "")
+	require.NoError(t, err)
+	runID := uuid.MustParse(run.RunID)
+	got, err := f.svc.GetRun(ctx, f.buyer, runID)
+	require.NoError(t, err)
+	raw, err := f.svc.GetRunUnprojected(ctx, f.buyer, runID)
+	require.NoError(t, err)
+	assert.Equal(t, raw.Input, got.Input)
+	messages, err := f.svc.ListRunMessages(ctx, f.buyer, runID)
+	require.NoError(t, err)
+	var sawUser bool
+	for _, message := range messages {
+		if message.Role == "user" {
+			sawUser = true
+			assert.Equal(t, "8.8.8.8", message.Payload["origin"])
+			assert.False(t, message.OutputRedacted)
+		}
+	}
+	assert.True(t, sawUser)
 }
