@@ -19,6 +19,7 @@ import (
 	db "github.com/OpenLinker-ai/openlinker-core/pkg/db/generated"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/httpx"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/mcpclient"
+	coreruntime "github.com/OpenLinker-ai/openlinker-core/pkg/runtime"
 )
 
 // slugPattern 与 schema CHECK 约束一致：以小写字母/数字开头结尾，中间允许连字符。
@@ -1596,9 +1597,18 @@ func agentResponseWithReadiness(ctx context.Context, q *db.Queries, a *db.Agent)
 		nil,
 	)
 	resp.Availability = &availability
+	resp.SessionIsolation = currentAgentSessionIsolation(ctx, q, a.ID, a.ConnectionMode)
 	resp.Readiness = &readiness
 	attachAgentSkillIDsBestEffort(ctx, q, &resp, a.ID)
 	return resp
+}
+
+func currentAgentSessionIsolation(ctx context.Context, q *db.Queries, agentID uuid.UUID, connectionMode string) string {
+	status, err := coreruntime.AgentSessionIsolation(ctx, q, agentID, connectionMode)
+	if err != nil {
+		log.Warn().Err(err).Str("agent_id", agentID.String()).Msg("agent.currentAgentSessionIsolation")
+	}
+	return status
 }
 
 func attachAgentSkillIDsBestEffort(ctx context.Context, q *db.Queries, resp *AgentResponse, agentID uuid.UUID) {

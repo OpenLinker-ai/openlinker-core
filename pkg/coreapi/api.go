@@ -483,6 +483,14 @@ type externalWorkflowService struct {
 	inner *workflow.Service
 }
 
+func externalWorkflowTarget(result *workflow.ExternalExecutionTargetValidation) *externalexecution.WorkflowTargetValidation {
+	return &externalexecution.WorkflowTargetValidation{
+		TargetName: result.TargetName, Executable: result.Executable,
+		UnavailableReason: result.UnavailableReason, ContractHash: result.ContractHash,
+		TargetVersionID: result.TargetVersionID, SessionIsolation: result.SessionIsolation,
+	}
+}
+
 func (s externalWorkflowService) ValidateExternalExecutionTarget(
 	ctx context.Context,
 	targetOwnerID uuid.UUID,
@@ -492,11 +500,7 @@ func (s externalWorkflowService) ValidateExternalExecutionTarget(
 	if err != nil {
 		return nil, err
 	}
-	return &externalexecution.WorkflowTargetValidation{
-		TargetName: result.TargetName, Executable: result.Executable,
-		UnavailableReason: result.UnavailableReason, ContractHash: result.ContractHash,
-		TargetVersionID: result.TargetVersionID,
-	}, nil
+	return externalWorkflowTarget(result), nil
 }
 
 func (s externalWorkflowService) ValidateExternalExecutionTargetVersion(
@@ -509,11 +513,7 @@ func (s externalWorkflowService) ValidateExternalExecutionTargetVersion(
 	if err != nil {
 		return nil, err
 	}
-	return &externalexecution.WorkflowTargetValidation{
-		TargetName: result.TargetName, Executable: result.Executable,
-		UnavailableReason: result.UnavailableReason, ContractHash: result.ContractHash,
-		TargetVersionID: result.TargetVersionID,
-	}, nil
+	return externalWorkflowTarget(result), nil
 }
 
 func (s externalWorkflowService) StartExternalWorkflowRun(

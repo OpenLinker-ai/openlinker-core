@@ -64,6 +64,62 @@ SELECT EXISTS (
       )
 );
 
+-- name: ListAgentSessionFeatureCounts :many
+SELECT a.id AS agent_id, a.connection_mode,
+       sessions.active_sessions, sessions.reporting_sessions
+FROM agents a
+CROSS JOIN LATERAL (
+    SELECT COUNT(*)::int AS active_sessions,
+           COUNT(*) FILTER (WHERE s.features @> ARRAY[$2::text])::int AS reporting_sessions
+    FROM runtime_sessions s
+    JOIN runtime_nodes n
+      ON n.node_id = s.node_id
+    JOIN agent_tokens t
+      ON t.id = s.credential_id
+     AND t.agent_id = s.agent_id
+    JOIN runtime_wire_contracts wire
+      ON wire.runtime_contract_id = s.runtime_contract_id
+     AND wire.runtime_contract_digest = s.runtime_contract_digest
+     AND wire.support_tier IN ('current', 'previous')
+    WHERE s.agent_id = a.id
+      AND s.status IN ('active', 'draining')
+      AND s.attached_core_instance_id IS NOT NULL
+      AND s.disconnected_at IS NULL
+      AND s.protocol_version = 2
+      AND s.runtime_contract_id = 'openlinker.runtime.v2'
+      AND s.features @> ARRAY[
+          'lease_fence',
+          'assignment_confirm',
+          'renew',
+          'resume',
+          'event_ack',
+          'result_ack',
+          'cancel',
+          'persistent_spool'
+      ]::text[]
+      AND n.status IN ('active', 'draining')
+      AND n.revoked_at IS NULL
+      AND n.protocol_version = s.protocol_version
+      AND n.runtime_contract_id = s.runtime_contract_id
+      AND n.runtime_contract_digest = s.runtime_contract_digest
+      AND n.device_certificate_serial = s.device_certificate_serial
+      AND n.node_version = s.node_version
+      AND n.features @> s.features
+      AND s.features @> n.features
+      AND t.status = 'active_runtime'
+      AND t.revoked_at IS NULL
+      AND t.scopes @> ARRAY['agent:pull']::text[]
+      AND (t.expires_at IS NULL OR t.expires_at > clock_timestamp())
+      AND EXISTS (
+          SELECT 1
+          FROM runtime_session_attachments attachment
+          WHERE attachment.runtime_session_id = s.runtime_session_id
+            AND attachment.core_instance_id = s.attached_core_instance_id
+            AND attachment.detached_at IS NULL
+      )
+) sessions
+WHERE a.id = ANY($1::uuid[]);
+
 -- name: ResolveRuntimeWorkerSessionPrincipal :one
 -- Transport authentication proves Node/Agent/Credential/worker. Resolve the
 -- currently attached target Session from those facts; never accept an

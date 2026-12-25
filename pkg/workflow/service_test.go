@@ -9,7 +9,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1491,6 +1493,69 @@ VALUES ($1,'{"type":"object"}'::jsonb,'{"type":"object"}'::jsonb,'external execu
 	require.NotEqual(t, mapped.ContractHash, second.ContractHash)
 }
 
+func TestExternalExecutionWorkflowReportsIsolationOnlyForEveryAgent(t *testing.T) {
+	pool := setupWorkflowTestDB(t)
+	ctx := context.Background()
+	ownerID := insertWorkflowUser(t, pool, "workflow-isolation-owner")
+	coreID := uuid.New()
+	newAgent := func(features ...string) uuid.UUID {
+		agentID := insertWorkflowAgent(t, pool, ownerID, "openlinker-runtime://workflow-isolation")
+		insertWorkflowAgentCapability(t, pool, agentID, `{"type":"object"}`)
+		_, err := pool.Exec(ctx, `UPDATE agents SET connection_mode = 'runtime' WHERE id = $1`, agentID)
+		require.NoError(t, err)
+		insertWorkflowRuntimeSession(t, pool, coreID, ownerID, agentID, features...)
+		return agentID
+	}
+	isolated, alsoIsolated := newAgent(runtimemod.RuntimeSessionIsolationFeature), newAgent(runtimemod.RuntimeSessionIsolationFeature)
+	silent := newAgent()
+	direct := insertWorkflowAgent(t, pool, ownerID, "https://agent.example/run")
+	insertWorkflowAgentCapability(t, pool, direct, `{"type":"object"}`)
+	reads := &isolationReads{}
+	traced, err := pgxpool.ParseConfig(os.Getenv("TEST_DATABASE_URL"))
+	require.NoError(t, err)
+	traced.ConnConfig.Tracer = reads
+	tracedPool, err := pgxpool.NewWithConfig(ctx, traced)
+	require.NoError(t, err)
+	t.Cleanup(tracedPool.Close)
+	svc := workflow.NewService(tracedPool, nil)
+	for _, test := range []struct {
+		name   string
+		agents []uuid.UUID
+		want   string
+	}{
+		{"every Agent", []uuid.UUID{isolated, alsoIsolated, isolated}, "reported"},
+		{"one silent Agent", []uuid.UUID{isolated, silent}, "not_reported"},
+		{"one own service", []uuid.UUID{isolated, direct}, "not_reported"},
+		{"only own services", []uuid.UUID{direct}, "not_applicable"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			nodes := make([]workflow.WorkflowNodeRequest, len(test.agents))
+			for i, agentID := range test.agents {
+				nodes[i] = workflow.WorkflowNodeRequest{Key: "node_" + string(rune('a'+i)), AgentID: agentID}
+			}
+			created, err := svc.CreateWorkflow(ctx, ownerID, &workflow.CreateWorkflowRequest{Name: test.name, Nodes: nodes})
+			require.NoError(t, err)
+			reads.count.Store(0)
+			validation, err := svc.ValidateExternalExecutionTarget(ctx, ownerID, uuid.MustParse(created.ID))
+			require.NoError(t, err)
+			require.True(t, validation.Executable, validation.UnavailableReason)
+			require.Equal(t, test.want, validation.SessionIsolation)
+			require.EqualValues(t, 1, reads.count.Load())
+		})
+	}
+}
+
+type isolationReads struct{ count atomic.Int32 }
+
+func (r *isolationReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(data.SQL, "-- name: ListAgentSessionFeatureCounts ") {
+		r.count.Add(1)
+	}
+	return ctx
+}
+
+func (*isolationReads) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
 func setupWorkflowTestDB(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	dsn := os.Getenv("TEST_DATABASE_URL")
@@ -1576,9 +1641,11 @@ func insertWorkflowRuntimeSession(
 	t *testing.T,
 	pool *pgxpool.Pool,
 	coreID, creatorID, agentID uuid.UUID,
+	extraFeatures ...string,
 ) {
 	t.Helper()
 	ctx := context.Background()
+	features := append(runtimemod.RuntimeRequiredFeatures(), extraFeatures...)
 	tokenID, nodeID, sessionID, attachmentID := uuid.New(), uuid.New(), uuid.New(), uuid.New()
 	workerID := uuid.NewString()
 	certificateSerial := hex.EncodeToString(nodeID[:])
@@ -1606,7 +1673,7 @@ func insertWorkflowRuntimeSession(
 		) VALUES ($1, 'Workflow Runtime Session', $2, $3, 'test-v2', 2,
 			'openlinker.runtime.v2', $4, $5, 1, clock_timestamp())`,
 		nodeID, certificateSerial, thumbprint, runtimemod.RuntimeContractDigest,
-		runtimemod.RuntimeRequiredFeatures())
+		features)
 	require.NoError(t, err)
 	_, err = tx.Exec(ctx, `
 		INSERT INTO runtime_sessions (
@@ -1617,7 +1684,7 @@ func insertWorkflowRuntimeSession(
 		) VALUES ($1, $2, $3, $4, $5, 1, $6, 'test-v2', 2,
 			'openlinker.runtime.v2', $7, $8, 1, $9)`,
 		sessionID, nodeID, agentID, tokenID, workerID, certificateSerial,
-		runtimemod.RuntimeContractDigest, runtimemod.RuntimeRequiredFeatures(), coreID)
+		runtimemod.RuntimeContractDigest, features, coreID)
 	require.NoError(t, err)
 	_, err = tx.Exec(ctx, `
 		INSERT INTO runtime_session_attachments (
