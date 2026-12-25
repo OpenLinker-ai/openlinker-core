@@ -45,7 +45,8 @@ type ExternalExecutionTargetValidation struct {
 	UnavailableReason string `json:"unavailable_reason,omitempty"`
 	ContractHash      string `json:"contract_hash,omitempty"`
 	// TargetVersionID is the definition version the hash describes.
-	TargetVersionID string `json:"target_version_id,omitempty"`
+	TargetVersionID  string `json:"target_version_id,omitempty"`
+	SessionIsolation string `json:"session_isolation,omitempty"`
 }
 
 type RerunWorkflowStepRequest struct {

@@ -20,6 +20,7 @@ type runtimeWorkbenchSnapshot struct {
 	runtimeContractDigest string
 	activeNodeCount       int32
 	activeSessionCount    int32
+	isolatedSessionCount  int32
 	readySessionCount     int32
 	workerFeatures        []string
 	drainingSessionCount  int32
@@ -89,6 +90,7 @@ func (s *Service) GetRuntimeWorkbench(
 		ActiveSessionCount:    snapshot.activeSessionCount,
 		ReadySessionCount:     snapshot.readySessionCount,
 		WorkerFeatures:        append([]string{}, snapshot.workerFeatures...),
+		SessionIsolation:      coreruntime.SessionIsolationStatus(agent.ConnectionMode, snapshot.activeSessionCount, snapshot.isolatedSessionCount),
 		DrainingSessionCount:  snapshot.drainingSessionCount,
 		TotalCapacity:         snapshot.totalCapacity,
 		TotalInflight:         snapshot.totalInflight,
@@ -203,6 +205,8 @@ SELECT contract.runtime_contract_id,
        (SELECT COUNT(*)::int FROM live_nodes),
        (SELECT COUNT(*)::int FROM live_sessions),
        (SELECT COUNT(*)::int FROM live_sessions
+        WHERE features @> ARRAY[$6::text]),
+       (SELECT COUNT(*)::int FROM live_sessions
         WHERE status = 'active' AND node_status = 'active'),
        COALESCE((SELECT features FROM live_sessions
         WHERE status = 'active' AND node_status = 'active'
@@ -243,11 +247,13 @@ FROM current_contract contract`
 		presenceSessionIDs,
 		presenceCoreIDs,
 		presenceNodeIDs,
+		coreruntime.RuntimeSessionIsolationFeature,
 	).Scan(
 		&snapshot.runtimeContractID,
 		&snapshot.runtimeContractDigest,
 		&snapshot.activeNodeCount,
 		&snapshot.activeSessionCount,
+		&snapshot.isolatedSessionCount,
 		&snapshot.readySessionCount,
 		&snapshot.workerFeatures,
 		&snapshot.drainingSessionCount,
@@ -473,6 +479,15 @@ func runtimeWorkbenchDiagnostics(
 			Summary:         "Runtime Worker 已连接，可以接收运行。默认使用 WebSocket，网络受限时由长轮询接续。",
 			TechnicalDetail: "A supported-contract Runtime Session is ready; both transports share mTLS, assignment ACK, lease fencing, resume, Event/Result ACK, and persistent spool semantics.",
 			NextAction:      "none",
+		})
+	}
+	if coreruntime.SessionIsolationStatus(agent.ConnectionMode, snapshot.activeSessionCount, snapshot.isolatedSessionCount) == coreruntime.SessionIsolationNotReported {
+		diagnostics = append(diagnostics, RuntimeWorkbenchDiagnostic{
+			Code:            "runtime_isolation_not_reported",
+			Severity:        "info",
+			Summary:         "在线的 Node 中至少有一个没有上报订单隔离：可能是版本较旧、关闭了隔离，或接入的是 HTTP、命令、A2A 服务。",
+			TechnicalDetail: "At least one live Runtime Session does not report " + coreruntime.RuntimeSessionIsolationFeature + "; the feature is reported by the seller's Node and is not verified by Core.",
+			NextAction:      "enable_session_isolation",
 		})
 	}
 	return diagnostics

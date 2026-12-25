@@ -426,7 +426,20 @@ func (s *Service) ValidateExternalExecutionTargetVersion(ctx context.Context, ta
 	result.Executable = true
 	result.UnavailableReason = ""
 	result.ContractHash = contractHash
+	result.SessionIsolation = s.workflowSessionIsolation(ctx, nodes)
 	return result, nil
+}
+
+func (s *Service) workflowSessionIsolation(ctx context.Context, nodes []db.WorkflowNode) string {
+	agentIDs := make([]uuid.UUID, 0, len(nodes))
+	for _, node := range nodes {
+		agentIDs = append(agentIDs, node.AgentID)
+	}
+	statuses, err := runtime.SessionIsolationOfAgents(ctx, s.queries, agentIDs)
+	if err != nil {
+		log.Warn().Err(err).Msg("workflow.workflowSessionIsolation")
+	}
+	return runtime.CombineSessionIsolation(statuses)
 }
 
 func (s *Service) externalExecutionWorkflowContractHash(ctx context.Context, w db.Workflow, nodes []db.WorkflowNode) (string, error) {

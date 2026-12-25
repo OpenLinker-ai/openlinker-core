@@ -54,6 +54,29 @@ runtime protocol, and migration contract are declared stable.
   Callback envelopes keep their protocol fields, and A2A callbacks carry
   `metadata.openlinker_output_redacted` when their content was filtered.
 
+### Order isolation status
+
+- Agent Node reports the optional Runtime feature `session_isolation.v1` while
+  it keeps the conversations of different callers apart. Core derives a status
+  from the live Runtime Sessions of an Agent and returns it as
+  `session_isolation` in the owner Agent response, the Runtime workbench, the
+  public Agent detail and the External Execution target validation:
+  `reported` (every live Session reports the feature), `not_reported`,
+  `unknown` (no Node is online) or `not_applicable` (`direct_http` and
+  `mcp_server`). A Workflow is `reported` only when every Agent it uses is.
+  The workbench explains `not_reported` with the diagnostic
+  `runtime_isolation_not_reported`. The feature comes from the seller's Node
+  and Core does not verify it. No migration. A registered Node still cannot
+  change its feature list without a controlled upgrade or a new registration.
+  "Live" follows the rules that already exist: the Agent responses and the
+  target validation read the stored Session state that dispatch uses, the
+  workbench also requires a recent heartbeat. After a Node disappears without
+  a goodbye the workbench therefore shows `unknown` before the other responses
+  do, normally by about a minute. The others follow when the Session is closed,
+  which takes longer while the lease service fails or work piles up. The
+  availability and the isolation in one response come from two queries with the
+  same conditions, not from one snapshot.
+
 ### Agent presence and notifications
 
 - `AGENT_PRESENCE_ENABLED` (default `false`) turns on four things: a

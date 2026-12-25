@@ -39,6 +39,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -337,9 +338,84 @@ WHERE agent_id = $1
 	assert.False(t, resp.Items[0].Readiness.Callable)
 }
 
+func TestAgentViewsShowSessionIsolationReportedByEveryNode(t *testing.T) {
+	pool := setupTestDB(t)
+	market := agent.NewMarketService(pool)
+	owner := newTestService(t, pool)
+	creatorID, _ := setupTestData(t, pool)
+	ctx := context.Background()
+	agentID := createApprovedAgent(t, pool, creatorID, "isolation-status")
+	expect := func(want, availability string) {
+		t.Helper()
+		public, err := market.GetBySlug(ctx, "isolation-status")
+		require.NoError(t, err)
+		assert.Equal(t, want, public.SessionIsolation)
+		assert.Equal(t, availability, public.Availability.Status)
+		own, err := market.GetBySlugForOwner(ctx, "isolation-status", creatorID)
+		require.NoError(t, err)
+		assert.Equal(t, want, own.SessionIsolation)
+		assert.Equal(t, availability, own.Availability.Status)
+		managed, err := owner.GetMyAgent(ctx, agentID, creatorID)
+		require.NoError(t, err)
+		assert.Equal(t, want, managed.SessionIsolation)
+		assert.Equal(t, availability, managed.Availability.Status)
+	}
+	expect("not_applicable", "unknown")
+
+	_, err := pool.Exec(ctx, `UPDATE agents SET connection_mode='runtime', endpoint_url='openlinker-runtime://isolation-status' WHERE id=$1`, agentID)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `INSERT INTO agent_tokens (
+		agent_id, creator_user_id, name, prefix, token_hash, scopes, status, redeemed_at
+	) VALUES ($1, $2, 'worker', 'ol_agent_ddeeff00', 'hash', ARRAY['agent:pull']::text[], 'active_runtime', NOW())`, agentID, creatorID)
+	require.NoError(t, err)
+	expect("unknown", "unreachable")
+
+	insertMarketRuntimeSession(t, pool, agentID, runtime.RuntimeSessionIsolationFeature)
+	expect("reported", "healthy")
+	older := insertMarketRuntimeSession(t, pool, agentID)
+	expect("not_reported", "healthy")
+	_, err = pool.Exec(ctx, `UPDATE runtime_sessions
+		SET status='draining', capacity=0, resume_capacity=1, drain_reason_code='isolation-status',
+		    drain_requested_at=clock_timestamp(), drain_deadline_at=clock_timestamp() + INTERVAL '1 hour'
+		WHERE runtime_session_id=$1`, older)
+	require.NoError(t, err)
+	expect("not_reported", "healthy")
+	closeMarketRuntimeSession(t, pool, older)
+	expect("reported", "healthy")
+
+	const lostAfter = time.Millisecond
+	time.Sleep(2 * lostAfter)
+	expect("reported", "healthy")
+	reaped, err := runtime.NewRuntimeSessionReaper(pool, lostAfter).ReapStaleSessions(ctx, 10)
+	require.NoError(t, err)
+	require.Equal(t, 1, reaped)
+	expect("unknown", "unreachable")
+}
+
+func closeMarketRuntimeSession(t *testing.T, pool interface {
+	Begin(context.Context) (pgx.Tx, error)
+}, sessionID uuid.UUID) {
+	t.Helper()
+	ctx := context.Background()
+	require.NoError(t, pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `
+UPDATE runtime_session_attachments
+SET detached_at = clock_timestamp(), disconnect_reason = 'isolation status'
+WHERE runtime_session_id = $1 AND detached_at IS NULL`, sessionID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `
+UPDATE runtime_sessions
+SET status = 'offline', attached_core_instance_id = NULL,
+    disconnected_at = clock_timestamp(), updated_at = clock_timestamp()
+WHERE runtime_session_id = $1`, sessionID)
+		return err
+	}))
+}
+
 func insertMarketRuntimeSession(t *testing.T, pool interface {
 	Begin(context.Context) (pgx.Tx, error)
-}, agentID uuid.UUID) {
+}, agentID uuid.UUID, extraFeatures ...string) uuid.UUID {
 	t.Helper()
 	ctx := context.Background()
 	tx, err := pool.Begin(ctx)
@@ -355,6 +431,7 @@ ORDER BY created_at DESC LIMIT 1`, agentID).Scan(&credentialID))
 	sessionID := uuid.New()
 	coreID := uuid.New()
 	serial := strings.ReplaceAll(nodeID.String(), "-", "")
+	features := append(runtime.RuntimeRequiredFeatures(), extraFeatures...)
 	_, err = tx.Exec(ctx, `
 INSERT INTO runtime_nodes (
     node_id, display_name, device_certificate_serial,
@@ -363,8 +440,8 @@ INSERT INTO runtime_nodes (
     capacity, inflight, status, last_seen_at
 ) VALUES ($1, 'Market Runtime Node', $2, $3, 'market-v2', 2,
           $4, $5, $6, 1, 0, 'active', clock_timestamp())`,
-		nodeID, serial, strings.Repeat("c", 64), runtime.RuntimeContractID,
-		runtime.RuntimeContractDigest, runtime.RuntimeRequiredFeatures())
+		nodeID, serial, serial+serial, runtime.RuntimeContractID,
+		runtime.RuntimeContractDigest, features)
 	require.NoError(t, err)
 	_, err = tx.Exec(ctx, `
 INSERT INTO runtime_sessions (
@@ -377,7 +454,7 @@ INSERT INTO runtime_sessions (
           2, $6, $7, $8, 1, 0, 'active', $9, clock_timestamp())`,
 		sessionID, nodeID, agentID, credentialID, serial,
 		runtime.RuntimeContractID, runtime.RuntimeContractDigest,
-		runtime.RuntimeRequiredFeatures(), coreID)
+		features, coreID)
 	require.NoError(t, err)
 	_, err = tx.Exec(ctx, `
 INSERT INTO runtime_session_attachments (
@@ -385,6 +462,7 @@ INSERT INTO runtime_session_attachments (
 ) VALUES ($1, $2, 'connected')`, sessionID, coreID)
 	require.NoError(t, err)
 	require.NoError(t, tx.Commit(ctx))
+	return sessionID
 }
 
 func TestListMarket_FilterByTags(t *testing.T) {
