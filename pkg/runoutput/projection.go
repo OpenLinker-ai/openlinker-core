@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 )
@@ -14,8 +15,15 @@ import (
 type Projection struct {
 	active     bool
 	valuesOnly bool
+	hideCut    bool
+	tokens     *secretSet
 	secrets    *secretSet
 }
+
+const maxHiddenTail = 4 << 10
+
+// 保存时的截断长度：错误信息 500、工作流错误 1000、消息正文 10000。
+var storedTextLimits = []int{500, 1000, 10000}
 
 // ForViewer 只对 Agent 创建者保留原文：创建者本来就掌握自己的端点和令牌，其他人都要过滤。
 func ForViewer(viewerID, creatorID uuid.UUID, endpointToken *string) Projection {
@@ -34,7 +42,9 @@ func ForNonCreator(tokens ...string) Projection {
 	for i, token := range tokens {
 		values[i] = token
 	}
-	return Projection{active: true}.withSecrets(values)
+	projection := Projection{active: true}.withSecrets(values)
+	projection.tokens = projection.secrets
+	return projection
 }
 
 // WithRedactedValuesOf 追加 sources 中会被剔除的值，使改名或转述后的同一个值也被遮盖。
@@ -44,9 +54,17 @@ func (p Projection) WithRedactedValuesOf(sources ...map[string]any) Projection {
 	}
 	values := []any{}
 	for _, source := range sources {
-		collectRedactedValues(source, 0, func(value any) { values = append(values, value) })
+		collectRedactedValues(source, 0, false, func(value any) { values = append(values, value) })
 	}
 	return p.withSecrets(values)
+}
+
+// WithOwnOutput 追加这个 Run 自己输出里会被剔除的值。查看者自己的 Agent 产生的字段保留，不追加。
+func (p Projection) WithOwnOutput(outputs ...map[string]any) Projection {
+	if p.valuesOnly {
+		return p
+	}
+	return p.WithRedactedValuesOf(outputs...)
 }
 
 // ValuesOnly 只遮盖已知的值，不按字段名剔除，用于查看者自己的 Agent 收到过他方内容的 Run。
@@ -70,9 +88,9 @@ func (p Projection) Object(object map[string]any) (map[string]any, bool) {
 	if !p.active || object == nil {
 		return object, false
 	}
-	filtered := object
+	filtered, _ := p.beforeRules().maskValue(object).(map[string]any)
 	if !p.valuesOnly {
-		filtered = Redact(object)
+		filtered = Redact(filtered)
 	}
 	out, _ := p.maskValue(filtered).(map[string]any)
 	return out, !reflect.DeepEqual(out, object)
@@ -86,8 +104,52 @@ func (p Projection) Text(text string) (string, bool) {
 	if p.valuesOnly {
 		return p.Token(text)
 	}
-	out := p.maskText(redactEmbeddedJSON(text, 0), 0)
+	out := p.maskText(redactEmbeddedJSON(p.beforeRules().maskText(text, 0), 0, false), 0)
 	return out, out != text
+}
+
+// StoredError 处理保存时可能被截断的错误文本。截断只留下值的开头，无法比对，
+// 所以不看是否命中，一律遮盖末尾一段，避免用猜测的开头试出内容。
+func (p Projection) StoredError(text string) (string, bool) {
+	if !p.active {
+		return text, false
+	}
+	out, _ := p.Text(text)
+	if !p.secrets.empty() && utf8.RuneCountInString(text) >= storedTextLimits[0] {
+		out = hideTail(out)
+	}
+	return out, out != text
+}
+
+func hideTail(text string) string {
+	body := strings.TrimRightFunc(text, isTextSpace)
+	if strings.HasSuffix(body, redactedText) {
+		return text
+	}
+	start := max(strings.LastIndexFunc(body, isTextSpace), 0)
+	if start > 0 {
+		_, size := utf8.DecodeRuneInString(body[start:])
+		start += size
+	}
+	start = max(start, len(body)-maxHiddenTail)
+	for start < len(body) && !utf8.RuneStart(body[start]) {
+		start++
+	}
+	return body[:start] + redactedText + text[len(body):]
+}
+
+func cutWhenStored(text string) bool {
+	if len(text) < storedTextLimits[0] {
+		return false
+	}
+	return slices.Contains(storedTextLimits, len(text)) || slices.Contains(storedTextLimits, utf8.RuneCountInString(text))
+}
+
+// beforeRules 在按字段名处理之前使用：字段规则会切开原文，之后就认不出完整的令牌了。
+func (p Projection) beforeRules() Projection {
+	p.hideCut = !p.secrets.empty()
+	p.secrets = p.tokens
+	return p
 }
 
 // Token 只遮盖已知的值，用于标识、错误码和链接这类不含说明文字的字段。
@@ -95,7 +157,7 @@ func (p Projection) Token(text string) (string, bool) {
 	if !p.active {
 		return text, false
 	}
-	out := p.maskText(text, 0)
+	out := p.maskText(p.beforeRules().maskText(text, 0), 0)
 	return out, out != text
 }
 
@@ -114,12 +176,13 @@ func (p Projection) JSON(raw []byte) ([]byte, bool) {
 		writeEmbeddedString(&buffer, text)
 		return buffer.Bytes(), true
 	}
+	value, replaced := p.beforeRules().maskEmbedded(value, 0)
 	removed := false
 	if !p.valuesOnly {
-		value, removed = redactEmbeddedValue(value, 0)
+		value, removed = redactEmbeddedValue(value, 0, false)
 	}
 	value, masked := p.maskEmbedded(value, 0)
-	if !removed && !masked {
+	if !replaced && !removed && !masked {
 		return raw, false
 	}
 	var buffer bytes.Buffer
@@ -174,7 +237,7 @@ func (p Projection) EventPayload(eventType string, payload map[string]any) (map[
 }
 
 func (p Projection) maskValue(value any) any {
-	if p.secrets.empty() {
+	if p.secrets.empty() && !p.hideCut {
 		return value
 	}
 	switch typed := value.(type) {
@@ -233,22 +296,26 @@ func (p Projection) maskKeys(keys []string) []string {
 
 // maskText 遮盖已知的值。JSON 字符串逐个标量比对，短值和数字在里面也要整值匹配。
 func (p Projection) maskText(text string, depth int) string {
+	cut := p.hideCut && cutWhenStored(text)
 	masked := p.secrets.maskText(text)
-	if p.secrets.empty() || masked == redactedText || depth >= maxEmbeddedJSONDepth ||
-		!startsJSON(strings.TrimLeftFunc(text, isTextSpace)) {
+	if (p.secrets.empty() && !cut) || masked == redactedText {
 		return masked
 	}
-	parsed, err := parseEmbeddedJSON(text)
-	if err != nil {
-		return masked
+	if depth < maxEmbeddedJSONDepth && startsJSON(strings.TrimLeftFunc(text, isTextSpace)) {
+		if parsed, err := parseEmbeddedJSON(text); err == nil {
+			value, changed := p.maskEmbedded(parsed, depth+1)
+			if !changed {
+				return masked
+			}
+			var buffer bytes.Buffer
+			writeEmbeddedValue(&buffer, value)
+			return p.secrets.maskText(buffer.String())
+		}
 	}
-	value, changed := p.maskEmbedded(parsed, depth+1)
-	if !changed {
-		return masked
+	if cut {
+		return hideTail(masked)
 	}
-	var buffer bytes.Buffer
-	writeEmbeddedValue(&buffer, value)
-	return p.secrets.maskText(buffer.String())
+	return masked
 }
 
 // HidesNumber 判断数字字段是否等于被剔除的数字。

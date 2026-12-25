@@ -703,6 +703,14 @@ func (s *Service) CompareWorkflowRuns(ctx context.Context, userID, baseRunID, ca
 		log.Error().Err(err).Str("workflow_run_id", candidateRun.ID.String()).Msg("workflow.CompareWorkflowRuns: candidate steps")
 		return nil, httpx.Internal("查询 workflow_run_steps 失败")
 	}
+	for _, side := range []struct {
+		run   *db.WorkflowRun
+		steps []db.WorkflowRunStep
+	}{{&baseRun, baseSteps}, {&candidateRun, candidateSteps}} {
+		if err := s.showWorkflowRunAsViewed(ctx, userID, side.run, side.steps); err != nil {
+			return nil, err
+		}
+	}
 	resp := compareWorkflowRuns(baseRun, candidateRun, baseSteps, candidateSteps)
 	return &resp, nil
 }

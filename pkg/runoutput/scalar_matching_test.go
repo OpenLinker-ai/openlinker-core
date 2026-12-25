@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -98,23 +97,51 @@ func TestProseCredentialsAreMaskedAtAnyDepthAndCollected(t *testing.T) {
 	assert.Equal(t, "[redacted]", renamed["note"])
 }
 
-func TestCredentialCutAtTheEndOfStoredTextIsHidden(t *testing.T) {
-	projection := ForNonCreator("seller-endpoint-token").WithRedactedValuesOf(map[string]any{"origin": "203.0.113.70"})
-	for input, expected := range map[string]string{
-		"refused seller-endpoint-tok":    "refused [redacted]",
-		"refused seller-e...":            "refused [redacted]...",
-		"refused seller-endpoint-to…":    "refused [redacted]…",
-		"from 203.0.113.7":               "from [redacted]",
-		"refused seller":                 "refused seller",
-		"seller-endpoint is documented":  "seller-endpoint is documented",
-		"seller-endpoint-token seller-e": "[redacted] [redacted]",
-	} {
-		output, _ := projection.Text(input)
-		assert.Equal(t, expected, output, input)
+func TestTailOfCutTextIsHiddenWithoutRevealingWhetherItMatches(t *testing.T) {
+	projection := ForNonCreator("Bearer sample-value")
+	for _, short := range []string{"Bearer s", "Bearer x", "refused sample-val", "sample-v..."} {
+		output, changed := projection.Text(short)
+		assert.False(t, changed, short)
+		assert.Equal(t, short, output)
 	}
-	started := time.Now()
-	long := strings.Repeat("a", 1<<20)
-	output, _ := ForNonCreator(long + "a").Token(long + "b")
-	assert.Equal(t, long+"b", output)
-	assert.Less(t, time.Since(started), 5*time.Second)
+	for _, limit := range []int{500, 1000, 10000} {
+		for _, guess := range []string{"sample-val", "sample-xyz"} {
+			text := strings.Repeat("数", limit-len(guess)-1) + " " + guess
+			expected := strings.TrimSuffix(text, guess) + "[redacted]"
+			output, _ := projection.Text(text)
+			assert.Equal(t, expected, output)
+			object, _ := projection.Object(map[string]any{"message": text})
+			assert.Equal(t, expected, object["message"])
+			kept, _ := projection.Text(text + "9")
+			assert.Equal(t, text+"9", kept)
+		}
+	}
+	prefixed := "agent endpoint: " + strings.Repeat("x", 489) + " sample-val"
+	output, _ := projection.StoredError(prefixed)
+	assert.Equal(t, strings.TrimSuffix(prefixed, "sample-val")+"[redacted]", output)
+	unknown, _ := ForNonCreator().StoredError(prefixed)
+	assert.Equal(t, prefixed, unknown)
+	list, _ := projection.Text("[" + strings.Repeat("1,", 248) + "1 ]")
+	assert.True(t, strings.HasSuffix(list, "1 ]"))
+	minified, _ := projection.Text(strings.Repeat("x", 10000))
+	assert.Equal(t, strings.Repeat("x", 10000-4096)+"[redacted]", minified)
+}
+
+func TestConfiguredCredentialIsRemovedBeforeProseRulesSplitIt(t *testing.T) {
+	for _, credential := range []string{"Token private-value-123", `pa"ss private-value-123`, "a,b;private-value-123"} {
+		projection := ForNonCreator(credential)
+		for _, text := range []string{
+			"X-OpenLinker-Token: " + credential, "seller_user_id=" + credential, `log "x-openlinker-token":"` + credential + `" end`,
+		} {
+			output, changed := projection.Text(text)
+			assert.True(t, changed)
+			assert.NotContains(t, output, "private-value-123", text)
+			object, _ := projection.Object(map[string]any{"nested": []any{text}})
+			assert.NotContains(t, object["nested"].([]any)[0], "private-value-123", text)
+			raw, err := json.Marshal(map[string]any{"text": text})
+			require.NoError(t, err)
+			filtered, _ := projection.JSON(raw)
+			assert.NotContains(t, string(filtered), "private-value-123", text)
+		}
+	}
 }

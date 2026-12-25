@@ -54,7 +54,7 @@ func projectStoredStatusUpdate(projection runoutput.Projection, eventType string
 			rewritten, redacted = true, true
 		}
 	}
-	mask(update, "contextId", projection.Token)
+	mask(update, "contextId", projection.Text)
 	status, _ := update["status"].(map[string]interface{})
 	message, _ := status["message"].(map[string]interface{})
 	parts, _ := message["parts"].([]interface{})

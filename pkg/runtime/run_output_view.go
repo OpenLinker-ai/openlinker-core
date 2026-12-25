@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -68,25 +69,75 @@ func RunProjectionForViewer(ctx context.Context, queries RunProjectionQueries, v
 	if len(sources) == 0 {
 		return projection, nil
 	}
-	outputs := make([]map[string]any, 0, len(sources))
+	received := runSources{tokens: tokens}
+	passedIn := runSources{}
 	for _, source := range sources {
-		if source.EndpointAuthHeader != nil {
-			tokens = append(tokens, *source.EndpointAuthHeader)
-		}
 		output := map[string]any{}
 		if err := json.Unmarshal(source.Output, &output); err != nil {
 			return RunProjection{}, fmt.Errorf("decode workflow source output: %w", err)
 		}
-		outputs = append(outputs, output)
+		received.add(source.EndpointAuthHeader, output)
+		// 会话历史由 Core 附带，不在这个 Run 的输入里。
+		if !source.FromHistory {
+			passedIn.add(source.EndpointAuthHeader, output)
+		}
 	}
-	combined := runoutput.ForNonCreator(tokens...).WithRedactedValuesOf(outputs...)
-	projection.Input = combined
+	if len(passedIn.outputs) > 0 {
+		projection.Input = passedIn.projection()
+	}
 	if projection.Output.Active() {
-		projection.Output = combined
+		projection.Output = received.projection()
 	} else {
-		projection.Output = combined.ValuesOnly()
+		projection.Output = received.projection().ValuesOnly()
 	}
 	return projection, nil
+}
+
+type runSources struct {
+	tokens  []string
+	outputs []map[string]any
+}
+
+func (s *runSources) add(token *string, output map[string]any) {
+	if token != nil {
+		s.tokens = append(s.tokens, *token)
+	}
+	s.outputs = append(s.outputs, output)
+}
+
+func (s *runSources) projection() runoutput.Projection {
+	return runoutput.ForNonCreator(s.tokens...).WithRedactedValuesOf(s.outputs...)
+}
+
+// runRecordProjection 用于事件、产物和消息。一个值可能被拆进几条记录，单看任何一条都认不出来，
+// 所以再加上这个 Run 拼好的输出和产物里会被剔除的值。
+func (s *Service) runRecordProjection(ctx context.Context, viewerID uuid.UUID, run db.Run) (RunProjection, error) {
+	projection, err := s.runOutputProjection(ctx, s.queries, viewerID, run.ID, run.AgentID)
+	if err != nil || !projection.Output.Active() {
+		return projection, err
+	}
+	artifacts, err := s.queries.ListRunArtifactsByRun(ctx, run.ID)
+	if err != nil {
+		log.Error().Err(err).Str("run_id", run.ID.String()).Msg("runtime.runRecordProjection: ListRunArtifactsByRun")
+		return RunProjection{}, httpx.Internal("查询运行产物失败")
+	}
+	assembled := make([]map[string]any, 0, len(artifacts)+1)
+	for _, raw := range append([][]byte{run.Output}, artifactContents(artifacts)...) {
+		content := map[string]any{}
+		if len(raw) > 0 && json.Unmarshal(raw, &content) == nil {
+			assembled = append(assembled, content)
+		}
+	}
+	projection.Output = projection.Output.WithOwnOutput(assembled...)
+	return projection, nil
+}
+
+func artifactContents(artifacts []db.RunArtifact) [][]byte {
+	contents := make([][]byte, len(artifacts))
+	for i, artifact := range artifacts {
+		contents[i] = artifact.Content
+	}
+	return contents
 }
 
 // ProjectRunForViewer 过滤要返回给 viewerID 的 Run，所有把 Run 交给查看者的入口都要经过这里。
@@ -117,7 +168,7 @@ func ProjectRunResponse(projection RunProjection, resp *RunResponse) *RunRespons
 	out.Input, inputChanged = projection.Input.Object(resp.Input)
 	out.Output, outputChanged = projection.Output.Object(resp.Output)
 	out.ErrorCode, codeChanged = projection.Output.Token(resp.ErrorCode)
-	out.ErrorMsg, errorChanged = projection.Output.Text(resp.ErrorMsg)
+	out.ErrorMsg, errorChanged = projection.Output.StoredError(resp.ErrorMsg)
 	out.OutputRedacted = inputChanged || outputChanged || codeChanged || errorChanged
 	if resp.NextAction != nil {
 		action := *resp.NextAction
@@ -145,7 +196,7 @@ func projectRunEvent(projection RunProjection, event RunEventResponse) RunEventR
 
 func projectRunArtifact(projection RunProjection, artifact RunArtifactResponse) RunArtifactResponse {
 	content, changed := projection.Output.Object(artifact.Content)
-	artifact.Content = content
+	artifact.Content = joinedArtifactContent(artifact.Content, content)
 	title, titleChanged := projection.Output.Text(artifact.Title)
 	artifact.Title = title
 	changed = changed || titleChanged
@@ -180,4 +231,54 @@ func projectRunMessage(projection RunProjection, message RunMessageResponse) Run
 	message.Content, contentChanged = side.Text(message.Content)
 	message.OutputRedacted = payloadChanged || contentChanged
 	return message
+}
+
+// joinedArtifactContent 处理被拆进多个片段的文本：合并后才命中规则时，各片段改为展示合并后的过滤结果。
+func joinedArtifactContent(stored, filtered map[string]interface{}) map[string]interface{} {
+	text, _ := filtered["text"].(string)
+	storedText, _ := stored["text"].(string)
+	parts := interfaceSliceFromAny(filtered["parts"])
+	if storedText == "" || storedText != artifactTextFromParts(interfaceSliceFromAny(stored["parts"])) || text == artifactTextFromParts(parts) {
+		return filtered
+	}
+	out := maps.Clone(filtered)
+	out["parts"], _ = partsShowing(parts, text)
+	chunks := interfaceSliceFromAny(filtered["chunks"])
+	rewritten := make([]interface{}, len(chunks))
+	for i, item := range chunks {
+		rewritten[i] = item
+		chunk, ok := item.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		chunk = maps.Clone(chunk)
+		chunk["parts"], text = partsShowing(interfaceSliceFromAny(chunk["parts"]), text)
+		for _, digest := range []string{"parts_sha256", "payload_sha256", "declared_sha256"} {
+			delete(chunk, digest)
+		}
+		rewritten[i] = chunk
+	}
+	if _, ok := filtered["chunks"]; ok {
+		out["chunks"] = rewritten
+	}
+	delete(out, "last_parts_sha256")
+	return out
+}
+
+func partsShowing(parts []interface{}, text string) ([]interface{}, string) {
+	out := make([]interface{}, len(parts))
+	for i, part := range parts {
+		out[i] = part
+		switch typed := part.(type) {
+		case string:
+			out[i], text = text, ""
+		case map[string]interface{}:
+			if _, ok := typed["text"].(string); ok {
+				shown := maps.Clone(typed)
+				shown["text"], text = text, ""
+				out[i] = shown
+			}
+		}
+	}
+	return out, text
 }

@@ -3,8 +3,11 @@ package runtime
 import (
 	"context"
 
+	"github.com/google/uuid"
+
 	db "github.com/OpenLinker-ai/openlinker-core/pkg/db/generated"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/httpx"
+	"github.com/OpenLinker-ai/openlinker-core/pkg/runoutput"
 )
 
 const (
@@ -16,6 +19,7 @@ const (
 // input/output or credential-linked execution identity.
 func (s *Service) ListRuntimeDeadLetters(
 	ctx context.Context,
+	viewerID uuid.UUID,
 	limit, offset int32,
 ) (*RuntimeDeadLetterListResponse, error) {
 	if limit <= 0 {
@@ -40,7 +44,11 @@ func (s *Service) ListRuntimeDeadLetters(
 	}
 	items := make([]RuntimeDeadLetterListItem, 0, len(rows))
 	for _, row := range rows {
-		items = append(items, runtimeDeadLetterListItem(row))
+		projection, err := s.runOutputProjection(ctx, s.queries, viewerID, row.RunID, row.AgentID)
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, projectDeadLetter(projection.Output, runtimeDeadLetterListItem(row)))
 	}
 	return &RuntimeDeadLetterListResponse{
 		Items:  items,
@@ -48,6 +56,16 @@ func (s *Service) ListRuntimeDeadLetters(
 		Limit:  limit,
 		Offset: offset,
 	}, nil
+}
+
+// 错误文本来自 Agent，管理员不是创作者时与读取 Run 一样过滤。
+func projectDeadLetter(projection runoutput.Projection, item RuntimeDeadLetterListItem) RuntimeDeadLetterListItem {
+	item.ErrorCode, _ = projection.Token(item.ErrorCode)
+	item.ReasonCode, _ = projection.Token(item.ReasonCode)
+	item.ErrorMessage, _ = projection.StoredError(item.ErrorMessage)
+	item.ErrorDetail, _ = projection.StoredError(item.ErrorDetail)
+	item.Reason, _ = projection.StoredError(item.Reason)
+	return item
 }
 
 func runtimeDeadLetterListItem(row db.ListRunDeadLettersRow) RuntimeDeadLetterListItem {

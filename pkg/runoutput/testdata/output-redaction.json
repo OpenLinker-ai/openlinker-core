@@ -5,93 +5,220 @@
       "origin": "203.0.113.7, 10.0.0.1",
       "url": "https://echo.example/anything",
       "headers": {
-        "X-Forwarded-For": ["203.0.113.7"],
-        "X-Real-Ip": ["203.0.113.7"],
-        "Authorization": ["Bearer secret"],
-        "Cookie": ["session=secret"],
+        "X-Forwarded-For": [
+          "203.0.113.7"
+        ],
+        "X-Real-Ip": [
+          "203.0.113.7"
+        ],
+        "Authorization": [
+          "Bearer secret"
+        ],
+        "Cookie": [
+          "session=secret"
+        ],
         "X-Api-Key": "secret",
-        "X-Openlinker-Token": ["seller-endpoint-token"],
-        "User-Agent": ["Go-http-client/1.1"]
+        "X-Openlinker-Token": [
+          "seller-endpoint-token"
+        ],
+        "User-Agent": [
+          "Go-http-client/1.1"
+        ]
       }
     },
     "expected": {
       "url": "https://echo.example/anything",
-      "headers": { "User-Agent": ["Go-http-client/1.1"] }
+      "headers": {
+        "User-Agent": [
+          "Go-http-client/1.1"
+        ]
+      }
     }
   },
   {
     "name": "request_headers container is filtered case-insensitively",
-    "input": { "Request_Headers": { "SET-COOKIE": "a=b", "Forwarded": "for=1.1.1.1", "Accept": "*/*" } },
-    "expected": { "Request_Headers": { "Accept": "*/*" } }
+    "input": {
+      "Request_Headers": {
+        "SET-COOKIE": "a=b",
+        "Forwarded": "for=1.1.1.1",
+        "Accept": "*/*"
+      }
+    },
+    "expected": {
+      "Request_Headers": {
+        "Accept": "*/*"
+      }
+    }
   },
   {
     "name": "other party identity is removed at any depth, own order identifiers stay",
     "input": {
-      "steps": [{ "seller_user_id": "u-1", "note": "kept" }, { "nested": [{ "caller_service_id": "svc" }] }],
+      "steps": [
+        {
+          "seller_user_id": "u-1",
+          "note": "kept"
+        },
+        {
+          "nested": [
+            {
+              "caller_service_id": "svc"
+            }
+          ]
+        }
+      ],
       "body": {
         "metadata": {
-          "_openlinker_runtime_authority": { "principal_scope_id": "ps1" },
+          "_openlinker_runtime_authority": {
+            "principal_scope_id": "ps1"
+          },
           "PRINCIPAL_SCOPE_ID": "ps2",
           "trace_id": "trace-1",
           "external_order_id": "order-1"
         }
       },
-      "headers": { "X-Openlinker-User-Id": "u-1", "X-Openlinker-Run-Id": "run-1" }
+      "headers": {
+        "X-Openlinker-User-Id": "u-1",
+        "X-Openlinker-Run-Id": "run-1"
+      }
     },
     "expected": {
-      "steps": [{ "note": "kept" }, { "nested": [{}] }],
-      "body": { "metadata": { "trace_id": "trace-1", "external_order_id": "order-1" } },
-      "headers": { "X-Openlinker-Run-Id": "run-1" }
+      "steps": [
+        {
+          "note": "kept"
+        },
+        {
+          "nested": [
+            {}
+          ]
+        }
+      ],
+      "body": {
+        "metadata": {
+          "trace_id": "trace-1",
+          "external_order_id": "order-1"
+        }
+      },
+      "headers": {
+        "X-Openlinker-Run-Id": "run-1"
+      }
     }
   },
   {
     "name": "business fields named like headers stay outside header containers",
     "input": {
       "cookie": "oatmeal",
-      "authorization": { "summary": "Reviewed" },
+      "authorization": {
+        "summary": "Reviewed"
+      },
       "forwarded": 3,
-      "terminal_outputs": { "authorization": { "summary": "Reviewed" }, "cookie": { "title": "Recipe" } }
+      "terminal_outputs": {
+        "authorization": {
+          "summary": "Reviewed"
+        },
+        "cookie": {
+          "title": "Recipe"
+        }
+      }
     },
     "expected": {
       "cookie": "oatmeal",
-      "authorization": { "summary": "Reviewed" },
+      "authorization": {
+        "summary": "Reviewed"
+      },
       "forwarded": 3,
-      "terminal_outputs": { "authorization": { "summary": "Reviewed" }, "cookie": { "title": "Recipe" } }
+      "terminal_outputs": {
+        "authorization": {
+          "summary": "Reviewed"
+        },
+        "cookie": {
+          "title": "Recipe"
+        }
+      }
     }
   },
   {
     "name": "business origin values stay",
     "input": {
-      "a": { "origin": "Shanghai" },
-      "b": { "origin": "12:30:00" },
-      "c": { "origin": "aa:bb:cc:dd:ee:ff" },
-      "d": { "origin": "999.999.999.999" },
-      "e": { "origin": "1:2:3" },
-      "f": { "origin": 42 },
-      "g": { "origin": "" }
+      "a": {
+        "origin": "Shanghai"
+      },
+      "b": {
+        "origin": "12:30:00"
+      },
+      "c": {
+        "origin": "aa:bb:cc:dd:ee:ff"
+      },
+      "d": {
+        "origin": "999.999.999.999"
+      },
+      "e": {
+        "origin": "1:2:3"
+      },
+      "f": {
+        "origin": 42
+      },
+      "g": {
+        "origin": ""
+      }
     },
     "expected": {
-      "a": { "origin": "Shanghai" },
-      "b": { "origin": "12:30:00" },
-      "c": { "origin": "aa:bb:cc:dd:ee:ff" },
-      "d": { "origin": "999.999.999.999" },
-      "e": { "origin": "1:2:3" },
-      "f": { "origin": 42 },
-      "g": { "origin": "" }
+      "a": {
+        "origin": "Shanghai"
+      },
+      "b": {
+        "origin": "12:30:00"
+      },
+      "c": {
+        "origin": "aa:bb:cc:dd:ee:ff"
+      },
+      "d": {
+        "origin": "999.999.999.999"
+      },
+      "e": {
+        "origin": "1:2:3"
+      },
+      "f": {
+        "origin": 42
+      },
+      "g": {
+        "origin": ""
+      }
     }
   },
   {
     "name": "real IP literals in origin are removed",
     "input": {
-      "a": { "origin": "10.0.0.1" },
-      "b": { "origin": "2001:db8::1" },
-      "c": { "origin": "::1" },
-      "d": { "origin": "::ffff:10.0.0.1" },
-      "e": { "origin": "1:2:3:4:5:6:7:8" },
-      "f": { "origin": "10.0.0.1, 2001:db8::1" },
-      "g": { "Origin": "10.0.0.1" }
+      "a": {
+        "origin": "10.0.0.1"
+      },
+      "b": {
+        "origin": "2001:db8::1"
+      },
+      "c": {
+        "origin": "::1"
+      },
+      "d": {
+        "origin": "::ffff:10.0.0.1"
+      },
+      "e": {
+        "origin": "1:2:3:4:5:6:7:8"
+      },
+      "f": {
+        "origin": "10.0.0.1, 2001:db8::1"
+      },
+      "g": {
+        "Origin": "10.0.0.1"
+      }
     },
-    "expected": { "a": {}, "b": {}, "c": {}, "d": {}, "e": {}, "f": {}, "g": {} }
+    "expected": {
+      "a": {},
+      "b": {},
+      "c": {},
+      "d": {},
+      "e": {},
+      "f": {},
+      "g": {}
+    }
   },
   {
     "name": "embedded JSON keeps member order and number source text",
@@ -107,12 +234,18 @@
     "input": {
       "data": "{\"seller_user_id\":\"private\",\"nested\":\"{\\\"principal_scope_id\\\":\\\"ps1\\\",\\\"n\\\":0.1000000000000000055511151231257827}\"}"
     },
-    "expected": { "data": "{\"nested\":\"{\\\"n\\\":0.1000000000000000055511151231257827}\"}" }
+    "expected": {
+      "data": "{\"nested\":\"{\\\"n\\\":0.1000000000000000055511151231257827}\"}"
+    }
   },
   {
     "name": "escaped key names are matched after decoding",
-    "input": { "data": "{\"seller\\u005fuser_id\":\"u-1\",\"ok\":true}" },
-    "expected": { "data": "{\"ok\":true}" }
+    "input": {
+      "data": "{\"seller\\u005fuser_id\":\"u-1\",\"ok\":true}"
+    },
+    "expected": {
+      "data": "{\"ok\":true}"
+    }
   },
   {
     "name": "embedded JSON without redacted members keeps its formatting",
@@ -132,7 +265,7 @@
     "input": {
       "identity": "{\"principal_scope_id\": \"ps1_x\", ",
       "escaped": "{\"seller\\u005fuser_id\":\"u-1\", ",
-      "doubleEscaped": "{\"wrapped\":\"{\\\"caller\\\\u005fservice_id\\\":\\\"svc\\\", \"}",
+      "doubleEscaped": "{\"wrapped\":\"{\\\"caller\\\\u005fservice_id\\\":\\\"svc-1\\\", \"}",
       "header": "{\"headers\":{\"authorization\":\"Bearer secret\"},",
       "trailing": "{\"seller_user_id\":\"u-1\"} tail"
     },
@@ -141,7 +274,7 @@
       "escaped": "[redacted]",
       "doubleEscaped": "{\"wrapped\":\"[redacted]\"}",
       "header": "[redacted]",
-      "trailing": "[redacted]"
+      "trailing": "{} tail"
     }
   },
   {
@@ -172,15 +305,19 @@
         "Accept": "*/*"
       }
     },
-    "expected": { "headers": { "Accept": "*/*" } }
+    "expected": {
+      "headers": {
+        "Accept": "*/*"
+      }
+    }
   },
   {
     "name": "unparseable text with unusual whitespace around the key separator is hidden",
     "input": {
-      "noBreakSpace": "{\"headers\"\u00a0:{\"X-OpenLinker-Token\":\"secret\"}}",
+      "noBreakSpace": "{\"headers\" :{\"X-OpenLinker-Token\":\"secret\"}}",
       "verticalTab": "{\"headers\"\u000b:{\"X-OpenLinker-Token\"\u000b:\"secret\"}}",
-      "byteOrderMark": "{\"headers\"\ufeff:{\"Cookie\"\ufeff:\"secret\"}}",
-      "lineSeparator": "{\"origin\"\u2028:\u2028\"203.0.113.7\"}"
+      "byteOrderMark": "{\"headers\"﻿:{\"Cookie\"﻿:\"secret\"}}",
+      "lineSeparator": "{\"origin\" : \"203.0.113.7\"}"
     },
     "expected": {
       "noBreakSpace": "[redacted]",
@@ -242,7 +379,7 @@
     "name": "long address lists in origin are removed",
     "input": {
       "wide": {
-        "origin": "2001:0db8:1234:1234::1,\u30002001:0db8:1234:1234::1,\u30002001:0db8:1234:1234::1,\u30002001:0db8:1234:1234::1,\u30002001:0db8:1234:1234::1,\u30002001:0db8:1234:1234::1,\u30002001:0db8:1234:1234::1,\u30002001:0db8:1234:1234::1,\u30002001:0db8:1234:1234::1,\u30002001:0db8:1234:1234::1,\u30002001:0db8:1234:1234::1,\u30002001:0db8:1234:1234::1,\u30002001:0db8:1234:1234::1,\u30002001:0db8:1234:1234::1,\u30002001:0db8:1234:1234::1,\u30002001:0db8:1234:1234::1,\u30002001:0db8:1234:1234::1,\u30002001:0db8:1234:1234::1,\u30002001:0db8:1234:1234::1,\u30002001:0db8:1234:1234::1"
+        "origin": "2001:0db8:1234:1234::1,　2001:0db8:1234:1234::1,　2001:0db8:1234:1234::1,　2001:0db8:1234:1234::1,　2001:0db8:1234:1234::1,　2001:0db8:1234:1234::1,　2001:0db8:1234:1234::1,　2001:0db8:1234:1234::1,　2001:0db8:1234:1234::1,　2001:0db8:1234:1234::1,　2001:0db8:1234:1234::1,　2001:0db8:1234:1234::1,　2001:0db8:1234:1234::1,　2001:0db8:1234:1234::1,　2001:0db8:1234:1234::1,　2001:0db8:1234:1234::1,　2001:0db8:1234:1234::1,　2001:0db8:1234:1234::1,　2001:0db8:1234:1234::1,　2001:0db8:1234:1234::1"
       },
       "long": {
         "origin": "203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7, 203.0.113.7"
@@ -282,7 +419,7 @@
       "inspect": "{ headers: { 'X-OpenLinker-Token': 'secret' }, origin: '203.0.113.7' }",
       "raw": "POST / HTTP/1.1\nX-OpenLinker-Token: Bearer secret\nX-Forwarded-For: 203.0.113.7, 10.0.0.1\nAccept: */*",
       "escaped": "body {\\\"seller_user_id\\\":\\\"u-1\\\",\\\"n\\\":1}",
-      "assign": "bad seller_user_id=42 and caller_service_id: svc",
+      "assign": "bad seller_user_id=42 and caller_service_id: svc-1",
       "bracket": "[INFO] X-OpenLinker-Token: secret",
       "many": "origin=203.0.113.7;origin=Shanghai;origin=10.0.0.1",
       "addresses": "from {\"X-Forwarded-For\":[\"203.0.113.7\",\"10.0.0.1\"]}"
@@ -339,14 +476,14 @@
         "origin": "203.0.113.7..."
       },
       "ellipsis": {
-        "origin": "203.0.113.7, 2001:db8::1, 198\u2026"
+        "origin": "203.0.113.7, 2001:db8::1, 198…"
       },
-      "raw": "{\"origin\":\"203.0.113.7\u2026",
+      "raw": "{\"origin\":\"203.0.113.7…",
       "only": {
         "origin": "203.0."
       },
       "mixed": {
-        "origin": "203.0.113.7, Shanghai\u2026"
+        "origin": "203.0.113.7, Shanghai…"
       },
       "order": {
         "origin": "203., 10.0.0.1"
@@ -364,7 +501,7 @@
         "origin": "203.0."
       },
       "mixed": {
-        "origin": "203.0.113.7, Shanghai\u2026"
+        "origin": "203.0.113.7, Shanghai…"
       },
       "order": {
         "origin": "203., 10.0.0.1"
@@ -372,6 +509,425 @@
       "letters": {
         "origin": "203.0.113.7, cafe"
       }
+    }
+  },
+  {
+    "name": "a header container given as text or a list is filtered like an object",
+    "input": {
+      "json": {
+        "headers": "{\"X-OpenLinker-Token\":\"secret\",\"Accept\":\"*/*\"}"
+      },
+      "nested": "{\"request_headers\":\"{\\\"Cookie\\\":\\\"sid=1\\\",\\\"Accept\\\":\\\"*/*\\\"}\"}",
+      "cut": {
+        "headers": "{\"authorization\":\"Basic secret\","
+      },
+      "lines": {
+        "headers": "Authorization: Bearer secret\r\nCookie: sid=1; b=2\r\nAccept: */*"
+      },
+      "list": {
+        "headers": [
+          {
+            "Cookie": "sid=1"
+          },
+          {
+            "Accept": "*/*"
+          }
+        ]
+      },
+      "columns": {
+        "headers": [
+          "name",
+          "price"
+        ]
+      }
+    },
+    "expected": {
+      "json": {
+        "headers": "{\"Accept\":\"*/*\"}"
+      },
+      "nested": "{\"request_headers\":\"{\\\"Accept\\\":\\\"*/*\\\"}\"}",
+      "cut": {
+        "headers": "[redacted]"
+      },
+      "lines": {
+        "headers": "Authorization: [redacted]\r\nCookie: [redacted]\r\nAccept: */*"
+      },
+      "list": {
+        "headers": [
+          {},
+          {
+            "Accept": "*/*"
+          }
+        ]
+      },
+      "columns": {
+        "headers": [
+          "name",
+          "price"
+        ]
+      }
+    }
+  },
+  {
+    "name": "raw header lines are masked to the end of the line, also when the line breaks are escaped",
+    "input": {
+      "escaped": "request=\"POST / HTTP/1.1\\r\\nX-OpenLinker-Token: Token sk_secret\\r\\nX-Real-IP: 2001:db8::\\r\\nAccept: */*\"",
+      "scheme": "X-OpenLinker-Token: Token sk_secret\nAccept: */*",
+      "curl": "curl -H 'X-OpenLinker-Token: Token sk_secret' https://a.example",
+      "line": "Forwarded: for=203.0.113.7;proto=https, for=\"[2001:db8::1]:80\"\nAccept: */*",
+      "dumped": "x \"forwarded\":\"for=203.0.113.7\" y",
+      "prose": "The parcel was forwarded: for John"
+    },
+    "expected": {
+      "escaped": "request=\"POST / HTTP/1.1\\r\\nX-OpenLinker-Token: [redacted]\\r\\nX-Real-IP: [redacted]\\r\\nAccept: */*\"",
+      "scheme": "X-OpenLinker-Token: [redacted]\nAccept: */*",
+      "curl": "curl -H 'X-OpenLinker-Token: [redacted]' https://a.example",
+      "line": "Forwarded: [redacted]\nAccept: */*",
+      "dumped": "x \"forwarded\":\"[redacted]\" y",
+      "prose": "The parcel was forwarded: for John"
+    }
+  },
+  {
+    "name": "Go value dumps are masked completely",
+    "input": {
+      "syntax": "http.Header{\"X-Openlinker-Token\":[]string{\"secret\",\"second\"}, \"X-Forwarded-For\":[]string{\"203.0.113.7\"}, \"Accept\":[]string{\"*/*\"}}",
+      "any": "map[string]interface {}{\"seller_user_id\":\"u-1\", \"x-real-ip\":[]interface {}{\"203.0.113.7\"}}",
+      "plain": "map[Accept:[*/*] X-Openlinker-Token:[Token sk_secret] X-Real-Ip:[203.0.113.7]]",
+      "container": "{\"headers\":http.Header{\"Cookie\":[]string{\"sid=1\"}}} \"Cookie\": \"oatmeal\""
+    },
+    "expected": {
+      "syntax": "http.Header{\"X-Openlinker-Token\":[redacted], \"X-Forwarded-For\":[redacted], \"Accept\":[]string{\"*/*\"}}",
+      "any": "map[string]interface {}{\"seller_user_id\":\"[redacted]\", \"x-real-ip\":[redacted]}",
+      "plain": "map[Accept:[*/*] X-Openlinker-Token:[redacted] X-Real-Ip:[redacted]]",
+      "container": "[redacted]"
+    }
+  },
+  {
+    "name": "a report next to an echoed fragment is kept",
+    "input": {
+      "log": "[INFO] request={\"origin\":\"203.0.113.7\"}\nReport: done",
+      "dated": "[2026-12-25 10:00:00] {\"seller_user_id\":\"u-1\"}\nReport: done",
+      "after": "{\"origin\":\"203.0.113.7\",\"code\":1}\nReport: done",
+      "lines": "{\"origin\":\"203.0.113.7\",\"n\":1.50}\n{\"seller_user_id\":\"u-1\",\"n\":2}\n{\"n\":3}",
+      "note": "[1] see \"headers\""
+    },
+    "expected": {
+      "log": "[INFO] request={\"origin\":\"[redacted]\"}\nReport: done",
+      "dated": "[2026-12-25 10:00:00] {\"seller_user_id\":\"[redacted]\"}\nReport: done",
+      "after": "{\"code\":1}\nReport: done",
+      "lines": "{\"n\":1.50}\n{\"n\":2}\n{\"n\":3}",
+      "note": "[1] see \"headers\""
+    }
+  },
+  {
+    "name": "generic credential headers are masked only inside the quoted headers object",
+    "input": {
+      "tutorial": "Send {\"headers\":{\"Accept\":\"*/*\"}} first.\nfetch(url, { headers: { \"Authorization\": \"Bearer \" + token } })",
+      "echo": "got {\"headers\":{\"Authorization\":\"Bearer x\",\"nested\":{\"a\":1},\"Cookie\":\"b\"},\"cookie\":\"oatmeal\"} ok"
+    },
+    "expected": {
+      "tutorial": "Send {\"headers\":{\"Accept\":\"*/*\"}} first.\nfetch(url, { headers: { \"Authorization\": \"Bearer \" + token } })",
+      "echo": "got {\"headers\":{\"Authorization\":\"[redacted]\",\"nested\":{\"a\":1},\"Cookie\":\"[redacted]\"},\"cookie\":\"oatmeal\"} ok"
+    }
+  },
+  {
+    "name": "a flat copy of the request headers loses the platform token and source addresses",
+    "input": {
+      "echo": {
+        "X-OpenLinker-Token": "secret",
+        "X-Forwarded-For": "203.0.113.7, 10.0.0.1",
+        "X-Real-Ip": [
+          "203.0.113.7"
+        ],
+        "Forwarded": "for=203.0.113.7;proto=https",
+        "X-Envoy-External-Address": "203.0.113.7:43210",
+        "Host": "app.example"
+      },
+      "text": "{\"x-openlinker-token\":\"secret\",\"cf-connecting-ip\":\"203.0.113.7\",\"n\":1.5}",
+      "cut": "{\"X-OpenLinker-Token\":\"secret\",",
+      "cutAddress": "{\"X-Forwarded-For\":[\"203.0.113.7\",",
+      "business": {
+        "forwarded": "to John",
+        "x-real-ip": "unknown",
+        "origin": [
+          "Shanghai"
+        ],
+        "true-client-ip": []
+      }
+    },
+    "expected": {
+      "echo": {
+        "Host": "app.example"
+      },
+      "text": "{\"n\":1.5}",
+      "cut": "{\"X-OpenLinker-Token\":\"[redacted]\",",
+      "cutAddress": "[redacted]",
+      "business": {
+        "forwarded": "to John",
+        "x-real-ip": "unknown",
+        "origin": [
+          "Shanghai"
+        ],
+        "true-client-ip": []
+      }
+    }
+  },
+  {
+    "name": "byte strings, header lists and address lists inside prose are masked completely",
+    "input": {
+      "bytes": "headers={b'x-openlinker-token': b'demo', b'accept': b'*/*'}",
+      "lines": "INFO {\"headers\":[\"Authorization: Bearer demo\",\"Cookie: sid=demo; b=2\",\"Accept: */*\"],\"note\":\"Cookie: oatmeal\"}",
+      "escapedLines": "body {\\\"headers\\\":[\\\"Authorization: Bearer demo\\\",\\\"Accept: */*\\\"]}",
+      "go": "map[X-Forwarded-For:[203.0.113.7 198.51.100.9] Accept:[*/*]]",
+      "port": "X-Forwarded-For: 203.0.113.7:43210\nX-Real-IP: \"[2001:db8:1:2:3:4:5:6]:443\"\nAccept: */*"
+    },
+    "expected": {
+      "bytes": "headers={b'x-openlinker-token': b'[redacted]', b'accept': b'*/*'}",
+      "lines": "INFO {\"headers\":[\"Authorization: [redacted]\",\"Cookie: [redacted]\",\"Accept: */*\"],\"note\":\"Cookie: oatmeal\"}",
+      "escapedLines": "body {\\\"headers\\\":[\\\"Authorization: [redacted]\\\",\\\"Accept: */*\\\"]}",
+      "go": "map[X-Forwarded-For:[redacted] Accept:[*/*]]",
+      "port": "X-Forwarded-For: [redacted]\nX-Real-IP: \"[redacted]\"\nAccept: */*"
+    }
+  },
+  {
+    "name": "code, SQL and links that only look like echoed values stay",
+    "input": {
+      "cast": "SELECT seller_user_id::text FROM services WHERE seller_user_id = $1 AND s.seller_user_id = u.id",
+      "placeholder": "seller_user_id = ? OR seller_user_id=%s OR seller_user_id=:seller",
+      "types": "type Service = { seller_user_id: string; caller_service_id: number | null }",
+      "example": "\"headers\": {\"Accept\":\"*/*\"}\nfetch(url, { headers: { \"Authorization\": \"Bearer \" + token } })",
+      "assign": "request: X-OpenLinker-Token=demo Host=app.example url=https://example.com",
+      "scheme": "X-OpenLinker-Token=Token sk_secret Host=app.example",
+      "link": "https://app.example/?origin=127.0.0.1.nip.io",
+      "spaced": "seller_user_id = 42"
+    },
+    "expected": {
+      "cast": "SELECT seller_user_id::text FROM services WHERE seller_user_id = $1 AND s.seller_user_id = u.id",
+      "placeholder": "seller_user_id = ? OR seller_user_id=%s OR seller_user_id=:seller",
+      "types": "type Service = { seller_user_id: string; caller_service_id: number | null }",
+      "example": "\"headers\": {\"Accept\":\"*/*\"}\nfetch(url, { headers: { \"Authorization\": \"Bearer \" + token } })",
+      "assign": "request: X-OpenLinker-Token=[redacted] Host=app.example url=https://example.com",
+      "scheme": "X-OpenLinker-Token=[redacted] Host=app.example",
+      "link": "https://app.example/?origin=127.0.0.1.nip.io",
+      "spaced": "seller_user_id = [redacted]"
+    }
+  },
+  {
+    "name": "identity names in SQL, data dictionaries and code stay",
+    "input": {
+      "join": "SELECT 1 WHERE seller_user_id = buyer_user_id AND caller_service_id = b.id",
+      "csv": "\"column\",\"data_type\"\n\"seller_user_id\",\"uuid\"\n\"total\",\"decimal\"",
+      "literal": "createOrder({ seller_user_id: user.id, caller_service_id: serviceId, principal_scope_id: scopeOf(user) })",
+      "keyword": "create_order(seller_user_id=user_id)"
+    },
+    "expected": {
+      "join": "SELECT 1 WHERE seller_user_id = buyer_user_id AND caller_service_id = b.id",
+      "csv": "\"column\",\"data_type\"\n\"seller_user_id\",\"uuid\"\n\"total\",\"decimal\"",
+      "literal": "createOrder({ seller_user_id: user.id, caller_service_id: serviceId, principal_scope_id: scopeOf(user) })",
+      "keyword": "create_order(seller_user_id=user_id)"
+    }
+  },
+  {
+    "name": "an identity value in a link or sentence ends where the value ends",
+    "input": {
+      "link": "https://shop.example/export?seller_user_id=42&format=csv#orders",
+      "sentence": "seller_user_id=42，订单已创建。",
+      "dotted": "caller_service_id: gateway-v2. Done",
+      "cut": "{\"seller_user_id\":\"u-1\",\"note\":\""
+    },
+    "expected": {
+      "link": "https://shop.example/export?seller_user_id=[redacted]&format=csv#orders",
+      "sentence": "seller_user_id=[redacted]，订单已创建。",
+      "dotted": "caller_service_id: [redacted]. Done",
+      "cut": "[redacted]"
+    }
+  },
+  {
+    "name": "Forwarded is removed outside headers only when it names an address",
+    "input": {
+      "route": {
+        "forwarded": "host=shop.example;proto=https"
+      },
+      "hidden": {
+        "forwarded": "for=_hidden, for=unknown"
+      },
+      "v4": {
+        "forwarded": "proto=https;for=203.0.113.7"
+      },
+      "v6": {
+        "forwarded": "for=\"[2001:db8::1]:80\""
+      },
+      "by": {
+        "forwarded": "by=10.0.0.1"
+      },
+      "text": "Forwarded: host=shop.example;proto=https\nForwarded: proto=https;for=203.0.113.7:80"
+    },
+    "expected": {
+      "route": {
+        "forwarded": "host=shop.example;proto=https"
+      },
+      "hidden": {
+        "forwarded": "for=_hidden, for=unknown"
+      },
+      "v4": {},
+      "v6": {},
+      "by": {},
+      "text": "Forwarded: host=shop.example;proto=https\nForwarded: [redacted]"
+    }
+  },
+  {
+    "name": "CGI spellings of request headers are matched like the headers themselves",
+    "input": {
+      "environ": {
+        "HTTP_X_OPENLINKER_TOKEN": "tok-9f",
+        "HTTP_AUTHORIZATION": "Bearer sk_1",
+        "HTTP_X_FORWARDED_FOR": "203.0.113.7",
+        "HTTP_HOST": "a.example",
+        "HTTP_ACCEPT": "*/*"
+      },
+      "log": "{'HTTP_X_OPENLINKER_TOKEN': 'tok-9f', 'HTTP_COOKIE': 'sid=1', 'HTTP_HOST': 'a.example'}",
+      "htaccess": "RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]"
+    },
+    "expected": {
+      "environ": {
+        "HTTP_HOST": "a.example",
+        "HTTP_ACCEPT": "*/*"
+      },
+      "log": "{'HTTP_X_OPENLINKER_TOKEN': '[redacted]', 'HTTP_COOKIE': '[redacted]', 'HTTP_HOST': 'a.example'}",
+      "htaccess": "RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]"
+    }
+  },
+  {
+    "name": "headers grouped below a headers container are still headers",
+    "input": {
+      "headers": {
+        "request": {
+          "Authorization": "Bearer sk_1",
+          "Accept": "*/*"
+        }
+      },
+      "body": "{\"headers\":{\"request\":{\"Cookie\":\"sid=1\",\"Accept\":\"*/*\"}}}"
+    },
+    "expected": {
+      "headers": {
+        "request": {
+          "Accept": "*/*"
+        }
+      },
+      "body": "{\"headers\":{\"request\":{\"Accept\":\"*/*\"}}}"
+    }
+  },
+  {
+    "name": "a quoted header line is masked up to its own closing quote",
+    "input": {
+      "log": "INFO {\"headers\":[\"Cookie: sid=\\\"abc123\\\"; a='b'\",\"Accept: */*\"]}",
+      "nested": "INFO \"{\\\"headers\\\":[\\\"Cookie: sid=\\\\\\\"abc123\\\\\\\"\\\",\\\"Accept: */*\\\"]}\""
+    },
+    "expected": {
+      "log": "INFO {\"headers\":[\"Cookie: [redacted]\",\"Accept: */*\"]}",
+      "nested": "INFO \"{\\\"headers\\\":[\\\"Cookie: [redacted]\\\",\\\"Accept: */*\\\"]}\""
+    }
+  },
+  {
+    "name": "Forwarded lists and bracketed addresses are matched as a whole",
+    "input": {
+      "a": {
+        "Forwarded": [
+          "for=unknown",
+          "for=203.0.113.7"
+        ],
+        "x": 1
+      },
+      "b": {
+        "Forwarded": [
+          "host=a.example"
+        ]
+      },
+      "line": "X-Forwarded-For: [2001:db8::1]:443, 203.0.113.7\nAccept: */*"
+    },
+    "expected": {
+      "a": {
+        "x": 1
+      },
+      "b": {
+        "Forwarded": [
+          "host=a.example"
+        ]
+      },
+      "line": "X-Forwarded-For: [redacted]\nAccept: */*"
+    }
+  },
+  {
+    "name": "an unquoted command line argument ends at the next space",
+    "input": {
+      "cmd": "curl -H X-OpenLinker-Token:$TOKEN https://app.example",
+      "log": "sent X-OpenLinker-Token: Token tok 9f\nok"
+    },
+    "expected": {
+      "cmd": "curl -H X-OpenLinker-Token:[redacted] https://app.example",
+      "log": "sent X-OpenLinker-Token: [redacted]\nok"
+    }
+  },
+  {
+    "name": "identity fields used as columns, expressions or schema properties stay",
+    "input": {
+      "csv": "\"column\",\"expression\"\n\"cast\",\"seller_user_id::text\"",
+      "sql": "SELECT * FROM orders WHERE \"seller_user_id\" = \"buyer_user_id\"",
+      "js": "{ seller_user_id: user?.id }",
+      "yaml": "properties:\n  seller_user_id:\n    type: string\n  X-OpenLinker-Token:\n    type: string",
+      "go": "seller_user_id: int64, caller_service_id: gateway",
+      "log": "seller_user_id=\"e5aec589\" caller_service_id=openlinker-cloud"
+    },
+    "expected": {
+      "csv": "\"column\",\"expression\"\n\"cast\",\"seller_user_id::text\"",
+      "sql": "SELECT * FROM orders WHERE \"seller_user_id\" = \"buyer_user_id\"",
+      "js": "{ seller_user_id: user?.id }",
+      "yaml": "properties:\n  seller_user_id:\n    type: string\n  X-OpenLinker-Token:\n    type: string",
+      "go": "seller_user_id: int64, caller_service_id: gateway",
+      "log": "seller_user_id=\"[redacted]\" caller_service_id=[redacted]"
+    }
+  },
+  {
+    "name": "CGI remote addresses and PHP print_r dumps are masked",
+    "input": {
+      "environ": {
+        "REMOTE_ADDR": "203.0.113.7",
+        "REMOTE_PORT": "443"
+      },
+      "access_log": {
+        "remote_addr": "203.0.113.7",
+        "status": 200
+      },
+      "print_r": "Array\n(\n    [HTTP_X_OPENLINKER_TOKEN] => sk example\n    [HTTP_COOKIE] => a=1; b=2\n    [HTTP_HOST] => a.example\n    [REMOTE_ADDR] => 203.0.113.7\n    [seller_user_id] => u-1\n)",
+      "code": "os.environ['HTTP_AUTHORIZATION'] = token"
+    },
+    "expected": {
+      "environ": {
+        "REMOTE_PORT": "443"
+      },
+      "access_log": {
+        "remote_addr": "203.0.113.7",
+        "status": 200
+      },
+      "print_r": "Array\n(\n    [HTTP_X_OPENLINKER_TOKEN] => [redacted]\n    [HTTP_COOKIE] => [redacted]\n    [HTTP_HOST] => a.example\n    [REMOTE_ADDR] => [redacted]\n    [seller_user_id] => [redacted]\n)",
+      "code": "os.environ['HTTP_AUTHORIZATION'] = token"
+    }
+  },
+  {
+    "name": "quoted header values are masked to their own closing quote at every escape level",
+    "input": {
+      "list": {
+        "headers": "['Cookie: theme=dark; session=abc123', 'Accept: */*']"
+      },
+      "logged": "got \"body={\\\"headers\\\": {\\\"Cookie\\\": \\\"sid=\\\\\\\"abc123\\\\\\\"; b=2\\\", \\\"Accept\\\": \\\"*/*\\\"}}\"",
+      "go": "map[X-Forwarded-For:[[2001:db8::1]:443] X-Real-Ip:[[2001:db8::1]:443 203.0.113.7] Accept:[*/*]]"
+    },
+    "expected": {
+      "list": {
+        "headers": "['Cookie: [redacted]', 'Accept: */*']"
+      },
+      "logged": "got \"body={\\\"headers\\\": {\\\"Cookie\\\": \\\"[redacted]\\\", \\\"Accept\\\": \\\"*/*\\\"}}\"",
+      "go": "map[X-Forwarded-For:[redacted] X-Real-Ip:[redacted] Accept:[*/*]]"
     }
   }
 ]

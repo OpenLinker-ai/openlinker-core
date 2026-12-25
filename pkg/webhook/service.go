@@ -875,7 +875,9 @@ func (s *Service) forgetTaskCallbackRunMisses(runID uuid.UUID) {
 func (s *Service) enqueueTaskCallbackDelivery(ctx context.Context, sub db.TaskCallbackSubscription, event db.RunEvent) error {
 	projected, err := projectedTaskCallbackPayload(ctx, s.queries, sub, event)
 	if err != nil {
-		return err
+		// 投递行保留原文，每次发送前都会重新过滤；暂时查不到 Agent 不能丢掉这次回调。
+		log.Warn().Err(err).Str("subscription_id", sub.ID.String()).Msg("webhook.enqueueTaskCallbackDelivery: stored for retry")
+		projected = taskCallbackPayload(sub, event)
 	}
 	payload := s.visibleTaskCallbackPayload(projected)
 	payloadBytes, err := json.Marshal(payload)

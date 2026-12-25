@@ -477,21 +477,36 @@ WHERE singleton
 RETURNING state, reason, changed_by, changed_at;
 
 -- name: ListForeignWorkflowSources :many
--- Outputs of earlier steps in the same Workflow Run whose Agent does not
--- belong to the viewer. The Workflow Run named in request_metadata counts only
--- when a step or launch confirms the Run. Replays follow their original Run,
--- and pre-v2 Runs carry no metadata, so their step decides.
-WITH RECURSIVE lineage AS (
-    SELECT id, user_id, replay_of_run_id, idempotency_key_hash, request_metadata, runtime_contract_id, started_at
+-- Outputs a Run may have received from Agents that do not belong to the viewer:
+-- earlier steps of the same Workflow Run, and earlier turns of the same
+-- conversation, whose messages Core passes on as history (from_history). The
+-- Workflow Run named in request_metadata counts only when a step or launch
+-- confirms the Run. Replays follow their original Run, and pre-v2 Runs carry no
+-- metadata, so their step decides. The conversation limit equals
+-- maxConversationHistoryRuns.
+WITH RECURSIVE conversation AS (
+    SELECT earlier.run_id
+    FROM a2a_context_mappings turn
+    JOIN a2a_context_mappings earlier
+      ON earlier.user_id = turn.user_id
+     AND earlier.root_context_id = turn.root_context_id
+     AND (earlier.created_at, earlier.run_id) < (turn.created_at, turn.run_id)
+    WHERE turn.run_id = $1
+    ORDER BY earlier.created_at DESC, earlier.run_id DESC
+    LIMIT 50
+), lineage AS (
+    SELECT id, user_id, replay_of_run_id, idempotency_key_hash, request_metadata, runtime_contract_id, started_at,
+           runs.id <> $1 AS from_history
     FROM runs
-    WHERE runs.id = $1
+    WHERE runs.id = ANY(ARRAY(SELECT run_id FROM conversation) || $1::uuid)
     UNION
     SELECT origin.id, origin.user_id, origin.replay_of_run_id, origin.idempotency_key_hash,
-           origin.request_metadata, origin.runtime_contract_id, origin.started_at
+           origin.request_metadata, origin.runtime_contract_id, origin.started_at, lineage.from_history
     FROM lineage
     JOIN runs origin ON origin.id = lineage.replay_of_run_id AND origin.user_id = lineage.user_id
 ), candidate AS (
-    SELECT lineage.id AS run_id, lineage.idempotency_key_hash, lineage.started_at, workflow_run.id AS workflow_run_id
+    SELECT lineage.id AS run_id, lineage.idempotency_key_hash, lineage.started_at, lineage.from_history,
+           workflow_run.id AS workflow_run_id
     FROM lineage
     JOIN workflow_runs workflow_run
       ON workflow_run.user_id = lineage.user_id
@@ -500,30 +515,43 @@ WITH RECURSIVE lineage AS (
          THEN (lineage.request_metadata->>'workflow_run_id')::uuid
      END
     UNION
-    SELECT lineage.id, lineage.idempotency_key_hash, lineage.started_at, workflow_run.id
+    SELECT lineage.id, lineage.idempotency_key_hash, lineage.started_at, lineage.from_history, workflow_run.id
     FROM lineage
     JOIN workflow_runs workflow_run
       ON workflow_run.user_id = lineage.user_id
      AND workflow_run.created_at <= lineage.started_at
     WHERE lineage.runtime_contract_id = 'legacy.pre-v2'
 ), member AS (
-    SELECT candidate.run_id, candidate.started_at, candidate.workflow_run_id
+    SELECT candidate.run_id, candidate.workflow_run_id, candidate.from_history,
+           COALESCE(own_step.started_at, launched_step.started_at, candidate.started_at) AS started_at
     FROM candidate
-    WHERE EXISTS (
-        SELECT 1 FROM workflow_run_steps own_step
-        WHERE own_step.workflow_run_id = candidate.workflow_run_id AND own_step.run_id = candidate.run_id
-    ) OR EXISTS (
-        SELECT 1 FROM workflow_step_launches launch
+    LEFT JOIN LATERAL (
+        SELECT step.id, step.started_at FROM workflow_run_steps step
+        WHERE step.workflow_run_id = candidate.workflow_run_id AND step.run_id = candidate.run_id
+        ORDER BY step.attempt DESC LIMIT 1
+    ) own_step ON true
+    LEFT JOIN LATERAL (
+        SELECT launch.workflow_node_id, step.started_at
+        FROM workflow_step_launches launch
+        LEFT JOIN workflow_run_steps step ON step.id = launch.workflow_run_step_id
         WHERE launch.workflow_run_id = candidate.workflow_run_id
           AND (launch.run_id = candidate.run_id OR launch.idempotency_key_hash = candidate.idempotency_key_hash)
-    )
+        ORDER BY launch.attempt DESC LIMIT 1
+    ) launched_step ON true
+    WHERE own_step.id IS NOT NULL OR launched_step.workflow_node_id IS NOT NULL
+), source AS (
+    SELECT step.agent_id, step.output, member.from_history
+    FROM member
+    JOIN workflow_run_steps step ON step.workflow_run_id = member.workflow_run_id
+    WHERE step.run_id IS DISTINCT FROM member.run_id
+      AND step.output IS NOT NULL
+      AND step.finished_at <= member.started_at
+    UNION ALL
+    SELECT earlier.agent_id, COALESCE(earlier.output, '{}'::jsonb), true
+    FROM conversation
+    JOIN runs earlier ON earlier.id = conversation.run_id
 )
-SELECT agent.endpoint_auth_header, step.output
-FROM member
-JOIN workflow_run_steps step ON step.workflow_run_id = member.workflow_run_id
-LEFT JOIN agents agent ON agent.id = step.agent_id
-WHERE step.run_id IS DISTINCT FROM member.run_id
-  AND step.output IS NOT NULL
-  AND step.finished_at <= member.started_at
-  AND agent.creator_id IS DISTINCT FROM $2::uuid
-ORDER BY step.sequence, step.attempt, step.id;
+SELECT agent.endpoint_auth_header, source.output, source.from_history
+FROM source
+LEFT JOIN agents agent ON agent.id = source.agent_id
+WHERE agent.creator_id IS DISTINCT FROM $2::uuid;

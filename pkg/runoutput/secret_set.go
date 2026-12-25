@@ -16,7 +16,6 @@ const (
 	maxSecretEscapeLevels = 3
 	maxSecretBytes        = 16 << 20
 	maxLengthsPerPrefix   = 64
-	maxCutSecretLength    = 8 << 10
 )
 
 type secretSet struct {
@@ -24,7 +23,6 @@ type secretSet struct {
 	exact     map[string]struct{}
 	numbers   map[string]struct{}
 	lengths   map[string][]int
-	sorted    []string
 	bytes     int
 	overflow  bool
 }
@@ -66,7 +64,6 @@ func (s *secretSet) with(values []any) *secretSet {
 	if next.overflow {
 		return &secretSet{overflow: true, numbers: next.numbers}
 	}
-	next.sorted = slices.Sorted(maps.Keys(next.fragments))
 	for _, lengths := range next.lengths {
 		slices.SortFunc(lengths, func(left, right int) int { return right - left })
 	}
@@ -175,34 +172,12 @@ func (s *secretSet) maskFragments(text string) string {
 			break
 		}
 	}
-	if cut, cutEnd := s.cutSecret(text); cut >= 0 {
-		if start < 0 || cut >= end {
-			flush()
-			start = cut
-		}
-		end = max(end, cutEnd)
-	}
 	if start < 0 && copied == 0 {
 		return text
 	}
 	flush()
 	out.WriteString(text[copied:])
 	return out.String()
-}
-
-// cutSecret 找出被存储长度截断、只剩开头的值；太短的残段不处理。
-func (s *secretSet) cutSecret(text string) (int, int) {
-	end := len(strings.TrimRightFunc(text, isTruncationMark))
-	for i := max(0, end-maxCutSecretLength); i+minMaskedSecretLength <= end; i++ {
-		if _, known := s.lengths[text[i:i+secretPrefixLength]]; !known {
-			continue
-		}
-		tail := text[i:end]
-		if index, _ := slices.BinarySearch(s.sorted, tail); index < len(s.sorted) && strings.HasPrefix(s.sorted[index], tail) {
-			return i, end
-		}
-	}
-	return -1, -1
 }
 
 func (s *secretSet) hidesNumber(value any) bool {

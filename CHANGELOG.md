@@ -31,12 +31,20 @@ runtime protocol, and migration contract are declared stable.
   before each send. Stored rows are not rewritten.
 - Workflow Run history search matches output and error text only when every step
   Agent belongs to the caller, so a query can no longer probe hidden values.
-  Search by input, id, status, node and Agent is unchanged.
-- Unparseable JSON text that carries a source IP in `origin` is hidden as a whole.
+  Search by input, id, status, node and Agent is unchanged. Comparing two
+  Workflow Runs reports changes in the filtered content.
+- Values removed from a Run's result or artifacts are also masked in its events,
+  messages and other artifacts. Another creator's output that reaches the
+  viewer's own step through the conversation history is masked in that step's
+  output.
+- The administrator dead-letter list filters error text for the administrator who reads it.
+- Error text stored at its length limit loses its cut-off tail, which could hold
+  part of a credential.
+- Unparseable JSON text that carries a platform value or a source IP is hidden as a whole.
   Prose, logs and object dumps are masked in place instead: the endpoint token
   header, internal identity keys and source IPs everywhere, and generic
-  credential headers next to a quoted `"headers":`. Code samples that only
-  mention `Authorization` or `Cookie` are left alone.
+  credential headers inside a quoted `"headers":` value. Code samples, SQL, type
+  declarations and field lists that only mention these names are left alone.
 - Each Workflow step is filtered against the other creators' steps that finished
   before it started, so later steps do not hide the viewer's earlier output.
 - A2A task lists no longer match `contextId` against the input of Workflow child

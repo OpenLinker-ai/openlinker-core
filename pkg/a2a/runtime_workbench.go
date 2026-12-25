@@ -361,7 +361,7 @@ LIMIT $3`, userID, agentID, runtimeWorkbenchRecentRunLimit)
 			items[i].ErrorCode = &code
 		}
 		if items[i].ErrorMessage != nil {
-			message, _ := projection.Output.Text(*items[i].ErrorMessage)
+			message, _ := projection.Output.StoredError(*items[i].ErrorMessage)
 			items[i].ErrorMessage = &message
 		}
 	}

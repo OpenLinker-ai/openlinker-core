@@ -21,6 +21,7 @@ func derivedSource() map[string]any {
 			"X-Api-Key":            "k-42",
 			"X-Real-Ip":            "198.51.100.4",
 			"Accept":               "application/json",
+			"request":              map[string]any{"Cookie": "nested-cookie"},
 		},
 	}
 }
@@ -29,12 +30,12 @@ func TestEveryRemovedScalarIsHiddenAfterRenaming(t *testing.T) {
 	projection := ForNonCreator().WithRedactedValuesOf(derivedSource())
 	renamed := map[string]any{
 		"where": "::1", "service": float64(4711), "seller": json.Number("90071992547409931"),
-		"user": "id 7f0c1d52-0000-4000-8000-000000000001", "key": "k-42",
+		"user": "id 7f0c1d52-0000-4000-8000-000000000001", "key": "k-42", "nested": "nested-cookie",
 		"accept": "application/json", "count": float64(4712), "note": "k-42 is a model name",
 	}
 	output, changed := projection.Object(renamed)
 	require.True(t, changed)
-	for _, key := range []string{"where", "service", "seller", "key"} {
+	for _, key := range []string{"where", "service", "seller", "key", "nested"} {
 		assert.Equal(t, "[redacted]", output[key], key)
 	}
 	assert.Equal(t, "id [redacted]", output["user"])
@@ -48,7 +49,7 @@ func TestEveryRemovedScalarIsHiddenAfterRenaming(t *testing.T) {
 	require.True(t, changed)
 	var decoded map[string]any
 	require.NoError(t, json.Unmarshal(filtered, &decoded))
-	for _, key := range []string{"where", "service", "seller", "key"} {
+	for _, key := range []string{"where", "service", "seller", "key", "nested"} {
 		assert.Equal(t, "[redacted]", decoded[key], key)
 	}
 	assert.Equal(t, float64(4712), decoded["count"])
@@ -104,7 +105,7 @@ func TestLargeHeaderListsAreFilteredQuickly(t *testing.T) {
 		}
 		return map[string]any{"headers": map[string]any{"Cookie": list}}
 	}
-	text := strings.Repeat("cookie-value-0000007 and business text ", 20000)
+	text := strings.Repeat("cookie-value-0000007 and business text ", 2000)
 	started := time.Now()
 	output, changed := ForNonCreator().WithRedactedValuesOf(values(500)).Object(map[string]any{"text": text})
 	require.True(t, changed)

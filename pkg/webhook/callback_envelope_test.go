@@ -88,3 +88,17 @@ func TestCallbackFilteringKeepsProtocolFields(t *testing.T) {
 	require.NotContains(t, string(sent), "seller.internal")
 	require.NotContains(t, decode(sent), "output_redacted")
 }
+
+func TestStoredA2AContextFollowsTheFilteredBody(t *testing.T) {
+	run := db.Run{ID: uuid.New(), UserID: uuid.New(), AgentID: uuid.New()}
+	subscription := db.TaskCallbackSubscription{ID: uuid.New(), RunID: run.ID, OwnerUserID: run.UserID, Metadata: []byte(`{"openlinker_a2a_stream_response":true}`)}
+	event := db.RunEvent{ID: uuid.New(), RunID: run.ID, EventType: "run.completed", Payload: []byte(`{"context_id":"seller_user_id=usr-1"}`)}
+	stored, err := json.Marshal(taskCallbackPayload(subscription, event))
+	require.NoError(t, err)
+	require.Contains(t, string(stored), "usr-1")
+	sent, err := outboundTaskCallbackPayload(context.Background(), &fakeWebhookQueries{run: run}, db.GetTaskCallbackDeliveryByIDRow{
+		TaskCallbackDelivery: db.TaskCallbackDelivery{Payload: stored}, EventType: event.EventType, OwnerUserID: run.UserID, RunID: run.ID,
+	})
+	require.NoError(t, err)
+	require.NotContains(t, string(sent), "usr-1")
+}
