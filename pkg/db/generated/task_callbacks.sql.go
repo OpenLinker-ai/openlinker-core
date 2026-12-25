@@ -373,7 +373,8 @@ SELECT d.id, d.subscription_id, d.run_event_id, d.payload, d.status,
        d.response_status, d.response_body, d.error_message,
        d.attempt_count, d.next_retry_at, d.delivered_at, d.created_at, d.updated_at,
        d.effect_outbox_id,
-       s.target_url, s.secret, s.auth_scheme, s.auth_credentials, e.event_type
+       s.target_url, s.secret, s.auth_scheme, s.auth_credentials, e.event_type,
+       s.owner_user_id, s.run_id
 FROM task_callback_deliveries d
 JOIN task_callback_subscriptions s ON s.id = d.subscription_id
 JOIN run_events e ON e.id = d.run_event_id
@@ -381,11 +382,13 @@ WHERE d.id = $1`
 
 type GetTaskCallbackDeliveryByIDRow struct {
 	TaskCallbackDelivery
-	TargetURL       string  `db:"target_url" json:"target_url"`
-	Secret          string  `db:"secret" json:"-"`
-	AuthScheme      *string `db:"auth_scheme" json:"auth_scheme,omitempty"`
-	AuthCredentials *string `db:"auth_credentials" json:"-"`
-	EventType       string  `db:"event_type" json:"event_type"`
+	TargetURL       string    `db:"target_url" json:"target_url"`
+	Secret          string    `db:"secret" json:"-"`
+	AuthScheme      *string   `db:"auth_scheme" json:"auth_scheme,omitempty"`
+	AuthCredentials *string   `db:"auth_credentials" json:"-"`
+	EventType       string    `db:"event_type" json:"event_type"`
+	OwnerUserID     uuid.UUID `db:"owner_user_id" json:"-"`
+	RunID           uuid.UUID `db:"run_id" json:"run_id"`
 }
 
 func (q *Queries) GetTaskCallbackDeliveryByID(ctx context.Context, id uuid.UUID) (GetTaskCallbackDeliveryByIDRow, error) {
@@ -411,6 +414,8 @@ func (q *Queries) GetTaskCallbackDeliveryByID(ctx context.Context, id uuid.UUID)
 		&r.AuthScheme,
 		&r.AuthCredentials,
 		&r.EventType,
+		&r.OwnerUserID,
+		&r.RunID,
 	)
 	return r, err
 }

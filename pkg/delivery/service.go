@@ -25,7 +25,7 @@ import (
 	db "github.com/OpenLinker-ai/openlinker-core/pkg/db/generated"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/endpointurl"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/httpx"
-	"github.com/OpenLinker-ai/openlinker-core/pkg/runoutput"
+	runtimepkg "github.com/OpenLinker-ai/openlinker-core/pkg/runtime"
 )
 
 const (
@@ -100,6 +100,7 @@ type Service struct {
 type deliveryEffectQueries interface {
 	GetRunByID(context.Context, uuid.UUID) (db.Run, error)
 	GetAgentByID(context.Context, uuid.UUID) (db.Agent, error)
+	ListForeignWorkflowSources(context.Context, db.ListForeignWorkflowSourcesParams) ([]db.ListForeignWorkflowSourcesRow, error)
 	GetDeliveryTargetByID(context.Context, uuid.UUID) (db.DeliveryTarget, error)
 	CreateRunEffectDelivery(context.Context, db.CreateRunEffectDeliveryParams) (db.RunDelivery, error)
 	GetRunDeliveryByID(context.Context, uuid.UUID) (db.GetRunDeliveryRow, error)
@@ -135,6 +136,7 @@ type deliveryQueries interface {
 	GetDeliveryTargetByIDForUser(context.Context, db.GetDeliveryTargetByIDForUserParams) (db.DeliveryTarget, error)
 	GetDefaultDeliveryTarget(context.Context, uuid.UUID) (db.DeliveryTarget, error)
 	GetAgentByID(context.Context, uuid.UUID) (db.Agent, error)
+	ListForeignWorkflowSources(context.Context, db.ListForeignWorkflowSourcesParams) ([]db.ListForeignWorkflowSourcesRow, error)
 	CreateRunDelivery(context.Context, db.CreateRunDeliveryParams) (db.RunDelivery, error)
 	ListRunDeliveriesByRun(context.Context, uuid.UUID) ([]db.RunDelivery, error)
 	ListRunDeliveriesByUser(context.Context, db.ListRunDeliveriesByUserParams) ([]db.RunDelivery, error)
@@ -515,7 +517,11 @@ func (s *Service) enqueue(ctx context.Context, userID uuid.UUID, run *db.Run, ta
 		log.Error().Err(err).Str("agent_id", run.AgentID.String()).Msg("delivery.enqueue: GetAgentByID")
 		return db.RunDelivery{}, httpx.Internal("查询 Agent 失败")
 	}
-	payload := projectDeliveryPayload(buildPayload(run, agent.Slug, agent.Name, eventType), run.UserID, agent)
+	payload, err := projectDeliveryPayload(ctx, s.queries, buildPayload(run, agent.Slug, agent.Name, eventType), run.UserID, run.ID, run.AgentID)
+	if err != nil {
+		log.Error().Err(err).Str("run_id", run.ID.String()).Msg("delivery.enqueue: projectDeliveryPayload")
+		return db.RunDelivery{}, httpx.Internal("查询 Agent 失败")
+	}
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return db.RunDelivery{}, httpx.Internal("序列化投递 payload 失败")
@@ -573,7 +579,11 @@ func (s *Service) AttemptDelivery(ctx context.Context, deliveryID uuid.UUID) err
 		})
 	}
 
-	statusCode, respBody, attemptErr := s.doDeliver(ctx, row.TargetType, row.TargetURL, *row.TargetSecret, deliveryID, row.Payload)
+	payload, err := outboundDeliveryPayload(ctx, s.queries, row)
+	if err != nil {
+		return err
+	}
+	statusCode, respBody, attemptErr := s.doDeliver(ctx, row.TargetType, row.TargetURL, *row.TargetSecret, deliveryID, payload)
 
 	if attemptErr == nil && statusCode >= 200 && statusCode < 300 {
 		statusPtr := responseStatusPtr(statusCode)
@@ -756,10 +766,58 @@ func buildPayload(run *db.Run, agentSlug, agentName, eventType string) DeliveryP
 }
 
 // 投递目标属于 Run 所有者，不是 Agent 创作者时与读取接口一样过滤。
-func projectDeliveryPayload(payload DeliveryPayload, ownerID uuid.UUID, agent db.Agent) DeliveryPayload {
-	projection := runoutput.ForViewer(ownerID, agent.CreatorID, agent.EndpointAuthHeader)
-	payload.Output, payload.OutputRedacted = projection.Object(payload.Output)
-	return payload
+func projectDeliveryPayload(
+	ctx context.Context,
+	queries runtimepkg.RunProjectionQueries,
+	payload DeliveryPayload,
+	ownerID, runID, agentID uuid.UUID,
+) (DeliveryPayload, error) {
+	projection, err := runtimepkg.RunProjectionForViewer(ctx, queries, ownerID, runID, agentID)
+	if err != nil {
+		return DeliveryPayload{}, err
+	}
+	out, _ := applyDeliveryProjection(projection, payload)
+	return out, nil
+}
+
+func applyDeliveryProjection(projection runtimepkg.RunProjection, payload DeliveryPayload) (DeliveryPayload, bool) {
+	input, inputChanged := projection.Input.Message(payload.Input)
+	output, outputChanged := projection.Output.Object(payload.Output)
+	payload.Input, payload.Output = input, output
+	changed := inputChanged || outputChanged
+	payload.OutputRedacted = payload.OutputRedacted || changed
+	return payload, changed
+}
+
+type storedDeliveryQueries interface {
+	runtimepkg.RunProjectionQueries
+	GetRunByID(context.Context, uuid.UUID) (db.Run, error)
+}
+
+// 旧版本写入的待投递内容未经过滤，发送前按同一规则处理；没有命中时保持原字节，不改写投递行。
+func outboundDeliveryPayload(ctx context.Context, queries storedDeliveryQueries, row db.GetRunDeliveryRow) ([]byte, error) {
+	agentID := uuid.Nil
+	run, err := queries.GetRunByID(ctx, row.RunID)
+	switch {
+	case err == nil:
+		agentID = run.AgentID
+	case !errors.Is(err, pgx.ErrNoRows):
+		return nil, fmt.Errorf("get run for stored delivery: %w", err)
+	}
+	projection, err := runtimepkg.RunProjectionForViewer(ctx, queries, row.UserID, row.RunID, agentID)
+	if err != nil {
+		return nil, err
+	}
+	var payload DeliveryPayload
+	if err := json.Unmarshal(row.Payload, &payload); err != nil {
+		filtered, _ := projection.Output.JSON(row.Payload)
+		return filtered, nil
+	}
+	filtered, changed := applyDeliveryProjection(projection, payload)
+	if !changed {
+		return row.Payload, nil
+	}
+	return json.Marshal(filtered)
 }
 
 func parseTargetConfig(raw []byte) deliveryTargetConfig {

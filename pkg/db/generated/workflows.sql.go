@@ -883,3 +883,50 @@ func (q *Queries) SetWorkflowAdmission(ctx context.Context, arg SetWorkflowAdmis
 	err := row.Scan(&i.State, &i.Reason, &i.ChangedBy, &i.ChangedAt)
 	return i, err
 }
+
+const listForeignWorkflowSources = `-- name: ListForeignWorkflowSources :many
+-- Outputs of earlier steps in the same Workflow Run whose Agent does not
+-- belong to the viewer. A Run outside a Workflow returns no rows.
+SELECT agent.endpoint_auth_header, step.output
+FROM runs run
+JOIN workflow_runs workflow_run
+  ON workflow_run.user_id = run.user_id
+ AND workflow_run.id = CASE
+     WHEN run.request_metadata->>'workflow_run_id' ~ '^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$'
+     THEN (run.request_metadata->>'workflow_run_id')::uuid
+ END
+JOIN workflow_run_steps step ON step.workflow_run_id = workflow_run.id
+LEFT JOIN agents agent ON agent.id = step.agent_id
+WHERE run.id = $1
+  AND step.run_id IS DISTINCT FROM run.id
+  AND step.output IS NOT NULL
+  AND step.finished_at <= run.started_at
+  AND agent.creator_id IS DISTINCT FROM $2::uuid
+ORDER BY step.sequence, step.attempt, step.id`
+
+type ListForeignWorkflowSourcesParams struct {
+	RunID    uuid.UUID `db:"run_id" json:"run_id"`
+	ViewerID uuid.UUID `db:"viewer_id" json:"viewer_id"`
+}
+
+type ListForeignWorkflowSourcesRow struct {
+	EndpointAuthHeader *string `db:"endpoint_auth_header" json:"-"`
+	Output             []byte  `db:"output" json:"output"`
+}
+
+func (q *Queries) ListForeignWorkflowSources(ctx context.Context, arg ListForeignWorkflowSourcesParams) ([]ListForeignWorkflowSourcesRow, error) {
+	rows, err := q.db.Query(ctx, listForeignWorkflowSources, arg.RunID, arg.ViewerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListForeignWorkflowSourcesRow{}
+	for rows.Next() {
+		var i ListForeignWorkflowSourcesRow
+		if err := rows.Scan(&i.EndpointAuthHeader, &i.Output); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	return items, rows.Err()
+}

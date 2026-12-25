@@ -86,12 +86,16 @@ func (s *Service) materializeDefaultDeliveryEffect(
 			code: "DELIVERY_TARGET_UNAVAILABLE", safeMessage: "default delivery target has no endpoint", cause: nil,
 		}
 	}
-	payload, err := json.Marshal(projectDeliveryPayload(buildPayload(
+	projected, err := projectDeliveryPayload(ctx, q, buildPayload(
 		&run,
 		agent.Slug,
 		agent.Name,
 		deliveryEventForRunStatus(run.Status),
-	), run.UserID, agent))
+	), run.UserID, run.ID, run.AgentID)
+	if err != nil {
+		return db.GetRunDeliveryRow{}, err
+	}
+	payload, err := json.Marshal(projected)
 	if err != nil {
 		return db.GetRunDeliveryRow{}, permanentDeliveryEffectError{
 			code: "DELIVERY_PAYLOAD_INVALID", safeMessage: "default delivery payload cannot be encoded", cause: err,
@@ -158,13 +162,19 @@ func (s *Service) attemptDefaultEffectDelivery(
 		)
 	}
 
+	payload, err := outboundDeliveryPayload(ctx, q, row)
+	if err != nil {
+		return runtimepkg.RetryableRunEffectAttempt(
+			"DELIVERY_PAYLOAD_UNAVAILABLE", "default delivery payload cannot be checked", err,
+		)
+	}
 	statusCode, responseBody, attemptErr := s.doDeliver(
 		ctx,
 		row.TargetType,
 		row.TargetURL,
 		*row.TargetSecret,
 		effect.ID,
-		row.Payload,
+		payload,
 	)
 	statusPtr, bodyPtr, errorMessage := deliveryEffectHTTPOutcome(statusCode, responseBody, attemptErr)
 	if attemptErr == nil && statusCode >= http.StatusOK && statusCode < http.StatusMultipleChoices {

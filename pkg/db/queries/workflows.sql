@@ -444,3 +444,22 @@ SET state = $1, reason = $2, changed_by = $3, changed_at = clock_timestamp()
 WHERE singleton
 RETURNING state, reason, changed_by, changed_at;
 
+-- name: ListForeignWorkflowSources :many
+-- Outputs of earlier steps in the same Workflow Run whose Agent does not
+-- belong to the viewer. A Run outside a Workflow returns no rows.
+SELECT agent.endpoint_auth_header, step.output
+FROM runs run
+JOIN workflow_runs workflow_run
+  ON workflow_run.user_id = run.user_id
+ AND workflow_run.id = CASE
+     WHEN run.request_metadata->>'workflow_run_id' ~ '^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$'
+     THEN (run.request_metadata->>'workflow_run_id')::uuid
+ END
+JOIN workflow_run_steps step ON step.workflow_run_id = workflow_run.id
+LEFT JOIN agents agent ON agent.id = step.agent_id
+WHERE run.id = $1
+  AND step.run_id IS DISTINCT FROM run.id
+  AND step.output IS NOT NULL
+  AND step.finished_at <= run.started_at
+  AND agent.creator_id IS DISTINCT FROM $2::uuid
+ORDER BY step.sequence, step.attempt, step.id;

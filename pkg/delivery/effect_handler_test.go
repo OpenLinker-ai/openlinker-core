@@ -157,6 +157,10 @@ func (q *fakeDeliveryEffectQueries) GetAgentByID(context.Context, uuid.UUID) (db
 	return q.agent, nil
 }
 
+func (q *fakeDeliveryEffectQueries) ListForeignWorkflowSources(context.Context, db.ListForeignWorkflowSourcesParams) ([]db.ListForeignWorkflowSourcesRow, error) {
+	return nil, nil
+}
+
 func (q *fakeDeliveryEffectQueries) GetDeliveryTargetByID(context.Context, uuid.UUID) (db.DeliveryTarget, error) {
 	if q.target.ID == uuid.Nil {
 		return db.DeliveryTarget{}, pgx.ErrNoRows
