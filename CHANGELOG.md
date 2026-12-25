@@ -29,6 +29,12 @@ runtime protocol, and migration contract are declared stable.
   Run output and carries `completion_summary_redacted`. Proxy Run reads and
   `POST /proxy/remote-runs` filter `output`, `output_summary`, error fields and
   artifact title, content and file metadata, and carry `output_redacted`.
+  An error from a remote Registry is filtered the same way.
+- Task search and admin task search match `completion_summary` only when the Agent
+  that completed the task belongs to the caller. Search by query, id, status and
+  Agent is unchanged.
+- A filtered delegated output that would exceed the response limit is replaced by
+  `{"output_redacted":true}`.
 - Values removed from another creator's Workflow step are also masked where a
   later step renamed or repeated them: step inputs, the Workflow result, the
   child Run's input, output, events, messages and artifacts, and synchronous
@@ -39,12 +45,20 @@ runtime protocol, and migration contract are declared stable.
   before each send. Stored rows are not rewritten.
 - Workflow Run history search matches output and error text only when every step
   Agent belongs to the caller, so a query can no longer probe hidden values.
-  Search by input, id, status, node and Agent is unchanged.
-- Unparseable JSON text that carries a source IP in `origin` is hidden as a whole.
+  Search by input, id, status, node and Agent is unchanged. Comparing two
+  Workflow Runs reports changes in the filtered content.
+- Values removed from a Run's result or artifacts are also masked in its events,
+  messages and other artifacts. Another creator's output that reaches the
+  viewer's own step through the conversation history is masked in that step's
+  output.
+- The administrator dead-letter list filters error text for the administrator who reads it.
+- Error text stored at its length limit loses its cut-off tail, which could hold
+  part of a credential.
+- Unparseable JSON text that carries a platform value or a source IP is hidden as a whole.
   Prose, logs and object dumps are masked in place instead: the endpoint token
   header, internal identity keys and source IPs everywhere, and generic
-  credential headers next to a quoted `"headers":`. Code samples that only
-  mention `Authorization` or `Cookie` are left alone.
+  credential headers inside a quoted `"headers":` value. Code samples, SQL, type
+  declarations and field lists that only mention these names are left alone.
 - Each Workflow step is filtered against the other creators' steps that finished
   before it started, so later steps do not hide the viewer's earlier output.
 - A2A task lists no longer match `contextId` against the input of Workflow child
@@ -53,6 +67,29 @@ runtime protocol, and migration contract are declared stable.
   failed attempt and is not sent, so it still ends as `failed` after the last try.
   Callback envelopes keep their protocol fields, and A2A callbacks carry
   `metadata.openlinker_output_redacted` when their content was filtered.
+
+### Order isolation status
+
+- Agent Node reports the optional Runtime feature `session_isolation.v1` while
+  it keeps the conversations of different callers apart. Core derives a status
+  from the live Runtime Sessions of an Agent and returns it as
+  `session_isolation` in the owner Agent response, the Runtime workbench, the
+  public Agent detail and the External Execution target validation:
+  `reported` (every live Session reports the feature), `not_reported`,
+  `unknown` (no Node is online) or `not_applicable` (`direct_http` and
+  `mcp_server`). A Workflow is `reported` only when every Agent it uses is.
+  The workbench explains `not_reported` with the diagnostic
+  `runtime_isolation_not_reported`. The feature comes from the seller's Node
+  and Core does not verify it. No migration. A registered Node still cannot
+  change its feature list without a controlled upgrade or a new registration.
+  "Live" follows the rules that already exist: the Agent responses and the
+  target validation read the stored Session state that dispatch uses, the
+  workbench also requires a recent heartbeat. After a Node disappears without
+  a goodbye the workbench therefore shows `unknown` before the other responses
+  do, normally by about a minute. The others follow when the Session is closed,
+  which takes longer while the lease service fails or work piles up. The
+  availability and the isolation in one response come from two queries with the
+  same conditions, not from one snapshot.
 
 ### Agent presence and notifications
 

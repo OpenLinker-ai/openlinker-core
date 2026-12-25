@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 
 	db "github.com/OpenLinker-ai/openlinker-core/pkg/db/generated"
@@ -198,7 +199,18 @@ func TestRuntimeDeadLetterReplayIsAppendOnlyAndIdempotent(t *testing.T) {
 	require.NotEqual(t, createdRunID, second.RunID)
 	require.Equal(t, fixture.identity.RunID.String(), second.ReplayOfRunID)
 
-	deadLetters, err := svc.ListRuntimeDeadLetters(context.Background(), 25, 0)
+	setDeadLetterText(t, pool, fixture.identity.RunID, "refused seller_user_id=usr-1")
+	var creatorID uuid.UUID
+	require.NoError(t, pool.QueryRow(context.Background(), `
+		SELECT a.creator_id FROM agents a JOIN runs r ON r.agent_id = a.id WHERE r.id = $1`, fixture.identity.RunID).Scan(&creatorID))
+	own, err := svc.ListRuntimeDeadLetters(context.Background(), creatorID, 25, 0)
+	require.NoError(t, err)
+	require.Equal(t, "refused seller_user_id=usr-1", own.Items[0].ErrorMessage)
+	deadLetters, err := svc.ListRuntimeDeadLetters(context.Background(), uuid.New(), 25, 0)
+	require.NoError(t, err)
+	for _, text := range []string{deadLetters.Items[0].ErrorMessage, deadLetters.Items[0].ErrorDetail, deadLetters.Items[0].Reason} {
+		require.Equal(t, "refused seller_user_id=[redacted]", text)
+	}
 	require.NoError(t, err)
 	require.Equal(t, int32(1), deadLetters.Total)
 	require.Len(t, deadLetters.Items, 1)
@@ -308,4 +320,21 @@ func TestRuntimeDeadLetterReplayKeepsExplicitContextInput(t *testing.T) {
 	require.Equal(t, "explicit-task", mapping.ProtocolTaskID)
 	require.Equal(t, []string{"explicit-reference"}, mapping.ReferenceTaskIDs)
 	require.Equal(t, "explicit-parent-task", mapping.ParentTaskID)
+}
+
+func setDeadLetterText(t *testing.T, pool *pgxpool.Pool, runID uuid.UUID, text string) {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := pool.Begin(ctx)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback(ctx) }()
+	_, err = tx.Exec(ctx, `SET LOCAL session_replication_role = replica`)
+	require.NoError(t, err)
+	_, err = tx.Exec(ctx, `UPDATE runs SET error_message = $2 WHERE id = $1`, runID, text)
+	require.NoError(t, err)
+	_, err = tx.Exec(ctx, `UPDATE run_dead_letters SET reason_redacted = $2 WHERE run_id = $1`, runID, text)
+	require.NoError(t, err)
+	_, err = tx.Exec(ctx, `UPDATE run_attempts SET error_detail_redacted = $2 WHERE run_id = $1`, runID, text)
+	require.NoError(t, err)
+	require.NoError(t, tx.Commit(ctx))
 }

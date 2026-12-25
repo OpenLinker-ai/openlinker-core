@@ -56,6 +56,54 @@ func TestWorkflowMembershipDecidesUpstreamFiltering(t *testing.T) {
 	t.Run("standalone run naming the workflow run is not a member", func(t *testing.T) {
 		require.False(t, f.projection(t, f.copyRun(t, childID, `{}`)).Input.Active())
 	})
+	t.Run("step that finished after this one started is not a source", func(t *testing.T) {
+		moveFinish := func(offset string) {
+			_, err := f.pool.Exec(ctx, `UPDATE workflow_run_steps SET finished_at = (
+				SELECT own.started_at + $3::interval FROM workflow_run_steps own WHERE own.id = $2) WHERE id = $1`,
+				uuid.MustParse(run.Steps[0].ID), uuid.MustParse(run.Steps[1].ID), offset)
+			require.NoError(t, err)
+		}
+		_, err := f.pool.Exec(ctx, `UPDATE workflow_run_steps SET started_at = started_at - interval '1 second' WHERE id = $1`, uuid.MustParse(run.Steps[1].ID))
+		require.NoError(t, err)
+		moveFinish("1 microsecond")
+		require.False(t, f.projection(t, childID).Input.Active())
+		view, err := f.svc.GetWorkflowRun(ctx, f.buyer, uuid.MustParse(run.ID))
+		require.NoError(t, err)
+		require.Equal(t, derivedSourceIP, view.Steps[1].Input["city"])
+		moveFinish("0")
+		require.True(t, f.projection(t, childID).Input.Active())
+	})
+	t.Run("later turn in the same conversation is filtered", func(t *testing.T) {
+		queries := db.New(f.pool)
+		root := uuid.NewString()
+		attach := func(runID uuid.UUID) {
+			run, err := queries.GetRunByID(ctx, runID)
+			require.NoError(t, err)
+			_, err = queries.UpsertA2AContextMapping(ctx, db.UpsertA2AContextMappingParams{
+				RunID: runID, UserID: f.buyer, AgentID: run.AgentID, ProtocolContextID: root, RootContextID: root, ProtocolTaskID: runID.String(),
+				ReferenceTaskIDs: []string{}, Source: "a2a_protocol",
+			})
+			require.NoError(t, err)
+		}
+		before := f.copyRun(t, childID, `{"request_metadata":{}}`)
+		later := f.copyRun(t, childID, `{"request_metadata":{}}`)
+		require.False(t, f.projection(t, later).Output.Active())
+		attach(before)
+		attach(childID)
+		attach(later)
+		require.False(t, f.projection(t, before).Output.Active())
+		output, changed := f.projection(t, later).Output.Object(map[string]any{"renamed": derivedUpstreamToken, "origin": "192.0.2.10"})
+		require.True(t, changed)
+		require.Equal(t, map[string]any{"renamed": "[redacted]", "origin": "192.0.2.10"}, output)
+
+		direct, err := f.runtime.Run(ctx, f.buyer, &runtimemod.RunRequest{AgentID: f.foreign.String(), Input: map[string]interface{}{}, IdempotencyKey: root}, "")
+		require.NoError(t, err)
+		attach(uuid.MustParse(direct.RunID))
+		next := f.copyRun(t, childID, `{"request_metadata":{}}`)
+		attach(next)
+		output, _ = f.projection(t, next).Output.Object(map[string]any{"renamed": "internal-gateway-key"})
+		require.Equal(t, map[string]any{"renamed": "[redacted]"}, output)
+	})
 	t.Run("replay of a workflow child is filtered", func(t *testing.T) {
 		replay := f.copyRun(t, childID, `{"replay_of_run_id":"`+childID.String()+`"}`)
 		require.True(t, f.projection(t, replay).Input.Active())
@@ -180,6 +228,9 @@ func TestCustomOutputCannotPoseAsTheEngineAggregate(t *testing.T) {
 	}
 	for name, fields := range map[string]map[string]interface{}{
 		"credential as node list": {"terminal_nodes": from("first", "list")},
+		"credential as unknown node": {
+			"terminal_nodes": from("first", "list"), "workflow_outputs": constant(map[string]interface{}{}),
+		},
 		"own node named": {
 			"terminal_nodes": constant([]interface{}{"mine"}), "headers": from("first", "headers"),
 			"renamed": from("first", "headers", "X-Openlinker-Token"), "origin": from("first", "origin"),
@@ -202,4 +253,58 @@ func TestCustomOutputCannotPoseAsTheEngineAggregate(t *testing.T) {
 			require.True(t, run.OutputRedacted)
 		})
 	}
+}
+
+func TestContextFilterSkipsOnlyVerifiedWorkflowChildren(t *testing.T) {
+	f := setupDerivedFixture(t)
+	ctx := context.Background()
+	mapping := workflowInputMapping("topic")
+	fields := mapping["input_mapping"].(map[string]interface{})["fields"].(map[string]interface{})
+	mapping["input_mapping"].(map[string]interface{})["fields"] = map[string]interface{}{"a2a_context_id": fields["topic"]}
+	run, err := f.run(t, []workflow.WorkflowNodeRequest{{Key: "mine", AgentID: f.own, Config: mapping}}, nil)
+	require.NoError(t, err)
+	childID := uuid.MustParse(run.Steps[0].RunID)
+	standalone := f.copyRun(t, childID, `{}`)
+	queries := db.New(f.pool)
+	rows, err := queries.ListRunsByUserAndAgent(ctx, db.ListRunsByUserAndAgentParams{
+		UserID: f.buyer, AgentID: f.own, NoCursor: true, NoStatusFilter: true, NoSinceFilter: true, ContextID: "derived", Limit: 10,
+	})
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.Equal(t, standalone, rows[0].ID)
+	total, err := queries.CountRunsByUserAndAgent(ctx, db.CountRunsByUserAndAgentParams{
+		UserID: f.buyer, AgentID: f.own, NoStatusFilter: true, NoSinceFilter: true, ContextID: "derived",
+	})
+	require.NoError(t, err)
+	require.EqualValues(t, 1, total)
+}
+
+func TestComparisonDoesNotRevealHiddenDifferences(t *testing.T) {
+	f := setupDerivedFixture(t)
+	ctx := context.Background()
+	base, err := f.run(t, []workflow.WorkflowNodeRequest{{Key: "first", AgentID: f.foreign}}, nil)
+	require.NoError(t, err)
+	candidate, err := f.svc.RunWorkflow(ctx, f.buyer, uuid.MustParse(base.WorkflowID), &workflow.RunWorkflowRequest{
+		Input: map[string]interface{}{"topic": "derived"},
+	})
+	require.NoError(t, err)
+	candidateID := uuid.MustParse(candidate.ID)
+	change := func(path, value string) {
+		_, err := f.pool.Exec(ctx, `UPDATE workflow_run_steps SET output = jsonb_set(output, $2::text[], to_jsonb($3::text)) WHERE workflow_run_id = $1`,
+			candidateID, []string{path}, value)
+		require.NoError(t, err)
+		_, err = f.pool.Exec(ctx, `UPDATE workflow_runs SET output = jsonb_set(jsonb_set(output, $2::text[], to_jsonb($4::text)), $3::text[], to_jsonb($4::text)) WHERE id = $1`,
+			candidateID, []string{path}, []string{"workflow_outputs", "first", path}, value)
+		require.NoError(t, err)
+	}
+	change("origin", "198.51.100.9")
+	compared, err := f.svc.CompareWorkflowRuns(ctx, f.buyer, uuid.MustParse(base.ID), candidateID)
+	require.NoError(t, err)
+	require.False(t, compared.OutputChanged)
+	require.False(t, compared.Steps[0].OutputChanged)
+	change("marker", "different")
+	compared, err = f.svc.CompareWorkflowRuns(ctx, f.buyer, uuid.MustParse(base.ID), candidateID)
+	require.NoError(t, err)
+	require.True(t, compared.OutputChanged)
+	require.True(t, compared.Steps[0].OutputChanged)
 }

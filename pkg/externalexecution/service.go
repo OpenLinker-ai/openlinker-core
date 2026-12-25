@@ -46,6 +46,7 @@ type WorkflowTargetValidation struct {
 	UnavailableReason string
 	ContractHash      string
 	TargetVersionID   string
+	SessionIsolation  string
 }
 
 // versionedWorkflowTargets validates a specific workflow definition version.
@@ -179,6 +180,7 @@ func (s *Service) validateTarget(ctx context.Context, targetOwnerID uuid.UUID, t
 		}
 		resp.Executable = true
 		resp.ContractHash = contractHash
+		resp.SessionIsolation = target.SessionIsolation
 		return resp, nil
 	case TargetTypeWorkflow:
 		var target *WorkflowTargetValidation
@@ -200,6 +202,9 @@ func (s *Service) validateTarget(ctx context.Context, targetOwnerID uuid.UUID, t
 		resp.ContractHash = target.ContractHash
 		if resp.Executable && !executioncontract.Valid(resp.ContractHash) {
 			return nil, httpx.Internal("Workflow 返回了无效 execution contract")
+		}
+		if resp.Executable {
+			resp.SessionIsolation = target.SessionIsolation
 		}
 		return resp, nil
 	default:

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -241,7 +242,7 @@ func TestRuntimeWorkbenchShowsSessionAndBacklog(t *testing.T) {
 	for _, item := range workbench.Diagnostics {
 		codes = append(codes, item.Code)
 	}
-	assert.Equal(t, []string{"runtime_ready"}, codes)
+	assert.Equal(t, []string{"runtime_ready", "runtime_isolation_not_reported"}, codes)
 
 	err = pgx.BeginFunc(context.Background(), pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(context.Background(), `
@@ -287,6 +288,31 @@ func TestRuntimeWorkbenchUsesLeaseBackedPresenceBeyondDatabaseWindow(t *testing.
 	mismatched, err := svc.GetRuntimeWorkbench(context.Background(), ownerID, agentID)
 	require.NoError(t, err)
 	assert.Equal(t, "offline", mismatched.Runtime.ConnectionStatus)
+}
+
+func TestRuntimeWorkbenchShowsReportedSessionIsolation(t *testing.T) {
+	pool, svc, _ := setupService(t)
+	ownerID := insertCreator(t, pool)
+	agentID := insertAgent(t, pool, ownerID, "https://example.com/runtime")
+	check := func(isolation string, explained bool) {
+		t.Helper()
+		workbench, err := svc.GetRuntimeWorkbench(context.Background(), ownerID, agentID)
+		require.NoError(t, err)
+		assert.Equal(t, isolation, workbench.Runtime.SessionIsolation)
+		assert.Equal(t, explained, slices.ContainsFunc(workbench.Diagnostics, func(item a2a.RuntimeWorkbenchDiagnostic) bool {
+			return item.Code == "runtime_isolation_not_reported" && strings.Contains(item.Summary, "至少有一个没有上报")
+		}))
+	}
+	check("not_applicable", false)
+
+	makeRuntimePullAgent(t, pool, agentID)
+	check("unknown", false)
+	_ = insertRuntimeWorkbenchSession(t, pool, ownerID, agentID, runtime.RuntimeSessionStaleAfter+time.Second, runtime.RuntimeSessionIsolationFeature)
+	check("unknown", false)
+	_ = insertRuntimeWorkbenchSession(t, pool, ownerID, agentID, time.Second, runtime.RuntimeSessionIsolationFeature)
+	check("reported", false)
+	_ = insertRuntimeWorkbenchSession(t, pool, ownerID, agentID, time.Second)
+	check("not_reported", true)
 }
 
 type runtimeWorkbenchPresenceStore struct {

@@ -142,7 +142,7 @@ func TestProxyRunReadsAreFilteredForRequester(t *testing.T) {
 		assert.Equal(t, "[redacted]", artifacts[0].FileSHA256)
 	})
 	t.Run("credential cut by a length limit", func(t *testing.T) {
-		id, _ := complete(requester, "metadata_only", registry.CompleteProxyRunRequest{Status: "failed", ErrorCode: "E", ErrorMessage: strings.Repeat("x ", 200) + proxyEchoToken[:len(proxyEchoToken)-1]})
+		id, _ := complete(requester, "metadata_only", registry.CompleteProxyRunRequest{Status: "failed", ErrorCode: "E", ErrorMessage: (strings.Repeat("x ", 245) + proxyEchoToken)[:500]})
 		got, err := svc.GetProxyRun(ctx, requester, id)
 		require.NoError(t, err)
 		assert.NotContains(t, got.ErrorMessage, proxyEchoToken[:8])

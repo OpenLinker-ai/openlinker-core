@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -947,12 +948,20 @@ func TestA2ARuntimeWorkbenchAndPushHelpers(t *testing.T) {
 			t.Fatalf("missing diagnostic %q in %#v", want, diagnostics)
 		}
 	}
-	diagnostics = runtimeWorkbenchDiagnostics(
-		db.Agent{LifecycleStatus: "active", ConnectionMode: "runtime"},
-		runtimeWorkbenchSnapshot{activeSessionCount: 1, readySessionCount: 1}, nil,
-	)
-	if len(diagnostics) != 1 || diagnostics[0].Code != "runtime_ready" {
-		t.Fatalf("ready diagnostics = %#v", diagnostics)
+	for _, scenario := range []struct {
+		snapshot runtimeWorkbenchSnapshot
+		codes    []string
+	}{
+		{runtimeWorkbenchSnapshot{activeSessionCount: 1, readySessionCount: 1, isolatedSessionCount: 1}, []string{"runtime_ready"}},
+		{runtimeWorkbenchSnapshot{activeSessionCount: 1, readySessionCount: 1}, []string{"runtime_ready", "runtime_isolation_not_reported"}},
+		{runtimeWorkbenchSnapshot{activeSessionCount: 2, readySessionCount: 2, isolatedSessionCount: 1}, []string{"runtime_ready", "runtime_isolation_not_reported"}},
+		{runtimeWorkbenchSnapshot{activeSessionCount: 1}, []string{"runtime_sessions_draining", "runtime_isolation_not_reported"}},
+		{runtimeWorkbenchSnapshot{}, []string{"runtime_session_offline"}},
+	} {
+		diagnostics = runtimeWorkbenchDiagnostics(db.Agent{LifecycleStatus: "active", ConnectionMode: "runtime"}, scenario.snapshot, nil)
+		if codes := diagnosticCodes(diagnostics); !slices.Equal(codes, scenario.codes) {
+			t.Fatalf("diagnostics for %+v = %v, want %v", scenario.snapshot, codes, scenario.codes)
+		}
 	}
 
 	if refs := skillRefs(nil, nil); refs == nil || len(refs) != 0 {

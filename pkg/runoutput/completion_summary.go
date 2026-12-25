@@ -62,6 +62,9 @@ func ProjectCompletionSummary(viewerID uuid.UUID, stored string, source *Complet
 		if projected, changed := projection.Object(output); changed {
 			return CompletionSummary(projected), true
 		}
+		return projection.Text(stored)
 	}
-	return projection.Text(stored)
+	filtered, _ := projection.Text(stored)
+	filtered = projection.HideCutTail(filtered, stored, maxCompletionSummaryLength)
+	return filtered, filtered != stored
 }

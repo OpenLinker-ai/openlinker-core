@@ -329,3 +329,40 @@ func TestCallerInputIsReturnedUnchanged(t *testing.T) {
 	}
 	assert.True(t, sawUser)
 }
+
+func TestValueSplitAcrossEventsIsHiddenOnceAssembled(t *testing.T) {
+	pool := setupTestDB(t)
+	svc := newTestService(t, pool)
+	buyer := insertRuntimeUser(t, pool)
+	endpoint := startMockEndpointForService(t, svc, func(w http.ResponseWriter, _ *http.Request) {
+		delta := func(kind, text string) map[string]any {
+			return map[string]any{"event_type": kind, "payload": map[string]any{"artifact_id": "a1", "text": text}}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"output": map[string]any{"summary": `{"origin":"198.51.100.4","ok":true}`},
+			"events": []map[string]any{
+				delta("run.artifact.delta", `{"origin":`), delta("run.artifact.delta", `"203.0.113.7"}`),
+				delta("run.message.delta", `{"origin":`), delta("run.message.delta", `"198.51.100.4","ok":true}`),
+			},
+		})
+	})
+	agentID := insertAgent(t, pool, insertCreator(t, pool), endpoint, 0, "approved")
+	ctx := context.Background()
+	run, err := svc.Run(ctx, buyer, makeRunReq(agentID, nil), "")
+	require.NoError(t, err)
+	runID := uuid.MustParse(run.RunID)
+	events, err := svc.ListRunEvents(ctx, buyer, runID, 0, 100)
+	require.NoError(t, err)
+	page, err := svc.ListRunEventsPage(ctx, buyer, runID, 0, 100)
+	require.NoError(t, err)
+	artifacts, err := svc.ListRunArtifacts(ctx, buyer, runID)
+	require.NoError(t, err)
+	messages, err := svc.ListRunMessages(ctx, buyer, runID)
+	require.NoError(t, err)
+	for label, value := range map[string]any{"events": events, "page": page, "artifacts": artifacts, "messages": messages} {
+		encoded, err := json.Marshal(value)
+		require.NoError(t, err)
+		assert.NotContains(t, string(encoded), "203.0.113.7", label)
+		assert.NotContains(t, string(encoded), "198.51.100.4", label)
+	}
+}

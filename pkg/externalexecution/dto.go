@@ -31,6 +31,7 @@ type TargetValidationResponse struct {
 	// prove, so the target owner can fix the listing or the capability.
 	UnavailableDetail *TargetUnavailableDetail `json:"unavailable_detail,omitempty"`
 	ContractHash      string                   `json:"contract_hash,omitempty"`
+	SessionIsolation  string                   `json:"session_isolation,omitempty"`
 	// TargetVersionID is the workflow definition version the contract hash
 	// describes; pass it as target_version_id to execute exactly that version.
 	TargetVersionID string `json:"target_version_id,omitempty"`

@@ -1122,8 +1122,11 @@ func (s *Service) DownloadProxyRunArtifact(ctx context.Context, requestingUserID
 	if err != nil {
 		return nil, err
 	}
+	storedFileName, storedContentType := fileName, contentType
 	fileName, _ = projection.Token(fileName)
 	contentType, _ = projection.Token(contentType)
+	fileName = projection.HideCutTail(fileName, storedFileName, maxArtifactFileNameLength)
+	contentType = projection.HideCutTail(contentType, storedContentType, maxArtifactMimeTypeLength)
 	return &ProxyRunArtifactDownload{
 		ArtifactID:  artifact.ID.String(),
 		FileName:    fileName,
@@ -1569,7 +1572,7 @@ func extractProxyRunArtifacts(rawOutput []byte, payloadPolicy string) []proxyRun
 		if !ok {
 			continue
 		}
-		sourceID := normalizeArtifactText(firstString(m, "source_artifact_id", "sourceArtifactID", "artifact_id", "artifactId", "id"), 160)
+		sourceID := normalizeArtifactText(firstString(m, "source_artifact_id", "sourceArtifactID", "artifact_id", "artifactId", "id"), maxArtifactSourceIDLength)
 		if sourceID == "" {
 			sourceID = "artifact-" + strconv.Itoa(i+1)
 		}
@@ -1577,11 +1580,11 @@ func extractProxyRunArtifacts(rawOutput []byte, payloadPolicy string) []proxyRun
 			sourceID = sourceID + "-" + uuid.NewString()[:8]
 		}
 		seen[sourceID]++
-		title := normalizeArtifactText(firstString(m, "title", "name", "filename", "file_name", "fileName"), 300)
+		title := normalizeArtifactText(firstString(m, "title", "name", "filename", "file_name", "fileName"), maxArtifactTitleLength)
 		if title == "" {
 			title = "Artifact " + strconv.Itoa(i+1)
 		}
-		artifactType := normalizeArtifactText(firstString(m, "artifact_type", "artifactType", "type", "kind"), 80)
+		artifactType := normalizeArtifactText(firstString(m, "artifact_type", "artifactType", "type", "kind"), maxArtifactTypeLength)
 		if artifactType == "" {
 			artifactType = "data"
 		}
@@ -1637,9 +1640,9 @@ type artifactFileMetadata struct {
 
 func artifactFileMetadataFromMap(raw map[string]interface{}) artifactFileMetadata {
 	meta := artifactFileMetadata{
-		MimeType:   normalizeArtifactText(firstString(raw, "mime_type", "mimeType", "media_type", "mediaType", "content_type", "contentType"), 200),
-		FileURI:    normalizeArtifactText(firstString(raw, "file_uri", "fileUri", "uri", "url"), 2000),
-		FileName:   normalizeArtifactText(firstString(raw, "file_name", "fileName", "filename", "name"), 500),
+		MimeType:   normalizeArtifactText(firstString(raw, "mime_type", "mimeType", "media_type", "mediaType", "content_type", "contentType"), maxArtifactMimeTypeLength),
+		FileURI:    normalizeArtifactText(firstString(raw, "file_uri", "fileUri", "uri", "url"), maxArtifactFileURILength),
+		FileName:   normalizeArtifactText(firstString(raw, "file_name", "fileName", "filename", "name"), maxArtifactFileNameLength),
 		FileSHA256: normalizeSHA256(firstString(raw, "file_sha256", "fileSha256", "sha256", "checksum")),
 	}
 	if size, ok := firstInt64(raw, "file_size_bytes", "fileSizeBytes", "size_bytes", "sizeBytes", "size"); ok {
@@ -1708,6 +1711,15 @@ func firstInt64(raw map[string]interface{}, keys ...string) (int64, bool) {
 	}
 	return 0, false
 }
+
+const (
+	maxArtifactSourceIDLength = 160
+	maxArtifactTitleLength    = 300
+	maxArtifactTypeLength     = 80
+	maxArtifactMimeTypeLength = 200
+	maxArtifactFileURILength  = 2000
+	maxArtifactFileNameLength = 500
+)
 
 func normalizeArtifactText(value string, max int) string {
 	value = strings.TrimSpace(value)

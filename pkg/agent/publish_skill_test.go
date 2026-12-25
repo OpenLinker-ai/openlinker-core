@@ -90,6 +90,7 @@ func TestServePublishAgentSkillIncludesDiscoveredCanonicalRuntimeOnboarding(t *t
 	assertContains(t, body, `"connection_mode": "runtime"`)
 	assertContains(t, body, "mTLS")
 	assertContains(t, body, "Agent Node compatibility Adapter")
+	assertContains(t, body, "run Codex, Claude Code or an ACP agent such as Gemini CLI")
 	assertContains(t, body, "agent_node.helper")
 	assertContains(t, body, "OPENLINKER_NODE_ID=11111111-1111-4111-8111-111111111111")
 	assertContains(t, body, "OPENLINKER_AGENT_ID=22222222-2222-4222-8222-222222222222")

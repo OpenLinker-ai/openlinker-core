@@ -91,7 +91,7 @@ func (s *Service) ListRunEventsPage(
 
 	var projection RunProjection
 	if len(events) > 0 {
-		if projection, err = s.runOutputProjection(ctx, s.queries, userID, run.ID, run.AgentID); err != nil {
+		if projection, err = s.runRecordProjection(ctx, userID, run); err != nil {
 			return nil, err
 		}
 	}

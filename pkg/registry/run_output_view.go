@@ -48,23 +48,30 @@ func projectProxyRun(projection runoutput.Projection, resp ProxyRunResponse) Pro
 	resp.Output, outputChanged = projection.Object(resp.Output)
 	resp.OutputSummary, summaryChanged = projection.Text(resp.OutputSummary)
 	resp.ErrorCode, codeChanged = projection.Token(resp.ErrorCode)
-	resp.ErrorMessage, errorChanged = projection.Text(resp.ErrorMessage)
+	resp.ErrorMessage, errorChanged = projection.StoredError(resp.ErrorMessage)
 	// 远端 Registry 可能已经过滤过。
 	resp.OutputRedacted = resp.OutputRedacted || outputChanged || summaryChanged || codeChanged || errorChanged
 	return resp
 }
 
 func projectProxyRunArtifact(projection runoutput.Projection, artifact ProxyRunArtifactResponse) ProxyRunArtifactResponse {
-	var titleChanged, contentChanged bool
-	artifact.Title, titleChanged = projection.Text(artifact.Title)
-	artifact.Content, contentChanged = projection.Object(artifact.Content)
-	artifact.OutputRedacted = titleChanged || contentChanged
-	for _, field := range []*string{
-		&artifact.ArtifactType, &artifact.SourceArtifactID, &artifact.MimeType, &artifact.FileURI, &artifact.FileName,
+	artifact.Content, artifact.OutputRedacted = projection.Object(artifact.Content)
+	for _, field := range []struct {
+		value   *string
+		limit   int
+		project func(string) (string, bool)
+	}{
+		{&artifact.Title, maxArtifactTitleLength, projection.Text},
+		{&artifact.ArtifactType, maxArtifactTypeLength, projection.Token},
+		{&artifact.SourceArtifactID, maxArtifactSourceIDLength, projection.Token},
+		{&artifact.MimeType, maxArtifactMimeTypeLength, projection.Token},
+		{&artifact.FileURI, maxArtifactFileURILength, projection.Token},
+		{&artifact.FileName, maxArtifactFileNameLength, projection.Token},
 	} {
-		masked, changed := projection.Token(*field)
-		*field = masked
-		artifact.OutputRedacted = artifact.OutputRedacted || changed
+		stored := *field.value
+		filtered, _ := field.project(stored)
+		*field.value = projection.HideCutTail(filtered, stored, field.limit)
+		artifact.OutputRedacted = artifact.OutputRedacted || *field.value != stored
 	}
 	digest, digestChanged := projection.Digest(artifact.FileSHA256)
 	artifact.FileSHA256 = digest

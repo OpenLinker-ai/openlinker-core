@@ -161,6 +161,8 @@ func TestProjectCompletionSummary(t *testing.T) {
 		{name: "echo is summarized again from the filtered output", stored: `{"headers":{"X-Openlinker-Token":["` + token + `"]},"note":"ok"}`, want: `{"headers":{},"note":"ok"}`, viewer: viewer, source: source(`{"headers":{"X-Openlinker-Token":["` + token + `"]},"note":"ok"}`), changed: true},
 		{name: "token cut by truncation", stored: stored, want: CompletionSummary(map[string]any{"message": strings.Repeat("x", maxCompletionSummaryLength-10) + " [redacted]"}), viewer: viewer, source: source(string(raw)), changed: true},
 		{name: "echo inside the summary next to a removed field", stored: "stored", want: `echo: {"headers":{"Authorization":"[redacted]"}}`, viewer: viewer, source: source(`{"summary":"echo: {\"headers\":{\"Authorization\":\"secret\"}}","origin":"203.0.113.7"}`), changed: true},
+		{name: "cut token when the output is gone", stored: stored, want: strings.Repeat("x", maxCompletionSummaryLength-10) + " [redacted]", viewer: viewer, source: source(`null`), changed: true},
+		{name: "long clean summary keeps its end", stored: CompletionSummary(map[string]any{"text": strings.Repeat("ab ", 900)}), want: CompletionSummary(map[string]any{"text": strings.Repeat("ab ", 900)}), viewer: viewer, source: source(`{"text":"` + strings.Repeat("ab ", 900) + `"}`)},
 		{name: "business summary", stored: "季度营收增长 12%", want: "季度营收增长 12%", viewer: viewer, source: source(`{"summary":"季度营收增长 12%"}`)},
 		{name: "run is gone", stored: `{"headers":{"X-Forwarded-For":["203.0.113.7"]},"origin":"203.0.113`, want: "[redacted]", viewer: viewer, changed: true},
 		{name: "output is gone", stored: "signed with " + token, want: "signed with [redacted]", viewer: viewer, source: source(`null`), changed: true},

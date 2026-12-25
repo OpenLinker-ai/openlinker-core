@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"reflect"
 
@@ -9,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/rs/zerolog/log"
 
+	db "github.com/OpenLinker-ai/openlinker-core/pkg/db/generated"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/httpx"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/runoutput"
 )
@@ -51,17 +53,37 @@ func (s *Service) projectWorkflowRun(ctx context.Context, viewerID uuid.UUID, re
 		var inputChanged, outputChanged, errorChanged bool
 		step.Input, inputChanged = input.Object(step.Input)
 		step.Output, outputChanged = output.Object(step.Output)
-		step.Error, errorChanged = output.Text(step.Error)
+		step.Error, errorChanged = output.StoredError(step.Error)
 		step.OutputRedacted = inputChanged || outputChanged || errorChanged
 		projected[i] = step
 	}
 	combined := view.projection(view.foreign)
 	var outputChanged, errorChanged, workerErrorChanged bool
 	resp.Output, outputChanged = projectAggregateOutput(combined, resp.Steps, projected, resp.Output)
-	resp.Error, errorChanged = combined.Text(resp.Error)
-	resp.LastWorkerError, workerErrorChanged = combined.Text(resp.LastWorkerError)
+	resp.Error, errorChanged = combined.StoredError(resp.Error)
+	resp.LastWorkerError, workerErrorChanged = combined.StoredError(resp.LastWorkerError)
 	resp.OutputRedacted = outputChanged || errorChanged || workerErrorChanged
 	resp.Steps = projected
+	return nil
+}
+
+// showWorkflowRunAsViewed 把行内容换成查看者能看到的内容，比较时不会因为被隐藏的值不同而报告差异。
+func (s *Service) showWorkflowRunAsViewed(ctx context.Context, viewerID uuid.UUID, run *db.WorkflowRun, steps []db.WorkflowRunStep) error {
+	view := workflowRunToResponse(*run, steps)
+	if err := s.projectWorkflowRun(ctx, viewerID, &view); err != nil {
+		return err
+	}
+	output, err := json.Marshal(view.Output)
+	if err != nil {
+		return httpx.Internal("查询 workflow_run 失败")
+	}
+	run.Output = output
+	for i := range steps {
+		if steps[i].Output, err = json.Marshal(view.Steps[i].Output); err != nil {
+			return httpx.Internal("查询 workflow_run 失败")
+		}
+		steps[i].ErrorMessage = &view.Steps[i].Error
+	}
 	return nil
 }
 
@@ -114,7 +136,7 @@ func (v workflowRunView) projection(sources []int) runoutput.Projection {
 }
 
 func (step WorkflowRunStepResponse) finishedBefore(next WorkflowRunStepResponse) bool {
-	return step.finishedAt.IsZero() || next.startedAt.IsZero() || !step.finishedAt.After(next.startedAt)
+	return !step.finishedAt.IsZero() && !step.finishedAt.After(next.startedAt)
 }
 
 // projectAggregateOutput 只在汇总内容与各节点输出完全一致时按节点过滤；
@@ -134,6 +156,11 @@ func projectAggregateOutput(
 		if _, wanted := included[step.NodeKey]; wanted {
 			storedOutputs[step.NodeKey] = step.Output
 			projectedOutputs[step.NodeKey] = projected[i].Output
+		}
+	}
+	for _, sink := range sinks {
+		if _, known := storedOutputs[sink]; !known {
+			return combined.Object(output)
 		}
 	}
 	aggregate := func(outputs map[string]map[string]interface{}) map[string]interface{} {

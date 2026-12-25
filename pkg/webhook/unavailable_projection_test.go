@@ -58,3 +58,21 @@ func TestUncheckedTaskCallbackCountsAsAFailedAttempt(t *testing.T) {
 	}
 	require.Zero(t, sent)
 }
+
+func TestTaskCallbackIsStoredForRetryWhenItCannotBeCheckedYet(t *testing.T) {
+	run := db.Run{ID: uuid.New(), UserID: uuid.New(), AgentID: uuid.New()}
+	event := db.RunEvent{ID: uuid.New(), RunID: run.ID, EventType: "run.completed", Payload: []byte(`{"output":{"seller_user_id":"alice","ok":true}}`)}
+	subscription := db.TaskCallbackSubscription{ID: uuid.New(), RunID: run.ID, OwnerUserID: run.UserID, TargetURL: "https://callback.example", Secret: "secret"}
+	q := &fakeWebhookQueries{run: run, projectionErr: context.DeadlineExceeded}
+	require.NoError(t, (&Service{queries: q}).enqueueTaskCallbackDelivery(context.Background(), subscription, event))
+	require.Equal(t, subscription.ID, q.createRunDeliveryArg.SubscriptionID)
+	require.Equal(t, event.ID, q.createRunDeliveryArg.RunEventID)
+
+	recovered := &fakeWebhookQueries{run: run}
+	sent, err := outboundTaskCallbackPayload(context.Background(), recovered, db.GetTaskCallbackDeliveryByIDRow{
+		TaskCallbackDelivery: db.TaskCallbackDelivery{Payload: q.createRunDeliveryArg.Payload}, EventType: event.EventType, OwnerUserID: run.UserID, RunID: run.ID,
+	})
+	require.NoError(t, err)
+	require.NotContains(t, string(sent), "alice")
+	require.Contains(t, string(sent), `"ok":true`)
+}

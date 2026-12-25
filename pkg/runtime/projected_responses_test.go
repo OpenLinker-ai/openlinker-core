@@ -65,3 +65,40 @@ func TestArtifactSizeCannotCarryAProtectedNumber(t *testing.T) {
 	require.Equal(t, &other, artifact.FileSizeBytes)
 	require.False(t, artifact.OutputRedacted)
 }
+
+func TestSplitArtifactTextIsFilteredInEveryRepresentation(t *testing.T) {
+	part := func(text string) map[string]interface{} { return map[string]interface{}{"type": "text", "text": text} }
+	pieces := []string{`{"origin":`, `"203.0.113.7","note":"sel`, `ler-token","ok":true}`}
+	parts, chunks := []interface{}{}, []interface{}{}
+	for i, piece := range pieces {
+		parts = append(parts, part(piece))
+		chunks = append(chunks, map[string]interface{}{"index": float64(i), "parts": []interface{}{part(piece)}, "parts_sha256": "digest"})
+	}
+	content := map[string]interface{}{"parts": parts, "chunks": chunks, "text": strings.Join(pieces, ""), "last_parts_sha256": "digest"}
+	projected := projectRunArtifact(RunProjection{Output: runoutput.ForNonCreator("seller-token")}, RunArtifactResponse{Content: content})
+	require.True(t, projected.OutputRedacted)
+	encoded, err := json.Marshal(projected)
+	require.NoError(t, err)
+	for _, hidden := range []string{"203.0.113.7", "sel\"", "ler-token", "digest"} {
+		require.NotContains(t, string(encoded), hidden)
+	}
+	filtered := `{"note":"[redacted]","ok":true}`
+	require.Equal(t, filtered, projected.Content["text"])
+	require.Equal(t, filtered, artifactTextFromParts(projected.Content["parts"].([]interface{})))
+	require.Len(t, projected.Content["chunks"], 3)
+	require.Equal(t, `{"origin":`, parts[0].(map[string]interface{})["text"])
+
+	plain := map[string]interface{}{"parts": []interface{}{part("a"), part("b")}, "text": "ab"}
+	kept := projectRunArtifact(RunProjection{Output: runoutput.ForNonCreator("seller-token")}, RunArtifactResponse{Content: plain})
+	require.False(t, kept.OutputRedacted)
+	require.Equal(t, plain, kept.Content)
+}
+
+func TestCutErrorDoesNotRevealTheStartOfACredential(t *testing.T) {
+	projection := RunProjection{Output: runoutput.ForNonCreator("seller-token")}
+	for _, guess := range []string{"seller-to", "seller-xx"} {
+		stored := "agent endpoint 返回非 JSON: " + strings.Repeat("x", errMsgMaxLen-len(guess)-1) + " " + guess
+		require.Equal(t, strings.TrimSuffix(stored, guess)+"[redacted]", ProjectRunResponse(projection, &RunResponse{ErrorMsg: stored}).ErrorMsg)
+	}
+	require.Equal(t, "refused seller-to", ProjectRunResponse(projection, &RunResponse{ErrorMsg: "refused seller-to"}).ErrorMsg)
+}

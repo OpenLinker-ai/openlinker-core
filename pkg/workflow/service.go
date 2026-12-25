@@ -426,7 +426,20 @@ func (s *Service) ValidateExternalExecutionTargetVersion(ctx context.Context, ta
 	result.Executable = true
 	result.UnavailableReason = ""
 	result.ContractHash = contractHash
+	result.SessionIsolation = s.workflowSessionIsolation(ctx, nodes)
 	return result, nil
+}
+
+func (s *Service) workflowSessionIsolation(ctx context.Context, nodes []db.WorkflowNode) string {
+	agentIDs := make([]uuid.UUID, 0, len(nodes))
+	for _, node := range nodes {
+		agentIDs = append(agentIDs, node.AgentID)
+	}
+	statuses, err := runtime.SessionIsolationOfAgents(ctx, s.queries, agentIDs)
+	if err != nil {
+		log.Warn().Err(err).Msg("workflow.workflowSessionIsolation")
+	}
+	return runtime.CombineSessionIsolation(statuses)
 }
 
 func (s *Service) externalExecutionWorkflowContractHash(ctx context.Context, w db.Workflow, nodes []db.WorkflowNode) (string, error) {
@@ -702,6 +715,14 @@ func (s *Service) CompareWorkflowRuns(ctx context.Context, userID, baseRunID, ca
 	if err != nil {
 		log.Error().Err(err).Str("workflow_run_id", candidateRun.ID.String()).Msg("workflow.CompareWorkflowRuns: candidate steps")
 		return nil, httpx.Internal("查询 workflow_run_steps 失败")
+	}
+	for _, side := range []struct {
+		run   *db.WorkflowRun
+		steps []db.WorkflowRunStep
+	}{{&baseRun, baseSteps}, {&candidateRun, candidateSteps}} {
+		if err := s.showWorkflowRunAsViewed(ctx, userID, side.run, side.steps); err != nil {
+			return nil, err
+		}
 	}
 	resp := compareWorkflowRuns(baseRun, candidateRun, baseSteps, candidateSteps)
 	return &resp, nil

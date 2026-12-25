@@ -49,8 +49,8 @@ type workflowRunFailedError struct {
 }
 
 func newWorkflowRunFailedError(message string, resp *WorkflowRunResponse) *workflowRunFailedError {
-	failure := &workflowRunFailedError{message: message, viewerMessage: message}
-	if resp != nil && resp.OutputRedacted {
+	failure := &workflowRunFailedError{message: message}
+	if resp != nil {
 		failure.viewerMessage = resp.Error
 	}
 	return failure
@@ -62,6 +62,9 @@ func (e *workflowRunFailedError) Error() string { return "workflow 执行失败:
 func workflowExecutionError(err error) error {
 	var failed *workflowRunFailedError
 	if errors.As(err, &failed) {
+		if failed.viewerMessage == "" {
+			return httpx.Internal("workflow 执行失败")
+		}
 		return httpx.Internal("workflow 执行失败: " + failed.viewerMessage)
 	}
 	return err

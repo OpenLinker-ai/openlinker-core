@@ -172,7 +172,15 @@ WHERE r.user_id = $1
       OR ctx.protocol_context_id = $10
       OR ctx.root_context_id = $10
       OR (r.input->>'a2a_context_id' = $10
-          AND NOT (r.request_metadata ? 'workflow_run_id')
+          AND NOT EXISTS (
+              SELECT 1 FROM workflow_runs parent
+              JOIN workflow_step_launches launch ON launch.workflow_run_id = parent.id
+              WHERE parent.user_id = r.user_id
+                AND parent.id = CASE
+                    WHEN r.request_metadata->>'workflow_run_id' ~ '^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$'
+                    THEN (r.request_metadata->>'workflow_run_id')::uuid
+                END
+                AND (launch.run_id = r.id OR launch.idempotency_key_hash = r.idempotency_key_hash))
           AND NOT EXISTS (SELECT 1 FROM workflow_run_steps step WHERE step.run_id IN (r.id, r.replay_of_run_id)))
       OR r.id::text = $10
   )
@@ -228,7 +236,15 @@ WHERE r.user_id = $1
       OR ctx.protocol_context_id = $7
       OR ctx.root_context_id = $7
       OR (r.input->>'a2a_context_id' = $7
-          AND NOT (r.request_metadata ? 'workflow_run_id')
+          AND NOT EXISTS (
+              SELECT 1 FROM workflow_runs parent
+              JOIN workflow_step_launches launch ON launch.workflow_run_id = parent.id
+              WHERE parent.user_id = r.user_id
+                AND parent.id = CASE
+                    WHEN r.request_metadata->>'workflow_run_id' ~ '^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$'
+                    THEN (r.request_metadata->>'workflow_run_id')::uuid
+                END
+                AND (launch.run_id = r.id OR launch.idempotency_key_hash = r.idempotency_key_hash))
           AND NOT EXISTS (SELECT 1 FROM workflow_run_steps step WHERE step.run_id IN (r.id, r.replay_of_run_id)))
       OR r.id::text = $7
   )`

@@ -44,11 +44,13 @@ var (
 		endpointTokenHeader,
 	}
 	addressKeys = []string{
-		"origin", "x-forwarded-for", "x-real-ip", "cf-connecting-ip", "true-client-ip", "x-envoy-external-address",
+		"origin", "forwarded", "x-forwarded-for", "x-real-ip", "cf-connecting-ip", "true-client-ip", "x-envoy-external-address",
 	}
 )
 
 const (
+	// REMOTE_ADDR 是 CGI 变量；小写的 remote_addr 常见于访问日志这类交付内容，不处理。
+	remoteAddressKey   = "remote-addr"
 	maxIPAddressLength = 45
 	// 字符串里还能再嵌字符串 JSON；超过这个层数不再解析，按无法安全处理对待。
 	maxEmbeddedJSONDepth = 4
@@ -56,24 +58,62 @@ const (
 	maxEmbeddedJSONNesting = 1000
 	redactedText           = "[redacted]"
 	endpointTokenHeader    = "x-openlinker-token"
-	proseSeparatorPattern  = `\\*["']?` + rawSpacePattern + `(?:=>|[:=])` + rawSpacePattern
-	proseQuotedPattern     = `"(?:[^"\\]|\\.)*"?|'(?:[^'\\]|\\.)*'?|\\+"[^"\\]*|\\+'[^'\\]*|\[[^\[\]]*\]?`
-	rawSpacePattern        = `[\s\v\p{Z}\x{85}\x{FEFF}]*`
+	proseSeparatorPattern  = `(?:\\*["']?` + rawSpacePattern + `(?:=>|[:=])|\]` + rawSpacePattern + `=>)` + rawSpacePattern
+	quotedItemPattern      = `"(?:[^"\\]|\\.)*"?`
+	proseQuotedPattern     = `b?` + quotedItemPattern + `|b?'(?:[^'\\]|\\.)*'?|\\+["']` +
+		`|\[\]` + goListTypePattern + `\{(?:\\.|` + quotedItemPattern + `|[^"\\{}])*\}?` +
+		`|\[(?:\\.|` + quotedItemPattern + `|[^"\\\[\]])*\]?`
+	goListTypePattern     = `(?:string|interface \{\}|any|byte|uint8)`
+	proseBoundaryPattern  = `^|[^\w-]|\\[nrtfbv]|\\u[0-9a-f]{4}`
+	forwardedParamPattern = `(?:for|by|host|proto)=(?:\\*"[^"\\]*\\*"?|[^` + spaceClass + `;,"'\\]+)`
+	proseBarePattern      = `(?:(?:bearer|basic|token)[ \t]+)?[^` + spaceClass + `"'=>,;{}()\[\]\\][^` + spaceClass + `"',;})\]\\]*`
+	headerNamePrefix      = `(?:^|[\r\n]|\\[nr])[ \t]*`
+	addressPattern        = `(?:` + bracketAddressPattern + `|[0-9a-f:.]*(?:::|[0-9a-f.:]\b))`
+	bracketAddressPattern = `\[[0-9a-f:.]+\](?::\d{1,5})?`
+	addressListPattern    = `(?:[ \t]*,[ \t]*` + addressPattern + `)*`
+	spaceClass            = `\s\v\p{Z}\x{85}\x{FEFF}`
+	rawSpacePattern       = `[` + spaceClass + `]*`
 )
 
 var (
-	ipv4Pattern          = regexp.MustCompile(`^\d{1,3}(?:\.\d{1,3}){3}$`)
-	addressTailPattern   = regexp.MustCompile(`^(?:[0-9a-fA-F:.]*[0-9][0-9a-fA-F:.]*)?$`)
-	ipv6GroupPattern     = regexp.MustCompile(`^[0-9a-fA-F]{1,4}$`)
-	identityKeyPattern   = regexp.MustCompile(`(?i)` + strings.Join(internalIdentityKeys, "|"))
-	headerContainerInRaw = jsonKeyPattern(headerContainerKeys)
-	transportKeyInRaw    = jsonKeyPattern(transportHeaderKeys)
-	originInRaw          = regexp.MustCompile(`(?i)["']origin\\*["']` + rawSpacePattern + `:` + rawSpacePattern + `\\*["']([^"'\\]*)`)
+	ipv4Pattern        = regexp.MustCompile(`^\d{1,3}(?:\.\d{1,3}){3}$`)
+	addressTailPattern = regexp.MustCompile(`^(?:[0-9a-fA-F:.]*[0-9][0-9a-fA-F:.]*)?$`)
+	ipv6GroupPattern   = regexp.MustCompile(`^[0-9a-fA-F]{1,4}$`)
+	transportKeyInRaw  = jsonKeyPattern(transportHeaderKeys)
+	sourceAddressInRaw = regexp.MustCompile(`(?i)["']` + keyNamesPattern(addressKeys) + `\\*["']` + rawSpacePattern + `:` + rawSpacePattern + `\[?` + rawSpacePattern + `\\*["']([^"'\\]*)`)
+	addressPortPattern = regexp.MustCompile(`^(?:(\d{1,3}(?:\.\d{1,3}){3})|\[([0-9a-fA-F:.]+)\])(?::\d{1,5})?$`)
+	proseOpening       = regexp.MustCompile(`^(?:b|\\+)?["']`)
+	proseListSpace     = regexp.MustCompile(`[\s,]+`)
+	escapedBreak       = regexp.MustCompile(`^\\[nr]$`)
+	escapedOpening     = regexp.MustCompile(`^\\+["']$`)
+	printedHeader      = prosePattern{
+		field: regexp.MustCompile(`(?i)(\[)(` + keyNamesPattern(transportHeaderKeys) + `)(\][ \t]*=>[ \t]*)`),
+		value: headerLinePattern.value,
+	}
+	nestedKeyPattern     = regexp.MustCompile(`^[\w-]+:(?:[ \t\r\n]|$)`)
+	identityExpression   = regexp.MustCompile(`(?i)^(?:u?int|float|string|uuid|varchar|char)[0-9]+$|^[a-z_]\w*(?:\.[a-z_]\w*)+$`)
+	quotedOrList         = regexp.MustCompile(`^(?:b?["']|[\[\\])`)
 	escapedSpaceInRaw    = regexp.MustCompile(`\\[nrtfb]`)
-	platformValueInProse = proseValuePattern(slices.Concat(internalIdentityKeys, transportHeaderKeys),
-		`(?:(?:bearer|basic)[ \t]+)?[^\s"'=>,;{}()\[\]\\][^\s"',;})\]\\]*`)
-	addressValueInProse  = proseValuePattern(addressKeys, `[0-9a-f:.]+\b(?:[ \t]*,[ \t]*[0-9a-f:.]+\b)*`)
-	proseWrapping        = strings.NewReplacer(`"`, "", `'`, "", `\`, "", "[", "", "]", "")
+	platformValueInProse = proseValuePattern(transportHeaderKeys, proseBarePattern)
+	identityInProse      = proseValuePattern(internalIdentityKeys, `[\w-](?:[\w.:@/+-]*[\w-])?`)
+	endpointTokenInProse = proseValuePattern([]string{endpointTokenHeader}, `[^`+spaceClass+`"'=>,;{}()\[\]\\][^\r\n"'\\]*`)
+	quotedHeaderLine     = prosePattern{
+		field:   regexp.MustCompile(`(?i)(["'][ \t]*)(` + keyNamesPattern(transportHeaderKeys) + `)([ \t]*:[ \t]*)`),
+		measure: quotedLineValue,
+	}
+	addressValueInProse = proseValuePattern(append([]string{remoteAddressKey}, addressKeys...),
+		addressPattern+addressListPattern+`|`+forwardedParamPattern+`(?:[ \t]*[;,][ \t]*`+forwardedParamPattern+`)*`,
+		bracketAddressPattern+addressListPattern, `\[`+addressPattern+`(?:[ \t,]+`+addressPattern+`)*\]`)
+	headerLinePattern = prosePattern{
+		field: regexp.MustCompile(`(?i)(` + headerNamePrefix + `)(` + keyNamesPattern(transportHeaderKeys) + `)([ \t]*:[ \t]*)`),
+		value: regexp.MustCompile(`(?i)^(?:[^` + spaceClass + `\\]|\\+[^rn\\])(?:[^\r\n\\]|\\+[^rn\\])*`),
+	}
+	headerContainerValue = regexp.MustCompile(`(?i)(\\*)["'](?:` + strings.Join(headerContainerKeys, "|") + `)\\*["']` +
+		rawSpacePattern + `(?:=>|:)` + rawSpacePattern + `(?:map\[string\](?:\[\]string|string|interface \{\}|any)|\[\]string|[\w.]+)?`)
+	forwardedAddress     = regexp.MustCompile(`(?i)(?:^|[;,\s])(?:for|by)\s*=\s*\\*"?([^\s;,"'\\]+)`)
+	goListValuePattern   = regexp.MustCompile(`(?is)^\[\]` + goListTypePattern + `\{(.*?)\}?$`)
+	bracketTagPattern    = regexp.MustCompile(`^\[[^\[\]{}"']*\]`)
+	proseWrapping        = strings.NewReplacer(`"`, "", `'`, "", `\`, "")
 	backslashRunPattern  = regexp.MustCompile(`\\+`)
 	unicodeEscapePattern = regexp.MustCompile(`\\u([0-9a-fA-F]{4})`)
 	errMalformedEmbedded = errors.New("malformed embedded JSON")
@@ -81,53 +121,100 @@ var (
 
 // 传输层字段名也是普通英文词或业务字段，只有处在 JSON 键的位置才算命中。
 func jsonKeyPattern(keys []string) *regexp.Regexp {
-	return regexp.MustCompile(`(?i)["'](?:` + strings.Join(keys, "|") + `)\\*["']` + rawSpacePattern + `:`)
+	return regexp.MustCompile(`(?i)["']` + keyNamesPattern(keys) + `\\*["']` + rawSpacePattern + `:`)
 }
 
-func proseValuePattern(keys []string, bare string) *regexp.Regexp {
-	return regexp.MustCompile(`(?is)(^|[^\w-])(` + strings.Join(keys, "|") + `)(` + proseSeparatorPattern + `)(` + proseQuotedPattern + `|` + bare + `)`)
+// CGI 环境变量把请求头写成 HTTP_X_REAL_IP，按同一个头处理。
+func keyNamesPattern(keys []string) string {
+	return `(?:http_)?(?:` + strings.ReplaceAll(strings.Join(keys, "|"), "-", "[-_]") + `)`
 }
 
-// Redact 返回剔除后的副本，不修改入参；nil 保持 nil。
+func headerName(key string) (string, bool) {
+	name, cgi := strings.CutPrefix(strings.ToLower(key), "http_")
+	name = strings.ReplaceAll(name, "_", "-")
+	if name == remoteAddressKey && key != "REMOTE_ADDR" {
+		return "", false
+	}
+	return name, cgi
+}
+
+type prosePattern struct {
+	field, value *regexp.Regexp
+	measure      func(string, proseField) string
+}
+
+func proseValuePattern(keys []string, bare string, first ...string) prosePattern {
+	values := append(first, proseQuotedPattern, bare)
+	return prosePattern{
+		field: regexp.MustCompile(`(?i)(` + proseBoundaryPattern + `)(` + keyNamesPattern(keys) + `)(` + proseSeparatorPattern + `)`),
+		value: regexp.MustCompile(`(?is)^(?:` + strings.Join(values, "|") + `)`),
+	}
+}
+
+func (p prosePattern) valueOf(text string, field proseField) string {
+	if p.measure != nil {
+		return p.measure(text, field)
+	}
+	value := p.value.FindString(text[field.start:])
+	if escapedOpening.MatchString(value) {
+		return value + text[field.start+len(value):closingQuote(text, field.start+len(value), value[len(value)-1], len(value)-1, false)]
+	}
+	return value
+}
+
+func quotedLineValue(text string, field proseField) string {
+	opening := field.start - len(field.separator) - len(field.key) - len(field.prefix)
+	level := opening - len(strings.TrimRight(text[:opening], `\`))
+	return text[field.start:closingQuote(text, field.start, text[opening], level, true)]
+}
+
+func closingQuote(text string, from int, quote byte, level int, line bool) int {
+	slashes := 0
+	for i := from; i < len(text); i++ {
+		char := text[i]
+		if char == '\\' {
+			slashes++
+			continue
+		}
+		escapedBreak := slashes > 0 && (char == 'r' || char == 'n')
+		if (char == quote && slashes <= level) || (line && (escapedBreak || char == '\r' || char == '\n')) {
+			return i - slashes
+		}
+		slashes = 0
+	}
+	return len(text)
+}
+
 func Redact(output map[string]any) map[string]any {
 	if output == nil {
 		return nil
 	}
-	return redactOutputObject(output)
+	return redactOutputObject(output, false)
 }
 
-func redactOutputObject(object map[string]any) map[string]any {
+func redactOutputObject(object map[string]any, inHeaders bool) map[string]any {
 	out := make(map[string]any, len(object))
 	for key, value := range object {
-		if isRedactedMember(key, value) {
+		if isRedactedMember(key, value, inHeaders) {
 			continue
 		}
-		if headers, ok := value.(map[string]any); ok && isHeaderContainer(key) {
-			kept := make(map[string]any, len(headers))
-			for name, header := range headers {
-				if !isTransportHeader(name) {
-					kept[name] = header
-				}
-			}
-			value = kept
-		}
-		out[key] = redactOutputValue(value)
+		out[key] = redactOutputValue(value, inHeaders || isHeaderContainer(key))
 	}
 	return out
 }
 
-func redactOutputValue(value any) any {
+func redactOutputValue(value any, inHeaders bool) any {
 	switch typed := value.(type) {
 	case string:
-		return redactEmbeddedJSON(typed, 0)
+		return redactEmbeddedJSON(typed, 0, inHeaders)
 	case []any:
 		out := make([]any, len(typed))
 		for i, item := range typed {
-			out[i] = redactOutputValue(item)
+			out[i] = redactOutputValue(item, inHeaders)
 		}
 		return out
 	case map[string]any:
-		return redactOutputObject(typed)
+		return redactOutputObject(typed, inHeaders)
 	default:
 		return value
 	}
@@ -137,18 +224,44 @@ func isHeaderContainer(key string) bool {
 	return slices.Contains(headerContainerKeys, strings.ToLower(key))
 }
 
-func isTransportHeader(name string) bool {
-	return slices.Contains(transportHeaderKeys, strings.ToLower(name))
-}
-
 // httpbin 系的 origin 是请求来源 IP；业务输出也可能有 origin（如出发地），只在值确为 IP 时剔除。
-func isRedactedMember(key string, value any) bool {
-	name := strings.ToLower(key)
-	if slices.Contains(internalIdentityKeys, name) {
+func isRedactedMember(key string, value any, inHeaders bool) bool {
+	name, cgi := headerName(key)
+	if name == endpointTokenHeader || slices.Contains(internalIdentityKeys, strings.ToLower(key)) || slices.Contains(internalIdentityKeys, name) ||
+		((inHeaders || cgi) && slices.Contains(transportHeaderKeys, name)) {
 		return true
 	}
-	text, ok := value.(string)
-	return ok && name == "origin" && isIPList(text)
+	return (name == remoteAddressKey || slices.Contains(addressKeys, name)) && isSourceAddress(name, value)
+}
+
+func isSourceAddress(name string, value any) bool {
+	switch typed := value.(type) {
+	case string:
+		return isIPList(typed) || (name == "forwarded" && namesForwardedAddress(typed))
+	case []any:
+		addresses := 0
+		for _, item := range typed {
+			text, ok := item.(string)
+			if !ok {
+				return false
+			}
+			if isSourceAddress(name, text) {
+				addresses++
+			}
+		}
+		return addresses > 0 && (name == "forwarded" || addresses == len(typed))
+	default:
+		return false
+	}
+}
+
+func namesForwardedAddress(value string) bool {
+	for _, param := range forwardedAddress.FindAllStringSubmatch(value, -1) {
+		if isIPAddress(param[1]) {
+			return true
+		}
+	}
+	return false
 }
 
 func isIPList(value string) bool {
@@ -170,6 +283,9 @@ func isTruncationMark(r rune) bool {
 
 func isIPAddress(text string) bool {
 	address := strings.TrimFunc(text, isTextSpace)
+	if parts := addressPortPattern.FindStringSubmatch(address); parts != nil {
+		address = parts[1] + parts[2]
+	}
 	return len(address) <= maxIPAddressLength && (isIPv4(address) || isIPv6(address))
 }
 
@@ -222,76 +338,333 @@ func isTextSpace(r rune) bool {
 //   - 未命中时返回原字符串，格式不变；
 //   - 命中时只删除对应成员，其余成员保持顺序，数字保持源文本；
 //   - 无法安全处理（解析失败、嵌套过深）时，只要文本里出现相应字段名就整体隐藏。
-func redactEmbeddedJSON(text string, depth int) string {
-	trimmed := strings.TrimLeftFunc(text, isTextSpace)
-	if !startsJSON(trimmed) {
-		return maskProse(text, nil)
+func redactEmbeddedJSON(text string, depth int, inHeaders bool) string {
+	var out strings.Builder
+	for _, part := range splitEmbeddedText(text, depth) {
+		switch part.kind {
+		case proseText:
+			out.WriteString(maskProse(part.text, inHeaders, nil))
+		case unparsedText:
+			out.WriteString(redactUnparsedJSON(part.text, inHeaders))
+		default:
+			redacted, changed := redactEmbeddedValue(part.value, depth, inHeaders)
+			if !changed {
+				out.WriteString(part.text)
+				continue
+			}
+			var buffer bytes.Buffer
+			writeEmbeddedValue(&buffer, redacted)
+			out.Write(buffer.Bytes())
+		}
 	}
-	if depth >= maxEmbeddedJSONDepth {
-		return redactUnparsedJSON(text)
+	return out.String()
+}
+
+type textKind int
+
+const (
+	proseText textKind = iota
+	unparsedText
+	parsedText
+)
+
+type textPart struct {
+	kind  textKind
+	text  string
+	value any
+}
+
+func splitEmbeddedText(text string, depth int) []textPart {
+	var parts []textPart
+	for rest := text; rest != ""; {
+		trimmed := strings.TrimLeftFunc(rest, isTextSpace)
+		if !startsJSON(trimmed) {
+			return append(parts, textPart{kind: proseText, text: rest})
+		}
+		end := balancedEnd(trimmed, 0, 0)
+		if depth >= maxEmbeddedJSONDepth || end < 0 || continuesJSON(trimmed[end:]) {
+			return append(parts, unparsedPart(rest, trimmed, depth))
+		}
+		value, err := parseEmbeddedJSON(trimmed[:end])
+		if err != nil {
+			return append(parts, unparsedPart(rest, trimmed, depth))
+		}
+		if lead := len(rest) - len(trimmed); lead > 0 {
+			parts = append(parts, textPart{kind: proseText, text: rest[:lead]})
+		}
+		parts = append(parts, textPart{kind: parsedText, text: trimmed[:end], value: value})
+		rest = trimmed[end:]
 	}
-	parsed, err := parseEmbeddedJSON(text)
-	if err != nil {
-		return redactUnparsedJSON(text)
+	return parts
+}
+
+func unparsedPart(rest, trimmed string, depth int) textPart {
+	if depth < maxEmbeddedJSONDepth && bracketTagPattern.MatchString(trimmed) {
+		return textPart{kind: proseText, text: rest}
 	}
-	redacted, changed := redactEmbeddedValue(parsed, depth)
-	if !changed {
-		return text
+	return textPart{kind: unparsedText, text: rest}
+}
+
+func continuesJSON(rest string) bool {
+	rest = strings.TrimLeftFunc(rest, isTextSpace)
+	return rest != "" && strings.IndexByte(":,]}", rest[0]) >= 0
+}
+
+func balancedEnd(text string, from, level int) int {
+	depth, slashes := 0, 0
+	var quote byte
+	for i := from; i < len(text); i++ {
+		char := text[i]
+		if char == '\\' {
+			slashes++
+			continue
+		}
+		run := slashes
+		slashes = 0
+		switch {
+		case (char == '"' || char == '\'') && run%(2*level+2) == level:
+			if quote == 0 {
+				quote = char
+			} else if quote == char {
+				quote = 0
+				if depth == 0 {
+					return i + 1
+				}
+			}
+		case quote != 0:
+		case char == '{' || char == '[':
+			depth++
+		case char == '}' || char == ']':
+			depth--
+			if depth <= 0 {
+				return i + 1
+			}
+		}
 	}
-	var buffer bytes.Buffer
-	writeEmbeddedValue(&buffer, redacted)
-	return buffer.String()
+	return -1
 }
 
 func startsJSON(trimmed string) bool {
 	return trimmed != "" && strings.IndexByte(`[{"`, trimmed[0]) >= 0
 }
 
-func redactUnparsedJSON(text string) string {
+func redactUnparsedJSON(text string, inHeaders bool) string {
 	decoded := decodeUnicodeEscapes(text)
-	if identityKeyPattern.MatchString(decoded) ||
-		(headerContainerInRaw.MatchString(decoded) && transportKeyInRaw.MatchString(decoded)) ||
+	if namesIdentity(decoded) ||
+		(inHeaders && transportKeyInRaw.MatchString(decoded)) || namesTransportHeader(decoded) ||
 		mentionsSourceIP(decoded) {
 		return redactedText
 	}
-	return maskProse(text, nil)
+	return maskProse(text, inHeaders, nil)
 }
 
-func maskProse(text string, found func(string)) string {
-	hasContainer := headerContainerInRaw.MatchString(text)
-	text = maskProseValues(text, platformValueInProse, found, func(prefix, key, separator, _ string) bool {
-		key = strings.ToLower(key)
-		if key == endpointTokenHeader || slices.Contains(internalIdentityKeys, key) {
+func namesIdentity(decoded string) bool {
+	named := false
+	maskProseValues(decoded, identityInProse, func(string) { named = true }, nil, isIdentityValue)
+	return named
+}
+
+func namesTransportHeader(decoded string) bool {
+	checked := 0
+	for _, region := range headerRegions(decoded) {
+		if region.end <= checked {
+			continue
+		}
+		end := region.end
+		if !region.text {
+			if braces := bracesEnd(decoded, region.start); braces < 0 {
+				return transportKeyInRaw.MatchString(decoded[region.start:])
+			} else if braces > end {
+				end = braces
+			}
+		}
+		if transportKeyInRaw.MatchString(decoded[region.start:end]) {
 			return true
 		}
-		return hasContainer && strings.ContainsAny(prefix, `"'`) && strings.ContainsAny(separator, `"'`)
+		checked = end
+	}
+	return false
+}
+
+func bracesEnd(text string, from int) int {
+	depth := 0
+	for i := from; i < len(text); i++ {
+		switch text[i] {
+		case '{', '[':
+			depth++
+		case '}', ']':
+			depth--
+			if depth <= 0 {
+				return i + 1
+			}
+		}
+	}
+	return -1
+}
+
+type headerRegion struct {
+	start, end int
+	text       bool
+}
+
+func headerRegions(text string) []headerRegion {
+	var regions []headerRegion
+	for offset := 0; ; {
+		match := headerContainerValue.FindStringSubmatchIndex(text[offset:])
+		if match == nil {
+			return regions
+		}
+		region := headerRegion{start: offset + match[1]}
+		offset = region.start
+		opening := strings.TrimLeft(text[region.start:], `\`)
+		if opening == "" || strings.IndexByte("{[\"'", opening[0]) < 0 {
+			continue
+		}
+		region.text = opening[0] == '"' || opening[0] == '\''
+		region.end = balancedEnd(text, region.start, match[3]-match[2])
+		if region.end < 0 {
+			region.end = len(text)
+		}
+		regions = append(regions, region)
+		offset = region.end
+	}
+}
+
+func maskHeaderLines(text string, inHeaders bool, found func(string)) string {
+	if inHeaders {
+		return maskProseValues(text, headerLinePattern, found, nil, nil)
+	}
+	var out strings.Builder
+	copied := 0
+	for _, region := range headerRegions(text) {
+		if !region.text {
+			continue
+		}
+		content := strings.TrimLeft(text[region.start:region.end], `\`)[1:]
+		start := region.end - len(content)
+		content = strings.TrimRight(strings.TrimRight(content, `"'`), `\`)
+		out.WriteString(text[copied:start])
+		out.WriteString(maskProseValues(content, headerLinePattern, found, nil, nil))
+		copied = start + len(content)
+	}
+	if copied == 0 {
+		return text
+	}
+	out.WriteString(text[copied:])
+	return out.String()
+}
+
+func maskProse(text string, inHeaders bool, found func(string)) string {
+	text = maskHeaderLines(text, inHeaders, found)
+	quoted := inHeaderRegion(headerRegions(text), nil)
+	text = maskProseValues(text, quotedHeaderLine, found, func(field proseField) bool { return inHeaders || quoted(field) }, nil)
+	text = maskProseValues(text, printedHeader, found, func(field proseField) bool {
+		name, cgi := headerName(field.key)
+		return inHeaders || cgi || name == endpointTokenHeader
+	}, nil)
+	text = maskProseValues(text, endpointTokenInProse, found, func(field proseField) bool {
+		startsLine := field.prefix == "" || strings.ContainsAny(field.prefix[len(field.prefix)-1:], "\r\n") || escapedBreak.MatchString(field.prefix)
+		return strings.Contains(field.separator, ":") && (startsLine || !strings.HasSuffix(field.separator, ":"))
+	}, nil)
+	inRegion := inHeaderRegion(headerRegions(text), func(region headerRegion, field proseField) bool {
+		return region.text || isQuotedKey(field)
 	})
-	return maskProseValues(text, addressValueInProse, found, func(_, _, _, value string) bool {
-		return isIPList(proseWrapping.Replace(value))
+	text = maskProseValues(text, platformValueInProse, found, func(field proseField) bool {
+		name, cgi := headerName(field.key)
+		return inHeaders || name == endpointTokenHeader || (cgi && isQuotedKey(field)) || inRegion(field)
+	}, nil)
+	text = maskProseValues(text, identityInProse, found, nil, isIdentityValue)
+	return maskProseValues(text, addressValueInProse, found, nil, func(field proseField) bool {
+		name, _ := headerName(field.key)
+		return !continuesWord(field.after) && (isSourceAddress(name, field.value) || isSourceAddress(name, proseValueText(field.value)))
 	})
 }
 
-func maskProseValues(text string, pattern *regexp.Regexp, found func(string), hidden func(prefix, key, separator, value string) bool) string {
+func inHeaderRegion(regions []headerRegion, accept func(headerRegion, proseField) bool) func(proseField) bool {
+	return func(field proseField) bool {
+		for len(regions) > 0 && regions[0].end <= field.start {
+			regions = regions[1:]
+		}
+		return len(regions) > 0 && field.start >= regions[0].start && (accept == nil || accept(regions[0], field))
+	}
+}
+
+func isQuotedKey(field proseField) bool {
+	return strings.ContainsAny(field.prefix, `"'`) && strings.ContainsAny(field.separator, `"'`)
+}
+
+// 平台注入的身份是 UUID、ps1_ 作用域或 openlinker-cloud，都含数字或连字符；其余写法是列名、变量或类型。
+func isIdentityValue(field proseField) bool {
+	if !strings.ContainsAny(proseValueText(field.value), "0123456789-") {
+		return false
+	}
+	return quotedOrList.MatchString(field.value) ||
+		!(identityExpression.MatchString(field.value) || strings.HasPrefix(field.after, "("))
+}
+
+func isNestedKey(field proseField) bool {
+	return strings.ContainsAny(field.separator, "\r\n") && nestedKeyPattern.MatchString(field.value)
+}
+
+func continuesWord(after string) bool {
+	return after != "" && (after[0] == '-' || after[0] == '_' || after[0] >= '0' && after[0] <= '9' ||
+		after[0] >= 'a' && after[0] <= 'z' || after[0] >= 'A' && after[0] <= 'Z')
+}
+
+func proseValueText(value string) string {
+	text := value
+	if list := goListValuePattern.FindStringSubmatch(value); list != nil {
+		text = list[1]
+	} else if strings.HasPrefix(value, "[") {
+		text = strings.TrimSuffix(value[1:], "]")
+	} else {
+		text = strings.TrimPrefix(text, "b")
+		if text == value || strings.IndexAny(text, `"'`) != 0 {
+			return proseWrapping.Replace(value)
+		}
+	}
+	text = proseWrapping.Replace(text)
+	if text == "" || strings.HasPrefix(value, "[") {
+		return proseListSpace.ReplaceAllString(strings.TrimFunc(text, isTextSpace), ",")
+	}
+	return text
+}
+
+type proseField struct {
+	start                                int
+	prefix, key, separator, value, after string
+}
+
+func maskProseValues(
+	text string, pattern prosePattern, found func(string),
+	inScope, sensitive func(proseField) bool,
+) string {
 	var out strings.Builder
 	copied, offset := 0, 0
 	for {
-		match := pattern.FindStringSubmatchIndex(text[offset:])
+		match := pattern.field.FindStringSubmatchIndex(text[offset:])
 		if match == nil {
 			break
 		}
 		part := func(group int) string { return text[offset+match[2*group] : offset+match[2*group+1]] }
-		start, end, value := offset+match[8], offset+match[9], part(4)
-		if !hidden(part(1), part(2), part(3), value) {
+		start := offset + match[1]
+		field := proseField{start: start, prefix: part(1), key: part(2), separator: part(3)}
+		if inScope == nil || inScope(field) {
+			field.value = pattern.valueOf(text, field)
+			field.after = text[start+len(field.value):]
+		}
+		value := field.value
+		if value == "" || value == redactedText || isNestedKey(field) || (sensitive != nil && !sensitive(field)) {
 			offset = start - 1
 			continue
 		}
 		if found != nil {
-			found(proseWrapping.Replace(value))
+			found(proseValueText(value))
 		}
 		opening, closing := proseQuotes(value)
 		out.WriteString(text[copied:start])
 		out.WriteString(opening + redactedText + closing)
-		copied, offset = end, end
+		copied, offset = start+len(value), start+len(value)
 	}
 	if copied == 0 {
 		return text
@@ -301,21 +674,19 @@ func maskProseValues(text string, pattern *regexp.Regexp, found func(string), hi
 }
 
 func proseQuotes(value string) (string, string) {
-	quote := strings.TrimLeft(value, `\`)[:1]
-	switch {
-	case quote != `"` && quote != `'`:
+	opening := proseOpening.FindString(value)
+	if opening == "" {
 		return "", ""
-	case value[0] == '\\':
-		return value[:strings.Index(value, quote)+1], ""
-	case len(value) > 1 && strings.HasSuffix(value, quote):
-		return quote, quote
-	default:
-		return quote, ""
 	}
+	quote := opening[len(opening)-1:]
+	if opening[0] != '\\' && len(value) > len(opening) && strings.HasSuffix(value, quote) {
+		return opening, quote
+	}
+	return opening, ""
 }
 
 func mentionsSourceIP(decoded string) bool {
-	for _, match := range originInRaw.FindAllStringSubmatch(decoded, -1) {
+	for _, match := range sourceAddressInRaw.FindAllStringSubmatch(decoded, -1) {
 		if isIPList(match[1]) {
 			return true
 		}
@@ -410,16 +781,16 @@ func parseEmbeddedValue(decoder *json.Decoder, nesting int) (any, error) {
 	return object, err
 }
 
-func redactEmbeddedValue(value any, depth int) (any, bool) {
+func redactEmbeddedValue(value any, depth int, inHeaders bool) (any, bool) {
 	switch typed := value.(type) {
 	case string:
-		redacted := redactEmbeddedJSON(typed, depth+1)
+		redacted := redactEmbeddedJSON(typed, depth+1, inHeaders)
 		return redacted, redacted != typed
 	case []any:
 		changed := false
 		out := make([]any, len(typed))
 		for i, item := range typed {
-			redacted, itemChanged := redactEmbeddedValue(item, depth)
+			redacted, itemChanged := redactEmbeddedValue(item, depth, inHeaders)
 			out[i] = redacted
 			changed = changed || itemChanged
 		}
@@ -428,23 +799,11 @@ func redactEmbeddedValue(value any, depth int) (any, bool) {
 		changed := false
 		out := make(embeddedObject, 0, len(typed))
 		for _, member := range typed {
-			if isRedactedMember(member.key, member.value) {
+			if isRedactedMember(member.key, member.value, inHeaders) {
 				changed = true
 				continue
 			}
-			memberValue := member.value
-			if headers, ok := memberValue.(embeddedObject); ok && isHeaderContainer(member.key) {
-				kept := make(embeddedObject, 0, len(headers))
-				for _, header := range headers {
-					if isTransportHeader(header.key) {
-						changed = true
-						continue
-					}
-					kept = append(kept, header)
-				}
-				memberValue = kept
-			}
-			redacted, memberChanged := redactEmbeddedValue(memberValue, depth)
+			redacted, memberChanged := redactEmbeddedValue(member.value, depth, inHeaders || isHeaderContainer(member.key))
 			changed = changed || memberChanged
 			out = append(out, embeddedMember{key: member.key, value: redacted})
 		}
@@ -495,36 +854,13 @@ func writeEmbeddedString(buffer *bytes.Buffer, text string) {
 	buffer.Truncate(buffer.Len() - 1)
 }
 
-func collectRedactedValues(value any, depth int, add func(any)) {
-	var member func(key string, item any)
-	member = func(key string, item any) {
-		if isRedactedMember(key, item) {
+func collectRedactedValues(value any, depth int, inHeaders bool, add func(any)) {
+	member := func(key string, item any) {
+		if isRedactedMember(key, item, inHeaders) {
 			collectLeafValues(item, add)
 			return
 		}
-		if isHeaderContainer(key) {
-			switch headers := item.(type) {
-			case map[string]any:
-				for name, header := range headers {
-					if isTransportHeader(name) {
-						collectLeafValues(header, add)
-						continue
-					}
-					member(name, header)
-				}
-				return
-			case embeddedObject:
-				for _, header := range headers {
-					if isTransportHeader(header.key) {
-						collectLeafValues(header.value, add)
-						continue
-					}
-					member(header.key, header.value)
-				}
-				return
-			}
-		}
-		collectRedactedValues(item, depth, add)
+		collectRedactedValues(item, depth, inHeaders || isHeaderContainer(key), add)
 	}
 	switch typed := value.(type) {
 	case map[string]any:
@@ -537,25 +873,19 @@ func collectRedactedValues(value any, depth int, add func(any)) {
 		}
 	case []any:
 		for _, item := range typed {
-			collectRedactedValues(item, depth, add)
+			collectRedactedValues(item, depth, inHeaders, add)
 		}
 	case string:
-		trimmed := strings.TrimLeftFunc(typed, isTextSpace)
-		if !startsJSON(trimmed) {
-			maskProse(typed, func(value string) { collectLeafValues(value, add) })
-			return
-		}
-		if depth < maxEmbeddedJSONDepth {
-			if parsed, err := parseEmbeddedJSON(typed); err == nil {
-				collectRedactedValues(parsed, depth+1, add)
-				return
+		for _, part := range splitEmbeddedText(typed, depth) {
+			switch {
+			case part.kind == parsedText:
+				collectRedactedValues(part.value, depth+1, inHeaders, add)
+			case part.kind == unparsedText && redactUnparsedJSON(part.text, inHeaders) == redactedText:
+				add(part.text)
+			default:
+				maskProse(part.text, inHeaders, func(value string) { collectLeafValues(value, add) })
 			}
 		}
-		if redactUnparsedJSON(typed) == redactedText {
-			add(typed)
-			return
-		}
-		maskProse(typed, func(value string) { collectLeafValues(value, add) })
 	}
 }
 

@@ -299,10 +299,12 @@ func TestRuntimeReplayAndDeadLetterHandlers(t *testing.T) {
 	dlqCtx, dlqRecorder := newRuntimeDispatchContext(&runtimeDispatchRequest{
 		method: http.MethodGet,
 		target: "/api/v1/admin/runtime/dead-letters?limit=25&offset=5",
+		userID: userID.String(),
 	})
 	require.NoError(t, h.ListRuntimeDeadLetters(dlqCtx))
 	require.Equal(t, http.StatusOK, dlqRecorder.Code)
 	require.Equal(t, int32(25), mock.deadLetterLimit)
+	require.Equal(t, userID, mock.deadLetterViewer)
 	require.Equal(t, int32(5), mock.deadLetterOffset)
 	var listed RuntimeDeadLetterListResponse
 	decodeRuntimeDispatchJSON(t, dlqRecorder, &listed)
@@ -802,6 +804,7 @@ type mockRuntimeService struct {
 	replayResp           *RunResponse
 
 	deadLetterLimit  int32
+	deadLetterViewer uuid.UUID
 	deadLetterOffset int32
 	deadLetterResp   *RuntimeDeadLetterListResponse
 
@@ -875,8 +878,10 @@ func (m *mockRuntimeService) ReplayRun(
 
 func (m *mockRuntimeService) ListRuntimeDeadLetters(
 	_ context.Context,
+	viewerID uuid.UUID,
 	limit, offset int32,
 ) (*RuntimeDeadLetterListResponse, error) {
+	m.deadLetterViewer = viewerID
 	m.deadLetterLimit = limit
 	m.deadLetterOffset = offset
 	return m.deadLetterResp, m.err
