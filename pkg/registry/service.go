@@ -750,8 +750,10 @@ func (s *Service) CreateRemoteProxyRun(ctx context.Context, requestingUserID uui
 	if err != nil {
 		return nil, httpx.ServiceUnavailable("读取远端 Registry 响应失败")
 	}
+	// 远端 Agent 的创建者和令牌这里都不知道，除本次使用的凭据外只能靠规则。
+	remoteProjection := runoutput.ForNonCreator(token)
 	if httpResp.StatusCode < 200 || httpResp.StatusCode >= 300 {
-		msg := strings.TrimSpace(string(respBody))
+		msg, _ := remoteProjection.Text(strings.TrimSpace(string(respBody)))
 		if len(msg) > 300 {
 			msg = msg[:300]
 		}
@@ -772,8 +774,7 @@ func (s *Service) CreateRemoteProxyRun(ctx context.Context, requestingUserID uui
 		RemoteAPIBaseURL: remoteRoot,
 		RegistryPeerID:   registryPeerID,
 		RouteMode:        routeMode,
-		// 远端 Agent 的创建者和令牌这里都不知道，只能靠规则。
-		RemoteRun: projectProxyRun(runoutput.ForNonCreator(), remoteRun),
+		RemoteRun:        projectProxyRun(remoteProjection, remoteRun),
 	}, nil
 }
 

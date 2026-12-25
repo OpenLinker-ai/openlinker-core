@@ -313,16 +313,17 @@ func isBrowserExecutionProfileVisibilityViolation(err error) bool {
 		pgErr.ConstraintName == "agents_browser_execution_profile_private"
 }
 
-func (s *Service) ListTasks(ctx context.Context, query, status string, limit, offset int32) (*TaskListResponse, error) {
+func (s *Service) ListTasks(ctx context.Context, viewerID uuid.UUID, query, status string, limit, offset int32) (*TaskListResponse, error) {
 	query = strings.TrimSpace(query)
 	status = normalizeTaskFilter(status, taskStatusValues)
 	limit, offset = normalizePage(limit, offset)
 
 	params := db.ListAdminTasksParams{
-		Query:  query,
-		Status: status,
-		Limit:  limit,
-		Offset: offset,
+		Query:    query,
+		Status:   status,
+		Limit:    limit,
+		Offset:   offset,
+		ViewerID: viewerID,
 	}
 	items, err := s.queries.ListAdminTasks(ctx, params)
 	if err != nil {
@@ -330,8 +331,9 @@ func (s *Service) ListTasks(ctx context.Context, query, status string, limit, of
 		return nil, httpx.Internal("加载任务列表失败")
 	}
 	total, err := s.queries.CountAdminTasks(ctx, db.CountAdminTasksParams{
-		Query:  query,
-		Status: status,
+		Query:    query,
+		Status:   status,
+		ViewerID: viewerID,
 	})
 	if err != nil {
 		log.Error().Err(err).Msg("admin.CountTasks")
@@ -346,7 +348,7 @@ func (s *Service) ListTasks(ctx context.Context, query, status string, limit, of
 	for _, row := range items {
 		item := toTaskItem(&row)
 		if row.TaskQuery.CompletionSummary != nil && row.TaskQuery.CompletionRunID != nil {
-			summary, changed := runoutput.ProjectCompletionSummary(uuid.Nil, *row.TaskQuery.CompletionSummary, sources[*row.TaskQuery.CompletionRunID])
+			summary, changed := runoutput.ProjectCompletionSummary(viewerID, *row.TaskQuery.CompletionSummary, sources[*row.TaskQuery.CompletionRunID])
 			item.CompletionSummary = &summary
 			item.CompletionSummaryRedacted = changed
 		}

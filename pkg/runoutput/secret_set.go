@@ -144,6 +144,18 @@ func (s *secretSet) maskKey(key string) string {
 	return s.maskFragments(key)
 }
 
+func (s *secretSet) matchesFold(text string) bool {
+	if s.empty() || text == "" {
+		return false
+	}
+	for known := range s.exact {
+		if strings.EqualFold(known, text) {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *secretSet) maskFragments(text string) string {
 	if len(s.lengths) == 0 || len(text) < secretPrefixLength {
 		return text

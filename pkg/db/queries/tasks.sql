@@ -45,7 +45,10 @@ WHERE user_id = $1
       $2::text = ''
       OR id::text ILIKE '%' || $2 || '%'
       OR query ILIKE '%' || $2 || '%'
-	      OR COALESCE(completion_summary, '') ILIKE '%' || $2 || '%'
+	      OR (completion_summary ILIKE '%' || $2 || '%' AND EXISTS (
+          SELECT 1 FROM runs completion_run JOIN agents completion_agent ON completion_agent.id = completion_run.agent_id
+          WHERE completion_run.id = completion_run_id AND completion_agent.creator_id = $1
+      ))
 	      OR COALESCE(completion_run_id::text, '') ILIKE '%' || $2 || '%'
       OR array_to_string(COALESCE(parsed_skills, ARRAY[]::text[]), ' ') ILIKE '%' || $2 || '%'
       OR array_to_string(COALESCE(mcp_tools, ARRAY[]::text[]), ' ') ILIKE '%' || $2 || '%'
@@ -73,7 +76,10 @@ WHERE user_id = $1
       $2::text = ''
       OR id::text ILIKE '%' || $2 || '%'
       OR query ILIKE '%' || $2 || '%'
-	      OR COALESCE(completion_summary, '') ILIKE '%' || $2 || '%'
+	      OR (completion_summary ILIKE '%' || $2 || '%' AND EXISTS (
+          SELECT 1 FROM runs completion_run JOIN agents completion_agent ON completion_agent.id = completion_run.agent_id
+          WHERE completion_run.id = completion_run_id AND completion_agent.creator_id = $1
+      ))
 	      OR COALESCE(completion_run_id::text, '') ILIKE '%' || $2 || '%'
       OR array_to_string(COALESCE(parsed_skills, ARRAY[]::text[]), ' ') ILIKE '%' || $2 || '%'
       OR array_to_string(COALESCE(mcp_tools, ARRAY[]::text[]), ' ') ILIKE '%' || $2 || '%'
@@ -117,7 +123,10 @@ LEFT JOIN agents chosen ON chosen.id = t.chosen_agent_id
 WHERE (
     $1::text = ''
     OR t.query ILIKE '%' || $1 || '%'
-    OR COALESCE(t.completion_summary, '') ILIKE '%' || $1 || '%'
+    OR (t.completion_summary ILIKE '%' || $1 || '%' AND EXISTS (
+          SELECT 1 FROM runs completion_run JOIN agents completion_agent ON completion_agent.id = completion_run.agent_id
+          WHERE completion_run.id = t.completion_run_id AND completion_agent.creator_id = $5
+      ))
     OR u.email ILIKE '%' || $1 || '%'
     OR u.display_name ILIKE '%' || $1 || '%'
     OR chosen.slug ILIKE '%' || $1 || '%'
@@ -141,7 +150,10 @@ LEFT JOIN agents chosen ON chosen.id = t.chosen_agent_id
 WHERE (
     $1::text = ''
     OR t.query ILIKE '%' || $1 || '%'
-    OR COALESCE(t.completion_summary, '') ILIKE '%' || $1 || '%'
+    OR (t.completion_summary ILIKE '%' || $1 || '%' AND EXISTS (
+          SELECT 1 FROM runs completion_run JOIN agents completion_agent ON completion_agent.id = completion_run.agent_id
+          WHERE completion_run.id = t.completion_run_id AND completion_agent.creator_id = $3
+      ))
     OR u.email ILIKE '%' || $1 || '%'
     OR u.display_name ILIKE '%' || $1 || '%'
     OR chosen.slug ILIKE '%' || $1 || '%'

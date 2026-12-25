@@ -185,3 +185,19 @@ func assertDelegatedResponseMatchesContract(t *testing.T, response []byte) {
 		assert.Contains(t, contract.Defs.Response.Properties, field)
 	}
 }
+
+func TestDelegatedReadStaysWithinTheResponseLimitAfterMasking(t *testing.T) {
+	h := setupDelegatedRead(t)
+	const token = "abcdefgh"
+	target := h.newAgent(t, insertCreator(t, h.pool), func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"output": map[string]any{"text": strings.Repeat(token, 420000)}})
+	})
+	setAgentEndpointToken(t, h.pool, target, token)
+	view := h.call(target, "expanding")
+	raw, err := json.Marshal(view)
+	require.NoError(t, err)
+	require.LessOrEqual(t, int64(len(raw)), int64(runtime.MaxRuntimeMessageBytes))
+	require.NotContains(t, string(raw), token)
+	require.JSONEq(t, `{"output_redacted":true}`, string(view.Output))
+}

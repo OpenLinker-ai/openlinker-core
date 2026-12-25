@@ -99,6 +99,17 @@ func (p Projection) Token(text string) (string, bool) {
 	return out, out != text
 }
 
+// Digest 用于会被统一转成小写的十六进制摘要，与已知的值比对时不区分大小写。
+func (p Projection) Digest(text string) (string, bool) {
+	if !p.active {
+		return text, false
+	}
+	if p.secrets.matchesFold(text) {
+		return redactedText, true
+	}
+	return p.Token(text)
+}
+
 // JSON 过滤已序列化的内容，保留成员顺序和数字原文；没有命中时原样返回。
 func (p Projection) JSON(raw []byte) ([]byte, bool) {
 	if !p.active || len(raw) == 0 {

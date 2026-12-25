@@ -31,6 +31,10 @@ func (s *Service) proxyRunProjection(ctx context.Context, requestingUserID uuid.
 }
 
 func (s *Service) projectProxyRunForRequester(ctx context.Context, requestingUserID uuid.UUID, resp ProxyRunResponse) (*ProxyRunResponse, error) {
+	// 刚创建的 Run 没有可过滤的内容；此时查询失败不能让调用方以为没有创建成功。
+	if resp.Output == nil && resp.OutputSummary == "" && resp.ErrorCode == "" && resp.ErrorMessage == "" {
+		return &resp, nil
+	}
 	projection, err := s.proxyRunProjection(ctx, requestingUserID, resp.LocalAgentID)
 	if err != nil {
 		return nil, err
@@ -57,11 +61,13 @@ func projectProxyRunArtifact(projection runoutput.Projection, artifact ProxyRunA
 	artifact.OutputRedacted = titleChanged || contentChanged
 	for _, field := range []*string{
 		&artifact.ArtifactType, &artifact.SourceArtifactID, &artifact.MimeType, &artifact.FileURI, &artifact.FileName,
-		&artifact.FileSHA256,
 	} {
 		masked, changed := projection.Token(*field)
 		*field = masked
 		artifact.OutputRedacted = artifact.OutputRedacted || changed
 	}
+	digest, digestChanged := projection.Digest(artifact.FileSHA256)
+	artifact.FileSHA256 = digest
+	artifact.OutputRedacted = artifact.OutputRedacted || digestChanged
 	return artifact
 }

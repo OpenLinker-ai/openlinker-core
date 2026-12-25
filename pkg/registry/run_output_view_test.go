@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/OpenLinker-ai/openlinker-core/pkg/httpx"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/registry"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -128,6 +129,24 @@ func TestProxyRunReadsAreFilteredForRequester(t *testing.T) {
 		assert.Equal(t, "/"+proxyEchoToken, requested)
 		assert.Equal(t, "[redacted].txt", download.FileName)
 	})
+	t.Run("digest that is a credential in another case", func(t *testing.T) {
+		credential := strings.Repeat("AB12", 16)
+		id, _ := complete(requester, "metadata_only", registry.CompleteProxyRunRequest{Status: "success", Output: map[string]any{
+			"artifacts": []any{map[string]any{"id": "d1", "title": "digest", "file_uri": "https://files.example/a", "file_sha256": credential}},
+		}})
+		_, err := pool.Exec(ctx, `UPDATE agents SET endpoint_auth_header=$2 WHERE id=(SELECT local_agent_id FROM proxy_runs WHERE id=$1)`, id, credential)
+		require.NoError(t, err)
+		artifacts, err := svc.ListProxyRunArtifacts(ctx, requester, id)
+		require.NoError(t, err)
+		require.Len(t, artifacts, 1)
+		assert.Equal(t, "[redacted]", artifacts[0].FileSHA256)
+	})
+	t.Run("credential cut by a length limit", func(t *testing.T) {
+		id, _ := complete(requester, "metadata_only", registry.CompleteProxyRunRequest{Status: "failed", ErrorCode: "E", ErrorMessage: strings.Repeat("x ", 200) + proxyEchoToken[:len(proxyEchoToken)-1]})
+		got, err := svc.GetProxyRun(ctx, requester, id)
+		require.NoError(t, err)
+		assert.NotContains(t, got.ErrorMessage, proxyEchoToken[:8])
+	})
 	t.Run("summary policy", func(t *testing.T) {
 		id, _ := complete(requester, "store_run_summary", registry.CompleteProxyRunRequest{Status: "success", Output: proxyEchoOutput(), OutputSummary: string(summary)})
 		got, err := svc.GetProxyRun(ctx, requester, id)
@@ -194,5 +213,29 @@ func TestRemoteProxyRunRelayIsFiltered(t *testing.T) {
 			assert.NotContains(t, string(raw), "203.0.113.7")
 			assert.False(t, strings.Contains(string(raw), "X-Openlinker-Token"))
 		})
+	}
+}
+
+func TestRemoteProxyRunErrorsAreFiltered(t *testing.T) {
+	const bearer = "remote-token-123"
+	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"headers": map[string]any{"Authorization": r.Header.Get("Authorization")}, "origin": "203.0.113.7",
+			"padding": strings.Repeat("x", 230), "seen": bearer, "message": "refused",
+		})
+	}))
+	defer remote.Close()
+	_, err := newLocalRegistryService(nil).CreateRemoteProxyRun(context.Background(), uuid.Nil, &registry.CreateRemoteProxyRunRequest{
+		RemoteAPIBaseURL: remote.URL, RemoteBearerToken: bearer, RemoteRegistryListingID: uuid.NewString(),
+		IdempotencyKey: "cross-route-123", Input: map[string]any{"q": "x"},
+	})
+	var httpErr *httpx.HTTPError
+	require.ErrorAs(t, err, &httpErr)
+	assert.Equal(t, http.StatusBadGateway, httpErr.Status)
+	assert.Equal(t, httpx.CodeServiceUnavailable, httpErr.Code)
+	assert.Contains(t, httpErr.Message, "refused")
+	for _, leaked := range []string{bearer, bearer[:8], "203.0.113.7"} {
+		assert.NotContains(t, httpErr.Message, leaked)
 	}
 }

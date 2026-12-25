@@ -152,12 +152,14 @@ func projectRunArtifact(projection RunProjection, artifact RunArtifactResponse) 
 	changed = changed || titleChanged
 	for _, field := range []*string{
 		&artifact.ArtifactType, &artifact.SourceArtifactID, &artifact.MimeType, &artifact.FileURI, &artifact.FileName,
-		&artifact.FileSHA256,
 	} {
 		masked, fieldChanged := projection.Output.Token(*field)
 		*field = masked
 		changed = changed || fieldChanged
 	}
+	digest, digestChanged := projection.Output.Digest(artifact.FileSHA256)
+	artifact.FileSHA256 = digest
+	changed = changed || digestChanged
 	if artifact.FileSizeBytes != nil && projection.Output.HidesNumber(*artifact.FileSizeBytes) {
 		artifact.FileSizeBytes = nil
 		changed = true
@@ -196,6 +198,11 @@ func delegatedRunProjection(callerCreatorID, targetCreatorID *uuid.UUID, targetE
 	return runoutput.ForViewer(viewerID, creatorID, targetEndpointToken)
 }
 
+const delegatedEnvelopeBytes = 16 << 10
+
+// 遮盖后的文字可能比原值长；放不进响应上限时只返回这个占位对象。
+var oversizedDelegatedOutput = json.RawMessage(`{"output_redacted":true}`)
+
 // projectDelegatedRun 过滤后返回内容是否有变化。未变化的输出保留原始字节，数字的写法不受影响。
 func projectDelegatedRun(view *DelegatedRunView, projection runoutput.Projection) (bool, error) {
 	if !projection.Active() {
@@ -214,6 +221,9 @@ func projectDelegatedRun(view *DelegatedRunView, projection runoutput.Projection
 			raw, err := json.Marshal(projected)
 			if err != nil {
 				return false, err
+			}
+			if len(raw) > len(view.Output) && int64(len(raw)) > MaxRuntimeMessageBytes-delegatedEnvelopeBytes {
+				raw = oversizedDelegatedOutput
 			}
 			view.Output = raw
 			outputChanged = true

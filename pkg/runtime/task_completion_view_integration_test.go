@@ -100,9 +100,50 @@ func TestTaskCompletionSummaryIsFilteredForViewer(t *testing.T) {
 		require.NoError(t, pool.QueryRow(ctx, `SELECT completion_summary FROM task_queries WHERE id=$1`, taskID).Scan(&stored))
 		assert.Contains(t, stored, taskEchoToken)
 	})
+	t.Run("search cannot confirm a hidden summary", func(t *testing.T) {
+		administrator := insertRuntimeUser(t, pool)
+		buyerTask, creatorTask := runTask(buyer, echo), runTask(creator, echo)
+		search := func(user uuid.UUID, query string) []string {
+			page, err := tasks.ListMinePage(ctx, user, query, "", "", 1, 50)
+			require.NoError(t, err)
+			require.EqualValues(t, len(page.Items), page.Total)
+			ids := []string{}
+			for _, item := range page.Items {
+				ids = append(ids, item.ID)
+			}
+			return ids
+		}
+		for _, query := range []string{taskEchoToken, taskEchoToken[:6], "203.0.113.7"} {
+			assert.Empty(t, search(buyer, query))
+			assert.Contains(t, search(creator, query), creatorTask.String())
+			hidden, err := admin.NewService(pool).ListTasks(ctx, administrator, query, "", 50, 0)
+			require.NoError(t, err)
+			assert.Empty(t, hidden.Items)
+			assert.Zero(t, hidden.Total)
+			own, err := admin.NewService(pool).ListTasks(ctx, creator, query, "", 50, 0)
+			require.NoError(t, err)
+			assert.NotEmpty(t, own.Items)
+			assert.EqualValues(t, len(own.Items), own.Total)
+		}
+		assert.Equal(t, []string{buyerTask.String()}, search(buyer, buyerTask.String()))
+	})
+	t.Run("administrator who owns the Agent reads the original", func(t *testing.T) {
+		taskID := runTask(buyer, echo)
+		list, err := admin.NewService(pool).ListTasks(ctx, creator, "", "", 100, 0)
+		require.NoError(t, err)
+		seen := false
+		for _, item := range list.Items {
+			if item.ID == taskID.String() {
+				seen = true
+				assert.Contains(t, *item.CompletionSummary, taskEchoToken)
+				assert.False(t, item.CompletionSummaryRedacted)
+			}
+		}
+		assert.True(t, seen)
+	})
 	t.Run("admin reads the filtered summary", func(t *testing.T) {
 		ownTask := runTask(creator, echo)
-		list, err := admin.NewService(pool).ListTasks(ctx, "", "", 50, 0)
+		list, err := admin.NewService(pool).ListTasks(ctx, insertRuntimeUser(t, pool), "", "", 50, 0)
 		require.NoError(t, err)
 		seen := false
 		for _, item := range list.Items {
