@@ -29,6 +29,12 @@ runtime protocol, and migration contract are declared stable.
   `next_action` and error codes mask known credentials.
 - Deliveries and task callbacks queued by an earlier version are filtered
   before each send. Stored rows are not rewritten.
+- Workflow Run history search matches output and error text only when every step
+  Agent belongs to the caller, so a query can no longer probe hidden values.
+  Search by input, id, status, node and Agent is unchanged.
+- Unparseable JSON text that carries a source IP in `origin` is hidden as a whole.
+  Callback envelopes keep their protocol fields, and A2A callbacks carry
+  `metadata.openlinker_output_redacted` when their content was filtered.
 
 ### Agent presence and notifications
 

@@ -2,30 +2,20 @@ package runoutput
 
 import (
 	"bytes"
-	"encoding/json"
+	"maps"
 	"reflect"
-	"regexp"
 	"slices"
-	"sort"
-	"strings"
 
 	"github.com/google/uuid"
 )
 
-// 太短的令牌按原值替换会误伤业务文本，这种令牌只靠请求头规则处理。
-const minMaskedSecretLength = 8
-
-const maxSecretEscapeLevels = 3
-
 var freeTextKeys = []string{"text", "content", "message", "delta", "error_message"}
-
-var echoedOriginInText = regexp.MustCompile(`(?i)["']origin\\*["']\s*:\s*\\*["'][0-9a-f:.,\s]+\\*["']`)
 
 // Projection 决定一次读取要如何过滤。零值不过滤。
 type Projection struct {
 	active     bool
 	valuesOnly bool
-	secrets    []string
+	secrets    *secretSet
 }
 
 // ForViewer 只对 Agent 创建者保留原文：创建者本来就掌握自己的端点和令牌，其他人都要过滤。
@@ -41,7 +31,11 @@ func ForViewer(viewerID, creatorID uuid.UUID, endpointToken *string) Projection 
 
 // ForNonCreator 用于已知查看者不是创建者的读取。tokens 是涉及 Agent 当前的端点令牌。
 func ForNonCreator(tokens ...string) Projection {
-	return Projection{active: true}.withSecrets(tokens)
+	values := make([]any, len(tokens))
+	for i, token := range tokens {
+		values[i] = token
+	}
+	return Projection{active: true}.withSecrets(values)
 }
 
 // WithRedactedValuesOf 追加 sources 中会被剔除的值，使改名或转述后的同一个值也被遮盖。
@@ -49,9 +43,9 @@ func (p Projection) WithRedactedValuesOf(sources ...map[string]any) Projection {
 	if !p.active {
 		return p
 	}
-	values := []string{}
+	values := []any{}
 	for _, source := range sources {
-		collectRedactedValues(source, 0, func(value string) { values = append(values, value) })
+		collectRedactedValues(source, 0, func(value any) { values = append(values, value) })
 	}
 	return p.withSecrets(values)
 }
@@ -62,46 +56,9 @@ func (p Projection) ValuesOnly() Projection {
 	return p
 }
 
-func (p Projection) withSecrets(values []string) Projection {
-	secrets := slices.Clone(p.secrets)
-	add := func(secret string) {
-		if len(secret) < minMaskedSecretLength && !isIPv4(secret) {
-			return
-		}
-		for level := 0; level <= maxSecretEscapeLevels; level++ {
-			for _, form := range []string{secret, escapedJSONText(secret, true)} {
-				if !slices.Contains(secrets, form) {
-					secrets = append(secrets, form)
-				}
-			}
-			escaped := escapedJSONText(secret, false)
-			if escaped == secret {
-				return
-			}
-			secret = escaped
-		}
-	}
-	for _, value := range values {
-		value = strings.TrimSpace(value)
-		add(value)
-		// MCP 端点的令牌可能以 Authorization: Bearer xxx 发出，回显时只剩后半段也要命中。
-		if len(value) > 7 && strings.EqualFold(value[:7], "bearer ") {
-			add(strings.TrimSpace(value[7:]))
-		}
-	}
-	// 先替换长的，避免短令牌是长令牌子串时留下残段。
-	sort.SliceStable(secrets, func(i, j int) bool { return len(secrets[i]) > len(secrets[j]) })
-	p.secrets = secrets
+func (p Projection) withSecrets(values []any) Projection {
+	p.secrets = p.secrets.with(values)
 	return p
-}
-
-func escapedJSONText(text string, escapeHTML bool) string {
-	var buffer bytes.Buffer
-	encoder := json.NewEncoder(&buffer)
-	encoder.SetEscapeHTML(escapeHTML)
-	_ = encoder.Encode(text)
-	encoded := bytes.TrimSuffix(buffer.Bytes(), []byte("\n"))
-	return string(encoded[1 : len(encoded)-1])
 }
 
 // Active 表示这次读取需要过滤。
@@ -134,9 +91,6 @@ func (p Projection) Text(text string) (string, bool) {
 	out := redactEmbeddedJSON(text, 0)
 	if out == text {
 		out = redactUnparsedJSON(text)
-		if out == text && echoedOriginInText.MatchString(decodeUnicodeEscapes(text)) {
-			out = redactedText
-		}
 	}
 	out = p.maskText(out)
 	return out, out != text
@@ -215,15 +169,23 @@ func (p Projection) maskEmbedded(key string, value any) (any, bool) {
 		}
 		return out, changed
 	case embeddedObject:
+		keys := make([]string, len(typed))
+		for i, member := range typed {
+			keys[i] = member.key
+		}
+		maskedKeys := p.maskKeys(keys)
 		out := make(embeddedObject, len(typed))
 		changed := false
 		for i, member := range typed {
 			masked, memberChanged := p.maskEmbedded(member.key, member.value)
-			out[i] = embeddedMember{key: member.key, value: masked}
-			changed = changed || memberChanged
+			out[i] = embeddedMember{key: maskedKeys[i], value: masked}
+			changed = changed || memberChanged || maskedKeys[i] != member.key
 		}
 		return out, changed
 	default:
+		if p.secrets.hidesNumber(value) {
+			return redactedText, true
+		}
 		return value, false
 	}
 }
@@ -239,7 +201,7 @@ func (p Projection) EventPayload(eventType string, payload map[string]any) (map[
 }
 
 func (p Projection) maskValue(value any) any {
-	if len(p.secrets) == 0 {
+	if p.secrets.empty() {
 		return value
 	}
 	switch typed := value.(type) {
@@ -252,19 +214,50 @@ func (p Projection) maskValue(value any) any {
 		}
 		return out
 	case map[string]any:
+		keys := slices.Sorted(maps.Keys(typed))
+		maskedKeys := p.maskKeys(keys)
 		out := make(map[string]any, len(typed))
-		for key, item := range typed {
-			out[key] = p.maskValue(item)
+		for i, key := range keys {
+			out[maskedKeys[i]] = p.maskValue(typed[key])
 		}
 		return out
 	default:
+		if p.secrets.hidesNumber(value) {
+			return redactedText
+		}
 		return value
 	}
 }
 
-func (p Projection) maskText(text string) string {
-	for _, secret := range p.secrets {
-		text = strings.ReplaceAll(text, secret, redactedText)
+func (p Projection) maskKeys(keys []string) []string {
+	masked := make([]string, len(keys))
+	changed := false
+	for i, key := range keys {
+		masked[i] = p.secrets.maskKey(key)
+		changed = changed || masked[i] != key
 	}
-	return text
+	if !changed {
+		return keys
+	}
+	taken := make(map[string]struct{}, len(keys))
+	for i, key := range keys {
+		if masked[i] == key {
+			taken[key] = struct{}{}
+		}
+	}
+	for i, key := range keys {
+		if masked[i] == key {
+			continue
+		}
+		masked[i] = uniqueKey(masked[i], func(candidate string) bool {
+			_, used := taken[candidate]
+			return used
+		})
+		taken[masked[i]] = struct{}{}
+	}
+	return masked
+}
+
+func (p Projection) maskText(text string) string {
+	return p.secrets.maskText(text)
 }

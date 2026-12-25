@@ -148,6 +148,7 @@ func projectRunArtifact(projection RunProjection, artifact RunArtifactResponse) 
 	changed = changed || titleChanged
 	for _, field := range []*string{
 		&artifact.ArtifactType, &artifact.SourceArtifactID, &artifact.MimeType, &artifact.FileURI, &artifact.FileName,
+		&artifact.FileSHA256,
 	} {
 		masked, fieldChanged := projection.Output.Token(*field)
 		*field = masked

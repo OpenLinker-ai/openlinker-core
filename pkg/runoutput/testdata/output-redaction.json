@@ -160,5 +160,56 @@
       "business": "{\"cookie\":\"oatmeal\",\"quantity\":2,",
       "redacted": "[redacted]"
     }
+  },
+  {
+    "name": "every transport header is removed from a header container",
+    "input": {
+      "headers": {
+        "Proxy-Authorization": "Basic secret",
+        "CF-Connecting-IP": "203.0.113.7",
+        "True-Client-IP": "203.0.113.7",
+        "X-Envoy-External-Address": "203.0.113.7",
+        "Accept": "*/*"
+      }
+    },
+    "expected": { "headers": { "Accept": "*/*" } }
+  },
+  {
+    "name": "unparseable text with unusual whitespace around the key separator is hidden",
+    "input": {
+      "noBreakSpace": "{\"headers\"\u00a0:{\"X-OpenLinker-Token\":\"secret\"}}",
+      "verticalTab": "{\"headers\"\u000b:{\"X-OpenLinker-Token\"\u000b:\"secret\"}}",
+      "byteOrderMark": "{\"headers\"\ufeff:{\"Cookie\"\ufeff:\"secret\"}}",
+      "lineSeparator": "{\"origin\"\u2028:\u2028\"203.0.113.7\"}"
+    },
+    "expected": {
+      "noBreakSpace": "[redacted]",
+      "verticalTab": "[redacted]",
+      "byteOrderMark": "[redacted]",
+      "lineSeparator": "[redacted]"
+    }
+  },
+  {
+    "name": "unparseable text with a source IP in origin is hidden, business origins stay",
+    "input": {
+      "truncated": "{\"origin\":\"203.0.113.7\",",
+      "unterminated": "{\"origin\":\"203.0.113.7",
+      "list": "{\"a\":1,\"Origin\" : \"203.0.113.7, 2001:db8::1\",",
+      "second": "[{\"origin\":\"Shanghai\"},{\"origin\":\"10.0.0.1\"},",
+      "nested": "{\"data\":\"{\\\"origin\\\":\\\"10.0.0.1\\\"}\",",
+      "city": "{\"origin\":\"Shanghai\",",
+      "time": "{\"origin\":\"12:30\",",
+      "empty": "{\"origin\":\"\","
+    },
+    "expected": {
+      "truncated": "[redacted]",
+      "unterminated": "[redacted]",
+      "list": "[redacted]",
+      "second": "[redacted]",
+      "nested": "[redacted]",
+      "city": "{\"origin\":\"Shanghai\",",
+      "time": "{\"origin\":\"12:30\",",
+      "empty": "{\"origin\":\"\","
+    }
   }
 ]
