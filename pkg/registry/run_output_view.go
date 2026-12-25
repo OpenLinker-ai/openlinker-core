@@ -2,6 +2,7 @@ package registry
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 
 	"github.com/google/uuid"
@@ -44,14 +45,33 @@ func (s *Service) projectProxyRunForRequester(ctx context.Context, requestingUse
 }
 
 func projectProxyRun(projection runoutput.Projection, resp ProxyRunResponse) ProxyRunResponse {
+	projection = projection.WithOwnOutput(resp.Output)
 	var outputChanged, summaryChanged, codeChanged, errorChanged bool
 	resp.Output, outputChanged = projection.Object(resp.Output)
-	resp.OutputSummary, summaryChanged = projection.Text(resp.OutputSummary)
-	resp.ErrorCode, codeChanged = projection.Token(resp.ErrorCode)
+	resp.OutputSummary, summaryChanged = projection.StoredText(resp.OutputSummary, maxOutputSummaryLength)
+	resp.ErrorCode, codeChanged = projection.StoredCode(resp.ErrorCode)
 	resp.ErrorMessage, errorChanged = projection.StoredError(resp.ErrorMessage)
 	// 远端 Registry 可能已经过滤过。
 	resp.OutputRedacted = resp.OutputRedacted || outputChanged || summaryChanged || codeChanged || errorChanged
 	return resp
+}
+
+// projectProxyRunArtifacts 过滤一个 Proxy Run 的全部产物。在输出或任一产物里被剔除的值，在其他产物里也要遮盖。
+func projectProxyRunArtifacts(projection runoutput.Projection, output []byte, artifacts []ProxyRunArtifactResponse) []ProxyRunArtifactResponse {
+	produced := make([]map[string]any, 0, len(artifacts)+1)
+	var runOutput map[string]any
+	if json.Unmarshal(output, &runOutput) == nil {
+		produced = append(produced, runOutput)
+	}
+	for _, artifact := range artifacts {
+		produced = append(produced, artifact.Content)
+	}
+	projection = projection.WithOwnOutput(produced...)
+	out := make([]ProxyRunArtifactResponse, len(artifacts))
+	for i, artifact := range artifacts {
+		out[i] = projectProxyRunArtifact(projection, artifact)
+	}
+	return out
 }
 
 func projectProxyRunArtifact(projection runoutput.Projection, artifact ProxyRunArtifactResponse) ProxyRunArtifactResponse {

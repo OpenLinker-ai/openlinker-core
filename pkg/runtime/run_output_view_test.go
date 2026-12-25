@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -67,4 +68,17 @@ func TestDelegatedRunProjection(t *testing.T) {
 	assert.True(t, delegatedRunProjection(nil, &creator, nil).Active(), "caller Agent is gone")
 	assert.True(t, delegatedRunProjection(&creator, nil, nil).Active(), "child Agent is gone")
 	assert.True(t, delegatedRunProjection(nil, nil, nil).Active(), "both Agents are gone")
+}
+
+func TestDelegatedRunHidesValuesItRemovedElsewhere(t *testing.T) {
+	view := DelegatedRunView{
+		Output:    json.RawMessage(`{"headers":{"Authorization":"Bearer internal-gateway-key"},"debug":"sent internal-gateway-key"}`),
+		ErrorCode: strings.Repeat("E", 109) + " internal-g", ErrorMessage: "refused internal-gateway-key",
+	}
+	changed, err := projectDelegatedRun(&view, runoutput.ForNonCreator())
+	require.NoError(t, err)
+	require.True(t, changed)
+	require.JSONEq(t, `{"headers":{},"debug":"sent [redacted]"}`, string(view.Output))
+	require.Equal(t, strings.Repeat("E", 109)+" [redacted]", view.ErrorCode)
+	require.Equal(t, "refused [redacted]", view.ErrorMessage)
 }

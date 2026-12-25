@@ -59,6 +59,7 @@ func ProjectCompletionSummary(viewerID uuid.UUID, stored string, source *Complet
 	}
 	var output map[string]any
 	if json.Unmarshal(source.Output, &output) == nil && output != nil {
+		projection = projection.WithOwnOutput(output)
 		if projected, changed := projection.Object(output); changed {
 			return CompletionSummary(projected), true
 		}

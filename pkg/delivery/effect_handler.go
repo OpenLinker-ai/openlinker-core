@@ -91,7 +91,7 @@ func (s *Service) materializeDefaultDeliveryEffect(
 		agent.Slug,
 		agent.Name,
 		deliveryEventForRunStatus(run.Status),
-	), run.UserID, run.ID, run.AgentID)
+	), run)
 	if err != nil {
 		return db.GetRunDeliveryRow{}, err
 	}

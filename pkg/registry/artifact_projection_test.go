@@ -48,3 +48,20 @@ func TestProxyMetadataCutAtItsLimitHidesThePartialCredential(t *testing.T) {
 	plain := ProxyRunArtifactResponse{Title: "report", FileName: "report.pdf"}
 	require.Equal(t, plain, projectProxyRunArtifact(projection, plain))
 }
+
+func TestProxyRunHidesValuesItRemovedElsewhere(t *testing.T) {
+	output := map[string]any{"headers": map[string]any{"Authorization": "Bearer internal-gateway-key"}, "debug": "sent internal-gateway-key"}
+	run := projectProxyRun(runoutput.ForNonCreator(), ProxyRunResponse{
+		Output: output, OutputSummary: "used internal-gateway-key", ErrorMessage: "refused internal-gateway-key",
+	})
+	require.Equal(t, "sent [redacted]", run.Output["debug"])
+	require.Equal(t, "used [redacted]", run.OutputSummary)
+	require.Equal(t, "refused [redacted]", run.ErrorMessage)
+
+	artifacts := projectProxyRunArtifacts(runoutput.ForNonCreator(), []byte(`{"origin":"203.0.113.7"}`), []ProxyRunArtifactResponse{
+		{Title: "seen by internal-gateway-key"}, {Content: output, FileName: "203.0.113.7.txt"},
+	})
+	require.Equal(t, "seen by [redacted]", artifacts[0].Title)
+	require.Equal(t, "[redacted].txt", artifacts[1].FileName)
+	require.Equal(t, "sent [redacted]", artifacts[1].Content["debug"])
+}

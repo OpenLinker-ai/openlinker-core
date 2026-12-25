@@ -358,12 +358,12 @@ LIMIT $3`, userID, agentID, runtimeWorkbenchRecentRunLimit)
 		if items[i].ErrorMessage == nil && items[i].ErrorCode == nil {
 			continue
 		}
-		projection, err := s.runtime.RunOutputProjection(ctx, userID, runIDs[i], agentID)
+		projection, err := s.runtime.RunRecordProjection(ctx, userID, db.Run{ID: runIDs[i], AgentID: agentID, Status: items[i].Status})
 		if err != nil {
 			return nil, err
 		}
 		if items[i].ErrorCode != nil {
-			code, _ := projection.Output.Token(*items[i].ErrorCode)
+			code, _ := projection.Output.StoredCode(*items[i].ErrorCode)
 			items[i].ErrorCode = &code
 		}
 		if items[i].ErrorMessage != nil {

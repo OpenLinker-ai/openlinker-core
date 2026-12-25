@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -101,9 +102,29 @@ func TestDeliveryFiltersWorkflowInputFromOtherCreators(t *testing.T) {
 	payload, err := projectDeliveryPayload(context.Background(), q, DeliveryPayload{
 		Input:  map[string]interface{}{"city": "203.0.113.7", "note": token},
 		Output: map[string]interface{}{"echo": token, "origin": "192.0.2.10"},
-	}, owner, run.ID, run.AgentID)
+	}, run)
 	require.NoError(t, err)
 	require.Equal(t, map[string]interface{}{"city": "[redacted]", "note": "[redacted]"}, payload.Input)
 	require.Equal(t, map[string]interface{}{"echo": "[redacted]", "origin": "192.0.2.10"}, payload.Output)
 	require.True(t, payload.OutputRedacted)
+}
+
+func TestDeliveryHidesValuesTheRunHidesElsewhere(t *testing.T) {
+	run := db.Run{
+		ID: uuid.New(), UserID: uuid.New(), AgentID: uuid.New(), Status: "success",
+		Output: []byte(`{"headers":{"Authorization":"Bearer internal-gateway-key"},"debug":"internal-gateway-key from 203.0.113.7"}`),
+	}
+	q := &fakeDeliveryQueries{run: run, records: []db.ListRunProjectionRecordsRow{{Kind: "artifact", Payload: []byte(`{"origin":"203.0.113.7"}`)}}}
+	payload := buildPayload(&run, "agent", "Agent", "run.completed")
+	fresh, err := projectDeliveryPayload(context.Background(), q, payload, run)
+	require.NoError(t, err)
+	require.Equal(t, "[redacted] from [redacted]", fresh.Output["debug"])
+	stored, err := json.Marshal(payload)
+	require.NoError(t, err)
+	sent, err := outboundDeliveryPayload(context.Background(), q, db.GetRunDeliveryRow{
+		RunDelivery: db.RunDelivery{RunID: run.ID, UserID: run.UserID, Payload: stored},
+	})
+	require.NoError(t, err)
+	require.NotContains(t, string(sent), "internal-gateway-key")
+	require.NotContains(t, string(sent), "203.0.113.7")
 }

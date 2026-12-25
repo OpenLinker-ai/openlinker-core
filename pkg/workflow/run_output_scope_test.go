@@ -2,6 +2,7 @@ package workflow_test
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 
 	"github.com/google/uuid"
@@ -103,6 +104,15 @@ func TestWorkflowMembershipDecidesUpstreamFiltering(t *testing.T) {
 		attach(next)
 		output, _ = f.projection(t, next).Output.Object(map[string]any{"renamed": "internal-gateway-key"})
 		require.Equal(t, map[string]any{"renamed": "[redacted]"}, output)
+
+		for _, piece := range []string{`{"headers":{"Authorization":"Bearer message-only-cred"}}`, `log {"origin":"198.51.`, `100.4"}`} {
+			payload, err := json.Marshal(map[string]string{"text": piece})
+			require.NoError(t, err)
+			_, err = queries.CreateRunMessage(ctx, db.CreateRunMessageParams{RunID: uuid.MustParse(direct.RunID), Role: "agent", Content: piece, Payload: payload})
+			require.NoError(t, err)
+		}
+		output, _ = f.projection(t, next).Output.Object(map[string]any{"renamed": "message-only-cred", "from": "198.51.100.4"})
+		require.Equal(t, map[string]any{"renamed": "[redacted]", "from": "[redacted]"}, output)
 	})
 	t.Run("replay of a workflow child is filtered", func(t *testing.T) {
 		replay := f.copyRun(t, childID, `{"replay_of_run_id":"`+childID.String()+`"}`)
@@ -265,6 +275,8 @@ func TestContextFilterSkipsOnlyVerifiedWorkflowChildren(t *testing.T) {
 	require.NoError(t, err)
 	childID := uuid.MustParse(run.Steps[0].RunID)
 	standalone := f.copyRun(t, childID, `{}`)
+	replay := f.copyRun(t, childID, `{"replay_of_run_id":"`+childID.String()+`"}`)
+	f.copyRun(t, childID, `{"replay_of_run_id":"`+replay.String()+`"}`)
 	queries := db.New(f.pool)
 	rows, err := queries.ListRunsByUserAndAgent(ctx, db.ListRunsByUserAndAgentParams{
 		UserID: f.buyer, AgentID: f.own, NoCursor: true, NoStatusFilter: true, NoSinceFilter: true, ContextID: "derived", Limit: 10,

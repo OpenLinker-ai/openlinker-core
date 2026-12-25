@@ -175,3 +175,10 @@ func TestProjectCompletionSummary(t *testing.T) {
 		})
 	}
 }
+
+func TestCompletionSummaryHidesValuesRemovedElsewhereInTheOutput(t *testing.T) {
+	output := []byte(`{"headers":{"Authorization":"Bearer internal-gateway-key"},"summary":"sent internal-gateway-key"}`)
+	got, changed := ProjectCompletionSummary(uuid.New(), "sent internal-gateway-key", &CompletionSource{Output: output})
+	assert.True(t, changed)
+	assert.Equal(t, "sent [redacted]", got)
+}

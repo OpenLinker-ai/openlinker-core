@@ -366,3 +366,75 @@ func TestValueSplitAcrossEventsIsHiddenOnceAssembled(t *testing.T) {
 		assert.NotContains(t, string(encoded), "198.51.100.4", label)
 	}
 }
+
+func TestValueSplitInTheMiddleIsHiddenOnEveryPage(t *testing.T) {
+	pool := setupTestDB(t)
+	svc := newTestService(t, pool)
+	buyer := insertRuntimeUser(t, pool)
+	endpoint := startMockEndpointForService(t, svc, func(w http.ResponseWriter, _ *http.Request) {
+		events := []map[string]any{}
+		for _, piece := range []string{"using seller-", "endpoint-tok", "en from 203.0.", "113.7 ok"} {
+			events = append(events,
+				map[string]any{"event_type": "run.message.delta", "payload": map[string]any{"text": piece}},
+				map[string]any{"event_type": "run.artifact.delta", "payload": map[string]any{"artifact_id": "a1", "parts": []any{map[string]any{"type": "text", "text": piece}}}},
+			)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"output": map[string]any{"origin": "203.0.113.7", "summary": "done"}, "events": events})
+	})
+	agentID := insertAgent(t, pool, insertCreator(t, pool), endpoint, 0, "approved")
+	setAgentEndpointToken(t, pool, agentID, echoEndpointToken)
+	ctx := context.Background()
+	run, err := svc.Run(ctx, buyer, makeRunReq(agentID, nil), "")
+	require.NoError(t, err)
+	runID := uuid.MustParse(run.RunID)
+
+	var messages, artifacts string
+	for after := int32(0); ; {
+		page, err := svc.ListRunEventsPage(ctx, buyer, runID, after, 1)
+		require.NoError(t, err)
+		if len(page.Items) == 0 {
+			break
+		}
+		event := page.Items[0]
+		after = event.Sequence
+		switch event.EventType {
+		case "run.message.delta":
+			messages += event.Payload["text"].(string)
+		case "run.artifact.delta":
+			artifacts += event.Payload["parts"].([]interface{})[0].(map[string]interface{})["text"].(string)
+		}
+	}
+	require.Equal(t, "using [redacted] from [redacted] ok", messages)
+	require.Equal(t, messages, artifacts)
+	listed, err := svc.ListRunMessages(ctx, buyer, runID)
+	require.NoError(t, err)
+	var payloads string
+	for _, message := range listed {
+		if message.Role != "user" && message.EventSequence != nil {
+			payloads += message.Payload["text"].(string)
+			require.NotContains(t, message.Content, "endpoint-tok")
+			require.NotContains(t, message.Content, "113.7")
+		}
+	}
+	require.Equal(t, messages, payloads)
+}
+
+func TestValueRemovedFromAnArtifactIsHiddenInTheRunAndItsError(t *testing.T) {
+	pool := setupTestDB(t)
+	svc := newTestService(t, pool)
+	buyer := insertRuntimeUser(t, pool)
+	endpoint := startMockEndpointForService(t, svc, func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"output": map[string]any{"debug": "sent internal-gateway-key"},
+			"events": []map[string]any{{"event_type": "run.artifact.delta", "payload": map[string]any{
+				"artifact_id": "a1", "data": map[string]any{"headers": map[string]any{"Authorization": "Bearer internal-gateway-key"}},
+			}}},
+		})
+	})
+	agentID := insertAgent(t, pool, insertCreator(t, pool), endpoint, 0, "approved")
+	run, err := svc.Run(context.Background(), buyer, makeRunReq(agentID, nil), "")
+	require.NoError(t, err)
+	got, err := svc.GetRun(context.Background(), buyer, uuid.MustParse(run.RunID))
+	require.NoError(t, err)
+	require.Equal(t, map[string]any{"debug": "sent [redacted]"}, got.Output)
+}

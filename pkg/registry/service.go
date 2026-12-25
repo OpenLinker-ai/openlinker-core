@@ -911,7 +911,7 @@ func (s *Service) CompleteProxyRun(ctx context.Context, plaintextSecret string, 
 	if err != nil {
 		return nil, httpx.BadRequest("output 必须是合法 JSON 对象")
 	}
-	outputSummary, err := optionalText(req.OutputSummary, 1000, "output_summary")
+	outputSummary, err := optionalText(req.OutputSummary, maxOutputSummaryLength, "output_summary")
 	if err != nil {
 		return nil, err
 	}
@@ -1029,9 +1029,9 @@ func (s *Service) ListProxyRunArtifacts(ctx context.Context, requestingUserID, r
 	}
 	items := make([]ProxyRunArtifactResponse, 0, len(rows))
 	for _, row := range rows {
-		items = append(items, projectProxyRunArtifact(projection, proxyRunArtifactToResponse(row)))
+		items = append(items, proxyRunArtifactToResponse(row))
 	}
-	return items, nil
+	return projectProxyRunArtifacts(projection, run.Output, items), nil
 }
 
 func (s *Service) DownloadProxyRunArtifact(ctx context.Context, requestingUserID, runID, artifactID uuid.UUID) (*ProxyRunArtifactDownload, error) {
@@ -1713,6 +1713,7 @@ func firstInt64(raw map[string]interface{}, keys ...string) (int64, bool) {
 }
 
 const (
+	maxOutputSummaryLength    = 1000
 	maxArtifactSourceIDLength = 160
 	maxArtifactTitleLength    = 300
 	maxArtifactTypeLength     = 80

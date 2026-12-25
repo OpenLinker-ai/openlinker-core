@@ -44,7 +44,7 @@ func (s *Service) ListRuntimeDeadLetters(
 	}
 	items := make([]RuntimeDeadLetterListItem, 0, len(rows))
 	for _, row := range rows {
-		projection, err := s.runOutputProjection(ctx, s.queries, viewerID, row.RunID, row.AgentID)
+		projection, err := s.runRecordProjection(ctx, viewerID, db.Run{ID: row.RunID, AgentID: row.AgentID, Status: row.Status})
 		if err != nil {
 			return nil, err
 		}
@@ -60,8 +60,8 @@ func (s *Service) ListRuntimeDeadLetters(
 
 // 错误文本来自 Agent，管理员不是创作者时与读取 Run 一样过滤。
 func projectDeadLetter(projection runoutput.Projection, item RuntimeDeadLetterListItem) RuntimeDeadLetterListItem {
-	item.ErrorCode, _ = projection.Token(item.ErrorCode)
-	item.ReasonCode, _ = projection.Token(item.ReasonCode)
+	item.ErrorCode, _ = projection.StoredCode(item.ErrorCode)
+	item.ReasonCode, _ = projection.StoredCode(item.ReasonCode)
 	item.ErrorMessage, _ = projection.StoredError(item.ErrorMessage)
 	item.ErrorDetail, _ = projection.StoredError(item.ErrorDetail)
 	item.Reason, _ = projection.StoredError(item.Reason)

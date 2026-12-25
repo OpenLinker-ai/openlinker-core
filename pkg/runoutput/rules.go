@@ -79,7 +79,11 @@ var (
 	ipv4Pattern        = regexp.MustCompile(`^\d{1,3}(?:\.\d{1,3}){3}$`)
 	addressTailPattern = regexp.MustCompile(`^(?:[0-9a-fA-F:.]*[0-9][0-9a-fA-F:.]*)?$`)
 	ipv6GroupPattern   = regexp.MustCompile(`^[0-9a-fA-F]{1,4}$`)
-	transportKeyInRaw  = jsonKeyPattern(transportHeaderKeys)
+	// MCP 服务的凭据头由卖家命名，按名字的结尾识别。
+	credentialName        = regexp.MustCompile(`(?:api-?key|access-key|auth|authorization|credentials?|password|secret|token)$`)
+	transportNamesPattern = `(?:` + keyNamesPattern(transportHeaderKeys) +
+		`|[\w-]*(?:api[-_]?key|access[-_]key|auth|authorization|credentials?|password|secret|token))`
+	transportKeyInRaw  = jsonKeyPattern(transportNamesPattern)
 	sourceAddressInRaw = regexp.MustCompile(`(?i)["']` + keyNamesPattern(addressKeys) + `\\*["']` + rawSpacePattern + `:` + rawSpacePattern + `\[?` + rawSpacePattern + `\\*["']([^"'\\]*)`)
 	addressPortPattern = regexp.MustCompile(`^(?:(\d{1,3}(?:\.\d{1,3}){3})|\[([0-9a-fA-F:.]+)\])(?::\d{1,5})?$`)
 	proseOpening       = regexp.MustCompile(`^(?:b|\\+)?["']`)
@@ -87,25 +91,25 @@ var (
 	escapedBreak       = regexp.MustCompile(`^\\[nr]$`)
 	escapedOpening     = regexp.MustCompile(`^\\+["']$`)
 	printedHeader      = prosePattern{
-		field: regexp.MustCompile(`(?i)(\[)(` + keyNamesPattern(transportHeaderKeys) + `)(\][ \t]*=>[ \t]*)`),
+		field: regexp.MustCompile(`(?i)(\[)(` + transportNamesPattern + `)(\][ \t]*=>[ \t]*)`),
 		value: headerLinePattern.value,
 	}
 	nestedKeyPattern     = regexp.MustCompile(`^[\w-]+:(?:[ \t\r\n]|$)`)
 	identityExpression   = regexp.MustCompile(`(?i)^(?:u?int|float|string|uuid|varchar|char)[0-9]+$|^[a-z_]\w*(?:\.[a-z_]\w*)+$`)
 	quotedOrList         = regexp.MustCompile(`^(?:b?["']|[\[\\])`)
 	escapedSpaceInRaw    = regexp.MustCompile(`\\[nrtfb]`)
-	platformValueInProse = proseValuePattern(transportHeaderKeys, proseBarePattern)
-	identityInProse      = proseValuePattern(internalIdentityKeys, `[\w-](?:[\w.:@/+-]*[\w-])?`)
-	endpointTokenInProse = proseValuePattern([]string{endpointTokenHeader}, `[^`+spaceClass+`"'=>,;{}()\[\]\\][^\r\n"'\\]*`)
+	platformValueInProse = proseValuePattern(transportNamesPattern, proseBarePattern)
+	identityInProse      = proseValuePattern(keyNamesPattern(internalIdentityKeys), `[\w-](?:[\w.:@/+-]*[\w-])?`)
+	endpointTokenInProse = proseValuePattern(keyNamesPattern([]string{endpointTokenHeader}), `[^`+spaceClass+`"'=>,;{}()\[\]\\][^\r\n"'\\]*`)
 	quotedHeaderLine     = prosePattern{
-		field:   regexp.MustCompile(`(?i)(["'][ \t]*)(` + keyNamesPattern(transportHeaderKeys) + `)([ \t]*:[ \t]*)`),
+		field:   regexp.MustCompile(`(?i)(["'][ \t]*)(` + transportNamesPattern + `)([ \t]*:[ \t]*)`),
 		measure: quotedLineValue,
 	}
-	addressValueInProse = proseValuePattern(append([]string{remoteAddressKey}, addressKeys...),
+	addressValueInProse = proseValuePattern(keyNamesPattern(append([]string{remoteAddressKey}, addressKeys...)),
 		addressPattern+addressListPattern+`|`+forwardedParamPattern+`(?:[ \t]*[;,][ \t]*`+forwardedParamPattern+`)*`,
 		bracketAddressPattern+addressListPattern, `\[`+addressPattern+`(?:[ \t,]+`+addressPattern+`)*\]`)
 	headerLinePattern = prosePattern{
-		field: regexp.MustCompile(`(?i)(` + headerNamePrefix + `)(` + keyNamesPattern(transportHeaderKeys) + `)([ \t]*:[ \t]*)`),
+		field: regexp.MustCompile(`(?i)(` + headerNamePrefix + `)(` + transportNamesPattern + `)([ \t]*:[ \t]*)`),
 		value: regexp.MustCompile(`(?i)^(?:[^` + spaceClass + `\\]|\\+[^rn\\])(?:[^\r\n\\]|\\+[^rn\\])*`),
 	}
 	headerContainerValue = regexp.MustCompile(`(?i)(\\*)["'](?:` + strings.Join(headerContainerKeys, "|") + `)\\*["']` +
@@ -120,8 +124,8 @@ var (
 )
 
 // 传输层字段名也是普通英文词或业务字段，只有处在 JSON 键的位置才算命中。
-func jsonKeyPattern(keys []string) *regexp.Regexp {
-	return regexp.MustCompile(`(?i)["']` + keyNamesPattern(keys) + `\\*["']` + rawSpacePattern + `:`)
+func jsonKeyPattern(names string) *regexp.Regexp {
+	return regexp.MustCompile(`(?i)["']` + names + `\\*["']` + rawSpacePattern + `:`)
 }
 
 // CGI 环境变量把请求头写成 HTTP_X_REAL_IP，按同一个头处理。
@@ -143,10 +147,10 @@ type prosePattern struct {
 	measure      func(string, proseField) string
 }
 
-func proseValuePattern(keys []string, bare string, first ...string) prosePattern {
+func proseValuePattern(names string, bare string, first ...string) prosePattern {
 	values := append(first, proseQuotedPattern, bare)
 	return prosePattern{
-		field: regexp.MustCompile(`(?i)(` + proseBoundaryPattern + `)(` + keyNamesPattern(keys) + `)(` + proseSeparatorPattern + `)`),
+		field: regexp.MustCompile(`(?i)(` + proseBoundaryPattern + `)(` + names + `)(` + proseSeparatorPattern + `)`),
 		value: regexp.MustCompile(`(?is)^(?:` + strings.Join(values, "|") + `)`),
 	}
 }
@@ -228,7 +232,7 @@ func isHeaderContainer(key string) bool {
 func isRedactedMember(key string, value any, inHeaders bool) bool {
 	name, cgi := headerName(key)
 	if name == endpointTokenHeader || slices.Contains(internalIdentityKeys, strings.ToLower(key)) || slices.Contains(internalIdentityKeys, name) ||
-		((inHeaders || cgi) && slices.Contains(transportHeaderKeys, name)) {
+		((inHeaders || cgi) && (slices.Contains(transportHeaderKeys, name) || credentialName.MatchString(name))) {
 		return true
 	}
 	return (name == remoteAddressKey || slices.Contains(addressKeys, name)) && isSourceAddress(name, value)
@@ -576,7 +580,7 @@ func maskProse(text string, inHeaders bool, found func(string)) string {
 	text = maskProseValues(text, identityInProse, found, nil, isIdentityValue)
 	return maskProseValues(text, addressValueInProse, found, nil, func(field proseField) bool {
 		name, _ := headerName(field.key)
-		return !continuesWord(field.after) && (isSourceAddress(name, field.value) || isSourceAddress(name, proseValueText(field.value)))
+		return name != "" && !continuesWord(field.after) && (isSourceAddress(name, field.value) || isSourceAddress(name, proseValueText(field.value)))
 	})
 }
 
@@ -599,7 +603,8 @@ func isIdentityValue(field proseField) bool {
 		return false
 	}
 	return quotedOrList.MatchString(field.value) ||
-		!(identityExpression.MatchString(field.value) || strings.HasPrefix(field.after, "("))
+		!(identityExpression.MatchString(field.value) || strings.HasPrefix(field.after, "(") ||
+			(strings.HasPrefix(field.after, ">") && strings.HasSuffix(field.value, "-")))
 }
 
 func isNestedKey(field proseField) bool {

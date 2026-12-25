@@ -165,6 +165,10 @@ func (q *fakeDeliveryEffectQueries) ListForeignWorkflowSources(context.Context, 
 	return nil, nil
 }
 
+func (q *fakeDeliveryEffectQueries) ListRunProjectionRecords(context.Context, db.ListRunProjectionRecordsParams) ([]db.ListRunProjectionRecordsRow, error) {
+	return nil, nil
+}
+
 func (q *fakeDeliveryEffectQueries) GetDeliveryTargetByID(context.Context, uuid.UUID) (db.DeliveryTarget, error) {
 	if q.target.ID == uuid.Nil {
 		return db.DeliveryTarget{}, pgx.ErrNoRows

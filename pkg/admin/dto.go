@@ -140,7 +140,7 @@ type TaskItem struct {
 	User                  *TaskUser  `json:"user,omitempty"`
 	ChosenAgent           *TaskAgent `json:"chosen_agent,omitempty"`
 
-	// CompletionSummaryRedacted 表示摘要已过滤。管理员不是 Agent 创建者，一律读过滤后的内容。
+	// CompletionSummaryRedacted 表示摘要已过滤。管理员只有自己是该 Agent 的创建者时读到原文。
 	CompletionSummaryRedacted bool `json:"completion_summary_redacted,omitempty"`
 }
 

@@ -47,13 +47,18 @@ runtime protocol, and migration contract are declared stable.
   Agent belongs to the caller, so a query can no longer probe hidden values.
   Search by input, id, status, node and Agent is unchanged. Comparing two
   Workflow Runs reports changes in the filtered content.
-- Values removed from a Run's result or artifacts are also masked in its events,
-  messages and other artifacts. Another creator's output that reaches the
-  viewer's own step through the conversation history is masked in that step's
-  output.
+- A value removed anywhere in a Run is masked everywhere in that Run: result,
+  error, events, messages, artifacts, deliveries and task callbacks. Once the Run
+  has finished, a value split across message or artifact deltas is masked too;
+  the deltas still join to the filtered text. Another creator's output or
+  messages that reach the viewer's own step through the conversation history are
+  masked in that step's output.
+- Artifact chunks whose content was filtered no longer carry the digests and
+  checksum status of the original content.
 - The administrator dead-letter list filters error text for the administrator who reads it.
-- Error text stored at its length limit loses its cut-off tail, which could hold
-  part of a credential.
+- Error text, error codes and artifact titles, ids, names, links and media types
+  stored at their length limit lose their cut-off tail, which could hold part of a
+  credential. Agent output of the same length is not affected.
 - Unparseable JSON text that carries a platform value or a source IP is hidden as a whole.
   Prose, logs and object dumps are masked in place instead: the endpoint token
   header, internal identity keys and source IPs everywhere, and generic
@@ -62,7 +67,7 @@ runtime protocol, and migration contract are declared stable.
 - Each Workflow step is filtered against the other creators' steps that finished
   before it started, so later steps do not hide the viewer's earlier output.
 - A2A task lists no longer match `contextId` against the input of Workflow child
-  Runs. Matching by Run id and by recorded context is unchanged.
+  Runs or their replays. Matching by Run id and by recorded context is unchanged.
 - A delivery or task callback whose filtering cannot be decided counts as a
   failed attempt and is not sent, so it still ends as `failed` after the last try.
   Callback envelopes keep their protocol fields, and A2A callbacks carry
