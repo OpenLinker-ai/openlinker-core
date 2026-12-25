@@ -5,11 +5,10 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"strings"
 
 	"github.com/google/uuid"
 )
-
-var freeTextKeys = []string{"text", "content", "message", "delta", "error_message"}
 
 // Projection 决定一次读取要如何过滤。零值不过滤。
 type Projection struct {
@@ -79,8 +78,7 @@ func (p Projection) Object(object map[string]any) (map[string]any, bool) {
 	return out, !reflect.DeepEqual(out, object)
 }
 
-// Text 处理不一定是 JSON 的文本，如错误信息。对象内的字符串走 Object 的规则；
-// 这里额外识别夹在说明文字中的回显，命中后整段替换，因为无法安全地只删其中一部分。
+// Text 处理单独存放的文本，如错误信息，规则与 Object 内的字符串相同。
 func (p Projection) Text(text string) (string, bool) {
 	if !p.active || text == "" {
 		return text, false
@@ -88,11 +86,7 @@ func (p Projection) Text(text string) (string, bool) {
 	if p.valuesOnly {
 		return p.Token(text)
 	}
-	out := redactEmbeddedJSON(text, 0)
-	if out == text {
-		out = redactUnparsedJSON(text)
-	}
-	out = p.maskText(out)
+	out := p.maskText(redactEmbeddedJSON(text, 0), 0)
 	return out, out != text
 }
 
@@ -101,27 +95,8 @@ func (p Projection) Token(text string) (string, bool) {
 	if !p.active {
 		return text, false
 	}
-	out := p.maskText(text)
+	out := p.maskText(text, 0)
 	return out, out != text
-}
-
-// Message 在 Object 之外再按自由文本处理正文字段，正文里夹带的回显与错误信息同样处理。
-func (p Projection) Message(payload map[string]any) (map[string]any, bool) {
-	out, changed := p.Object(payload)
-	if !p.active {
-		return out, changed
-	}
-	for _, key := range freeTextKeys {
-		text, ok := out[key].(string)
-		if !ok {
-			continue
-		}
-		if filtered, textChanged := p.Text(text); textChanged {
-			out[key] = filtered
-			changed = true
-		}
-	}
-	return out, changed
 }
 
 // JSON 过滤已序列化的内容，保留成员顺序和数字原文；没有命中时原样返回。
@@ -143,7 +118,7 @@ func (p Projection) JSON(raw []byte) ([]byte, bool) {
 	if !p.valuesOnly {
 		value, removed = redactEmbeddedValue(value, 0)
 	}
-	value, masked := p.maskEmbedded("", value)
+	value, masked := p.maskEmbedded(value, 0)
 	if !removed && !masked {
 		return raw, false
 	}
@@ -152,18 +127,16 @@ func (p Projection) JSON(raw []byte) ([]byte, bool) {
 	return buffer.Bytes(), true
 }
 
-func (p Projection) maskEmbedded(key string, value any) (any, bool) {
+func (p Projection) maskEmbedded(value any, depth int) (any, bool) {
 	switch typed := value.(type) {
 	case string:
-		if slices.Contains(freeTextKeys, key) {
-			return p.Text(typed)
-		}
-		return p.Token(typed)
+		masked := p.maskText(typed, depth)
+		return masked, masked != typed
 	case []any:
 		out := make([]any, len(typed))
 		changed := false
 		for i, item := range typed {
-			masked, itemChanged := p.maskEmbedded("", item)
+			masked, itemChanged := p.maskEmbedded(item, depth)
 			out[i] = masked
 			changed = changed || itemChanged
 		}
@@ -177,7 +150,7 @@ func (p Projection) maskEmbedded(key string, value any) (any, bool) {
 		out := make(embeddedObject, len(typed))
 		changed := false
 		for i, member := range typed {
-			masked, memberChanged := p.maskEmbedded(member.key, member.value)
+			masked, memberChanged := p.maskEmbedded(member.value, depth)
 			out[i] = embeddedMember{key: maskedKeys[i], value: masked}
 			changed = changed || memberChanged || maskedKeys[i] != member.key
 		}
@@ -192,12 +165,12 @@ func (p Projection) maskEmbedded(key string, value any) (any, bool) {
 
 // EventPayload 过滤事件负载。事件的 id、序号和类型由调用方保留，断点续传不受影响。
 func (p Projection) EventPayload(eventType string, payload map[string]any) (map[string]any, bool) {
-	out, changed := p.Message(payload)
 	// 卖家的上游主机不属于输出，不算 output_redacted。
-	if p.active && !p.valuesOnly && eventType == "run.started" {
-		delete(out, "endpoint_host")
+	if _, named := payload["endpoint_host"]; named && p.active && !p.valuesOnly && eventType == "run.started" {
+		payload = maps.Clone(payload)
+		delete(payload, "endpoint_host")
 	}
-	return out, changed
+	return p.Object(payload)
 }
 
 func (p Projection) maskValue(value any) any {
@@ -206,7 +179,7 @@ func (p Projection) maskValue(value any) any {
 	}
 	switch typed := value.(type) {
 	case string:
-		return p.maskText(typed)
+		return p.maskText(typed, 0)
 	case []any:
 		out := make([]any, len(typed))
 		for i, item := range typed {
@@ -258,6 +231,27 @@ func (p Projection) maskKeys(keys []string) []string {
 	return masked
 }
 
-func (p Projection) maskText(text string) string {
-	return p.secrets.maskText(text)
+// maskText 遮盖已知的值。JSON 字符串逐个标量比对，短值和数字在里面也要整值匹配。
+func (p Projection) maskText(text string, depth int) string {
+	masked := p.secrets.maskText(text)
+	if p.secrets.empty() || masked == redactedText || depth >= maxEmbeddedJSONDepth ||
+		!startsJSON(strings.TrimLeftFunc(text, isTextSpace)) {
+		return masked
+	}
+	parsed, err := parseEmbeddedJSON(text)
+	if err != nil {
+		return masked
+	}
+	value, changed := p.maskEmbedded(parsed, depth+1)
+	if !changed {
+		return masked
+	}
+	var buffer bytes.Buffer
+	writeEmbeddedValue(&buffer, value)
+	return p.secrets.maskText(buffer.String())
+}
+
+// HidesNumber 判断数字字段是否等于被剔除的数字。
+func (p Projection) HidesNumber(value int64) bool {
+	return p.active && p.secrets.hidesNumber(float64(value))
 }

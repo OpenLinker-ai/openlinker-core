@@ -28,7 +28,7 @@ func TestStoredTaskCallbacksAreFilteredBeforeSending(t *testing.T) {
 	defer server.Close()
 
 	for name, stored := range map[string]string{
-		"native": `{"event_id":"e","sequence":3,"payload":{"output":{"origin":"203.0.113.7","marker":"kept","note":"seller-endpoint-token"},"error_message":"echo: {\"headers\":{\"Cookie\":\"abc\"}}"}}`,
+		"native": `{"event_id":"e","sequence":3,"payload":{"output":{"origin":"203.0.113.7","marker":"kept","note":"seller-endpoint-token"},"error_message":"echo: {\"headers\":{\"Cookie\":\"private-cookie\"}}"}}`,
 		"a2a":    `{"statusUpdate":{"status":{"message":{"parts":[{"text":"kept seller-endpoint-token"}]}},"metadata":{"openlinker_original_body":{"origin":"203.0.113.7"}}}}`,
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -43,7 +43,7 @@ func TestStoredTaskCallbacksAreFilteredBeforeSending(t *testing.T) {
 			}
 			requireFiltered := func() {
 				t.Helper()
-				for _, leaked := range []string{token, "203.0.113.7", "Cookie"} {
+				for _, leaked := range []string{token, "203.0.113.7", "private-cookie"} {
 					require.NotContains(t, body, leaked)
 				}
 				require.Contains(t, body, "kept")

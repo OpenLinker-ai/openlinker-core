@@ -1057,6 +1057,7 @@ func webhookHTTPClient(status int, body string, err error) *http.Client {
 }
 
 type fakeWebhookQueries struct {
+	projectionErr error
 	agent         *db.Agent
 	setWebhookArg db.SetAgentWebhookParams
 	setRows       int64
@@ -1228,7 +1229,7 @@ func (q *fakeWebhookQueries) GetAgentByID(context.Context, uuid.UUID) (db.Agent,
 }
 
 func (q *fakeWebhookQueries) ListForeignWorkflowSources(context.Context, db.ListForeignWorkflowSourcesParams) ([]db.ListForeignWorkflowSourcesRow, error) {
-	return nil, nil
+	return nil, q.projectionErr
 }
 
 func (q *fakeWebhookQueries) CreateTaskCallbackSubscription(_ context.Context, arg db.CreateTaskCallbackSubscriptionParams) (db.TaskCallbackSubscription, error) {

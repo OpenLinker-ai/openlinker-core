@@ -140,3 +140,66 @@ func TestOwnFieldsSurviveUpstreamFiltering(t *testing.T) {
 	require.Equal(t, "192.0.2.10", terminal["mine"].(map[string]interface{})["origin"])
 	require.NotContains(t, terminal["theirs"], "origin")
 }
+
+func workflowInputMapping(field string) map[string]interface{} {
+	return map[string]interface{}{"input_mapping": map[string]interface{}{"version": "v1", "fields": map[string]interface{}{
+		field: map[string]interface{}{"source": "workflow_input", "path": []interface{}{field}},
+	}}}
+}
+
+func TestLaterUpstreamDoesNotHideEarlierOwnOutput(t *testing.T) {
+	f := setupDerivedFixture(t)
+	created, err := f.svc.CreateWorkflow(context.Background(), f.buyer, &workflow.CreateWorkflowRequest{
+		Name: "Own first", Description: "own first", Nodes: []workflow.WorkflowNodeRequest{
+			{Key: "mine", AgentID: f.own, Config: workflowInputMapping("topic")},
+			{Key: "theirs", AgentID: f.foreign},
+			{Key: "last", AgentID: f.own},
+		},
+	})
+	require.NoError(t, err)
+	run, err := f.svc.RunWorkflow(context.Background(), f.buyer, uuid.MustParse(created.ID), &workflow.RunWorkflowRequest{
+		Input: map[string]interface{}{"topic": derivedSourceIP},
+	})
+	require.NoError(t, err)
+	require.Len(t, run.Steps, 3)
+	require.Equal(t, derivedSourceIP, run.Steps[0].Input["topic"])
+	require.Equal(t, derivedSourceIP, run.Steps[0].Output["echo"].(map[string]interface{})["topic"])
+	require.False(t, run.Steps[0].OutputRedacted)
+	outputs := run.Output["workflow_outputs"].(map[string]interface{})
+	require.Equal(t, derivedSourceIP, outputs["mine"].(map[string]interface{})["echo"].(map[string]interface{})["topic"])
+	requireNothingDerivedLeaks(t, "later steps", []interface{}{run.Steps[1].Output, run.Steps[2], outputs["theirs"], outputs["last"], run.Output["echo"]})
+}
+
+func TestCustomOutputCannotPoseAsTheEngineAggregate(t *testing.T) {
+	f := setupDerivedFixture(t)
+	from := func(node string, path ...interface{}) map[string]interface{} {
+		return map[string]interface{}{"source": "dependency", "node": node, "path": path}
+	}
+	constant := func(value interface{}) map[string]interface{} {
+		return map[string]interface{}{"source": "constant", "value": value}
+	}
+	for name, fields := range map[string]map[string]interface{}{
+		"credential as node list": {"terminal_nodes": from("first", "list")},
+		"own node named": {
+			"terminal_nodes": constant([]interface{}{"mine"}), "headers": from("first", "headers"),
+			"renamed": from("first", "headers", "X-Openlinker-Token"), "origin": from("first", "origin"),
+			"workflow_outputs": constant(map[string]interface{}{"mine": map[string]interface{}{}}),
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			created, err := f.svc.CreateWorkflow(context.Background(), f.buyer, &workflow.CreateWorkflowRequest{
+				Name: "Custom", Description: "custom output", Semantics: "v2",
+				Nodes: []workflow.WorkflowNodeRequest{{Key: "first", AgentID: f.foreign}, {Key: "mine", AgentID: f.own, Config: map[string]interface{}{
+					"input_mapping": map[string]interface{}{"version": "v2", "fields": map[string]interface{}{"note": constant("x")}},
+				}}},
+				Edges:         []map[string]interface{}{},
+				OutputMapping: map[string]interface{}{"version": "v2", "fields": fields},
+			})
+			require.NoError(t, err)
+			run, err := f.svc.RunWorkflow(context.Background(), f.buyer, uuid.MustParse(created.ID), &workflow.RunWorkflowRequest{Input: map[string]interface{}{}})
+			require.NoError(t, err)
+			requireNothingDerivedLeaks(t, "custom output", run)
+			require.True(t, run.OutputRedacted)
+		})
+	}
+}

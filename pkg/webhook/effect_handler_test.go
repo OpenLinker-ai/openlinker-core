@@ -242,6 +242,7 @@ func TestResetTaskCallbackEffectDeliveryRejectsIdentityConflict(t *testing.T) {
 }
 
 type fakeWebhookEffectQueries struct {
+	projectionErr      error
 	run                db.Run
 	webhookConfig      db.GetAgentWebhookConfigRow
 	webhookDelivery    db.WebhookDelivery
@@ -273,7 +274,7 @@ func (q *fakeWebhookEffectQueries) GetAgentByID(context.Context, uuid.UUID) (db.
 }
 
 func (q *fakeWebhookEffectQueries) ListForeignWorkflowSources(context.Context, db.ListForeignWorkflowSourcesParams) ([]db.ListForeignWorkflowSourcesRow, error) {
-	return nil, nil
+	return nil, q.projectionErr
 }
 
 func (q *fakeWebhookEffectQueries) GetAgentWebhookConfig(context.Context, uuid.UUID) (db.GetAgentWebhookConfigRow, error) {

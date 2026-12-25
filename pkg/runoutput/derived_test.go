@@ -60,18 +60,18 @@ func TestInactiveProjectionCollectsNothing(t *testing.T) {
 	assert.False(t, projection.Active())
 }
 
-func TestMessageFiltersProseInFreeTextFields(t *testing.T) {
+func TestProseIsMaskedWhateverTheFieldIsCalled(t *testing.T) {
 	prose := `echo: {"headers":{"Authorization":"Bearer x"}}`
+	masked := `echo: {"headers":{"Authorization":"[redacted]"}}`
 	projection := ForNonCreator()
-	for _, key := range []string{"text", "content", "message", "delta", "error_message"} {
-		output, changed := projection.Message(map[string]any{key: prose, "summary": "kept"})
+	for _, key := range []string{"text", "content", "message", "delta", "error_message", "summary", "query", "prompt", "answer"} {
+		output, changed := projection.Object(map[string]any{key: prose, "note": "kept"})
 		assert.True(t, changed, key)
-		assert.Equal(t, "[redacted]", output[key], key)
-		assert.Equal(t, "kept", output["summary"])
+		assert.Equal(t, map[string]any{key: masked, "note": "kept"}, output)
 	}
 	event, changed := projection.EventPayload("run.message.delta", map[string]any{"text": prose})
 	assert.True(t, changed)
-	assert.Equal(t, "[redacted]", event["text"])
+	assert.Equal(t, masked, event["text"])
 }
 
 func TestTokenOnlyMasksLiteralSecrets(t *testing.T) {
@@ -89,7 +89,7 @@ func TestJSONFiltersStoredPayloadAndKeepsUntouchedBytes(t *testing.T) {
 	stored := []byte(`{"seq":12345678901234567890,"payload":{"text":"echo: {\"headers\":{\"Cookie\":\"abc\"}}","output":{"origin":"203.0.113.7","note":"seller-endpoint-token","n":1.50}}}`)
 	filtered, changed := projection.JSON(stored)
 	require.True(t, changed)
-	assert.JSONEq(t, `{"seq":12345678901234567890,"payload":{"text":"[redacted]","output":{"note":"[redacted]","n":1.50}}}`, string(filtered))
+	assert.JSONEq(t, `{"seq":12345678901234567890,"payload":{"text":"echo: {\"headers\":{\"Cookie\":\"[redacted]\"}}","output":{"note":"[redacted]","n":1.50}}}`, string(filtered))
 	assert.Contains(t, string(filtered), "12345678901234567890")
 
 	again, changed := projection.JSON(filtered)

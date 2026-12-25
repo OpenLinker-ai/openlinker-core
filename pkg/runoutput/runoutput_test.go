@@ -90,9 +90,9 @@ func TestTextHandlesEchoInsideProse(t *testing.T) {
 	for name, tc := range map[string]struct {
 		input, expected string
 	}{
-		"headers after prose": {`upstream rejected: {"headers":{"X-Real-Ip":["203.0.113.7"]}}`, "[redacted]"},
-		"origin after prose":  {`upstream rejected: {"origin":"203.0.113.7"}`, "[redacted]"},
-		"identity in prose":   {`bad seller_user_id=1`, "[redacted]"},
+		"headers after prose": {`upstream rejected: {"headers":{"X-Real-Ip":["203.0.113.7"]}}`, `upstream rejected: {"headers":{"X-Real-Ip":[redacted]}}`},
+		"origin after prose":  {`upstream rejected: {"origin":"203.0.113.7"}`, `upstream rejected: {"origin":"[redacted]"}`},
+		"identity in prose":   {`bad seller_user_id=1`, "bad seller_user_id=[redacted]"},
 		"token in prose":      {`auth seller-endpoint-token refused`, "auth [redacted] refused"},
 		"plain error":         {`upstream timed out`, `upstream timed out`},
 		"business origin":     {`invalid {"origin":"Shanghai"}`, `invalid {"origin":"Shanghai"}`},
@@ -118,7 +118,7 @@ func TestEventPayload(t *testing.T) {
 
 	failed, changed := projection.EventPayload("run.failed", map[string]any{"error_message": `no: {"origin":"203.0.113.7"}`})
 	assert.True(t, changed)
-	assert.Equal(t, "[redacted]", failed["error_message"])
+	assert.Equal(t, `no: {"origin":"[redacted]"}`, failed["error_message"])
 
 	raw := map[string]any{"endpoint_host": "seller.example"}
 	kept, changed := Projection{}.EventPayload("run.started", raw)
