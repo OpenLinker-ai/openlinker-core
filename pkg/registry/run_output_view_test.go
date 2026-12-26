@@ -11,6 +11,8 @@ import (
 	"github.com/OpenLinker-ai/openlinker-core/pkg/httpx"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/registry"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -238,4 +240,88 @@ func TestRemoteProxyRunErrorsAreFiltered(t *testing.T) {
 	for _, leaked := range []string{bearer, bearer[:8], "203.0.113.7"} {
 		assert.NotContains(t, httpErr.Message, leaked)
 	}
+}
+
+type completeBetweenQueries struct {
+	enabled  bool
+	complete func()
+}
+
+func (c *completeBetweenQueries) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	return ctx
+}
+
+func (c *completeBetweenQueries) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {
+	if c.enabled {
+		c.enabled = false
+		c.complete()
+	}
+}
+
+func TestArtifactsOfARunThatFinishesDuringTheReadAreFiltered(t *testing.T) {
+	pool := setupRegistryBridgeDB(t)
+	svc := newLocalRegistryService(pool)
+	ctx := context.Background()
+	owner := insertRegistryOwner(t, pool)
+	requester := insertRegistryOwner(t, pool)
+	node, err := svc.CreateNode(ctx, owner, &registry.CreateNodeRequest{NodeName: "Race Bridge", NodeType: "bridge_proxy"})
+	require.NoError(t, err)
+	agent := insertRegistryAgent(t, pool, owner)
+	listing, err := svc.CreateRegistryListing(ctx, owner, &registry.CreateRegistryListingRequest{RegistryNodeID: node.ID, AgentID: agent.String(), PayloadPolicy: "store_full_payload"})
+	require.NoError(t, err)
+	created, err := svc.CreateProxyRun(ctx, requester, &registry.CreateProxyRunRequest{RegistryListingID: listing.RegistryListingID, IdempotencyKey: "race-" + uuid.NewString(), Input: map[string]any{"q": "x"}})
+	require.NoError(t, err)
+	_, err = svc.ClaimProxyRun(ctx, node.NodeSecret)
+	require.NoError(t, err)
+	id := uuid.MustParse(created.ID)
+
+	tracer := &completeBetweenQueries{enabled: true, complete: func() {
+		_, completeErr := svc.CompleteProxyRun(ctx, node.NodeSecret, id, &registry.CompleteProxyRunRequest{Status: "success", Output: map[string]any{
+			"headers":   map[string]any{"Authorization": "Bearer internal-gateway-key"},
+			"artifacts": []any{map[string]any{"id": "a1", "title": "seen by internal-gateway-key", "artifact_type": "data", "content": map[string]any{"rows": float64(3)}}},
+		}})
+		require.NoError(t, completeErr)
+	}}
+	tracedConfig := pool.Config().Copy()
+	tracedConfig.ConnConfig.Tracer = tracer
+	tracedConfig.AfterConnect = nil
+	tracedConfig.MinConns = 0
+	tracer.enabled = false
+	traced, err := pgxpool.NewWithConfig(ctx, tracedConfig)
+	require.NoError(t, err)
+	defer traced.Close()
+	require.NoError(t, traced.Ping(ctx))
+	tracer.enabled = true
+
+	artifacts, err := newLocalRegistryService(traced).ListProxyRunArtifacts(ctx, requester, id)
+	require.NoError(t, err)
+	require.False(t, tracer.enabled)
+	raw, err := json.Marshal(artifacts)
+	require.NoError(t, err)
+	assert.NotContains(t, string(raw), "internal-gateway-key")
+
+	artifacts, err = svc.ListProxyRunArtifacts(ctx, requester, id)
+	require.NoError(t, err)
+	require.Len(t, artifacts, 1)
+	assert.Equal(t, "seen by [redacted]", artifacts[0].Title)
+
+	_, err = svc.ListProxyRunArtifacts(ctx, insertRegistryOwner(t, pool), id)
+	var httpErr *httpx.HTTPError
+	require.ErrorAs(t, err, &httpErr)
+	assert.Equal(t, http.StatusNotFound, httpErr.Status)
+}
+
+func TestRemoteProxyRunErrorsHideValuesTheyRepeat(t *testing.T) {
+	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = w.Write([]byte(`{"headers":{"Authorization":"Bearer internal-gateway-key"},"message":"refused internal-gateway-key"}`))
+	}))
+	defer remote.Close()
+	_, err := newLocalRegistryService(nil).CreateRemoteProxyRun(context.Background(), uuid.Nil, &registry.CreateRemoteProxyRunRequest{
+		RemoteAPIBaseURL: remote.URL, RemoteBearerToken: "remote-token-123", RemoteRegistryListingID: uuid.NewString(),
+		IdempotencyKey: "cross-route-456", Input: map[string]any{"q": "x"},
+	})
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "internal-gateway-key")
+	assert.Contains(t, err.Error(), "refused [redacted]")
 }

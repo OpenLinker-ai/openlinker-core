@@ -753,7 +753,8 @@ func (s *Service) CreateRemoteProxyRun(ctx context.Context, requestingUserID uui
 	// 远端 Agent 的创建者和令牌这里都不知道，除本次使用的凭据外只能靠规则。
 	remoteProjection := runoutput.ForNonCreator(token)
 	if httpResp.StatusCode < 200 || httpResp.StatusCode >= 300 {
-		msg, _ := remoteProjection.Text(strings.TrimSpace(string(respBody)))
+		body := strings.TrimSpace(string(respBody))
+		msg, _ := remoteProjection.WithOwnOutput(map[string]any{"text": body}).Text(body)
 		if len(msg) > 300 {
 			msg = msg[:300]
 		}
@@ -1004,6 +1005,14 @@ func (s *Service) CompleteProxyRun(ctx context.Context, plaintextSecret string, 
 }
 
 func (s *Service) ListProxyRunArtifacts(ctx context.Context, requestingUserID, runID uuid.UUID) ([]ProxyRunArtifactResponse, error) {
+	rows, err := s.q.ListProxyRunArtifactsForRequester(ctx, db.ListProxyRunArtifactsForRequesterParams{
+		ProxyRunID:       runID,
+		RequestingUserID: requestingUserID,
+	})
+	if err != nil {
+		log.Error().Err(err).Str("run_id", runID.String()).Msg("registry.ListProxyRunArtifacts")
+		return nil, httpx.Internal("查询 Proxy Run 产物失败")
+	}
 	run, err := s.q.GetProxyRunForRequester(ctx, db.GetProxyRunForRequesterParams{
 		ID:               runID,
 		RequestingUserID: requestingUserID,
@@ -1018,14 +1027,6 @@ func (s *Service) ListProxyRunArtifacts(ctx context.Context, requestingUserID, r
 	projection, err := s.proxyRunProjection(ctx, requestingUserID, run.LocalAgentID.String())
 	if err != nil {
 		return nil, err
-	}
-	rows, err := s.q.ListProxyRunArtifactsForRequester(ctx, db.ListProxyRunArtifactsForRequesterParams{
-		ProxyRunID:       runID,
-		RequestingUserID: requestingUserID,
-	})
-	if err != nil {
-		log.Error().Err(err).Str("run_id", runID.String()).Msg("registry.ListProxyRunArtifacts")
-		return nil, httpx.Internal("查询 Proxy Run 产物失败")
 	}
 	items := make([]ProxyRunArtifactResponse, 0, len(rows))
 	for _, row := range rows {

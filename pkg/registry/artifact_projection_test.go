@@ -65,3 +65,22 @@ func TestProxyRunHidesValuesItRemovedElsewhere(t *testing.T) {
 	require.Equal(t, "[redacted].txt", artifacts[1].FileName)
 	require.Equal(t, "sent [redacted]", artifacts[1].Content["debug"])
 }
+
+func TestProxySummaryAndErrorHideValuesTheyRepeatThemselves(t *testing.T) {
+	const echoed = `{"headers":{"Authorization":"Bearer internal-gateway-key"},"debug":"sent internal-gateway-key"}`
+	run := projectProxyRun(runoutput.ForNonCreator(), ProxyRunResponse{OutputSummary: echoed, ErrorMessage: "gateway refused internal-gateway-key"})
+	require.NotContains(t, run.OutputSummary, "internal-gateway-key")
+	require.Equal(t, "gateway refused [redacted]", run.ErrorMessage)
+	require.True(t, run.OutputRedacted)
+}
+
+func TestProxyArtifactSizeCannotRepeatAHiddenNumber(t *testing.T) {
+	size, other := int64(471100), int64(471101)
+	artifacts := projectProxyRunArtifacts(runoutput.ForNonCreator(), []byte(`{"caller_service_id":471100}`), []ProxyRunArtifactResponse{
+		{FileSizeBytes: &size}, {FileSizeBytes: &other},
+	})
+	require.Nil(t, artifacts[0].FileSizeBytes)
+	require.True(t, artifacts[0].OutputRedacted)
+	require.Equal(t, other, *artifacts[1].FileSizeBytes)
+	require.False(t, artifacts[1].OutputRedacted)
+}

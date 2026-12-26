@@ -932,10 +932,16 @@ func TestRegistryProxyRunServiceErrorEdges(t *testing.T) {
 	_, err = expireErrSvc.ExpireStaleProxyRuns(context.Background(), time.Minute)
 	requireRegistryHTTPStatus(t, err, http.StatusInternalServerError)
 
-	artifactsRunMissingSvc := &Service{q: db.New(&registryFakeDBTX{queryRowRows: []registryFakeRow{{err: pgx.ErrNoRows}}})}
+	artifactsRunMissingSvc := &Service{q: db.New(&registryFakeDBTX{
+		queryRowRows: []registryFakeRow{{err: pgx.ErrNoRows}},
+		queryResults: []registryFakeQueryResult{{}},
+	})}
 	_, err = artifactsRunMissingSvc.ListProxyRunArtifacts(context.Background(), ownerID, runID)
 	requireRegistryHTTPStatus(t, err, http.StatusNotFound)
-	artifactsRunErrSvc := &Service{q: db.New(&registryFakeDBTX{queryRowRows: []registryFakeRow{{err: errors.New("run failed")}}})}
+	artifactsRunErrSvc := &Service{q: db.New(&registryFakeDBTX{
+		queryRowRows: []registryFakeRow{{err: errors.New("run failed")}},
+		queryResults: []registryFakeQueryResult{{}},
+	})}
 	_, err = artifactsRunErrSvc.ListProxyRunArtifacts(context.Background(), ownerID, runID)
 	requireRegistryHTTPStatus(t, err, http.StatusInternalServerError)
 	artifactsListErrSvc := &Service{q: db.New(&registryFakeDBTX{

@@ -45,7 +45,7 @@ func (s *Service) projectProxyRunForRequester(ctx context.Context, requestingUse
 }
 
 func projectProxyRun(projection runoutput.Projection, resp ProxyRunResponse) ProxyRunResponse {
-	projection = projection.WithOwnOutput(resp.Output)
+	projection = projection.WithOwnOutput(resp.Output, map[string]any{"text": resp.OutputSummary}, map[string]any{"text": resp.ErrorMessage})
 	var outputChanged, summaryChanged, codeChanged, errorChanged bool
 	resp.Output, outputChanged = projection.Object(resp.Output)
 	resp.OutputSummary, summaryChanged = projection.StoredText(resp.OutputSummary, maxOutputSummaryLength)
@@ -96,5 +96,9 @@ func projectProxyRunArtifact(projection runoutput.Projection, artifact ProxyRunA
 	digest, digestChanged := projection.Digest(artifact.FileSHA256)
 	artifact.FileSHA256 = digest
 	artifact.OutputRedacted = artifact.OutputRedacted || digestChanged
+	if artifact.FileSizeBytes != nil && projection.HidesNumber(*artifact.FileSizeBytes) {
+		artifact.FileSizeBytes = nil
+		artifact.OutputRedacted = true
+	}
 	return artifact
 }
