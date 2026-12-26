@@ -105,14 +105,14 @@ func TestLargeHeaderListsAreFilteredQuickly(t *testing.T) {
 		}
 		return map[string]any{"headers": map[string]any{"Cookie": list}}
 	}
-	text := strings.Repeat("cookie-value-0000007 and business text ", 2000)
+	text := strings.Repeat("cookie-value-0000007 and business text ", 500)
 	started := time.Now()
 	output, changed := ForNonCreator().WithRedactedValuesOf(values(500)).Object(map[string]any{"text": text})
 	require.True(t, changed)
 	assert.NotContains(t, output["text"], "cookie-value-0000007")
 	assert.Contains(t, output["text"], "business text")
 
-	output, changed = ForNonCreator().WithRedactedValuesOf(values(30000)).Object(map[string]any{"text": text, "count": float64(3)})
+	output, changed = ForNonCreator().WithRedactedValuesOf(values(100000)).Object(map[string]any{"text": text, "count": float64(3)})
 	require.True(t, changed)
 	assert.NotContains(t, output["text"], "cookie-value-0000007")
 	assert.Contains(t, output["text"], "business text")
