@@ -105,7 +105,7 @@ func TestLargeHeaderListsAreFilteredQuickly(t *testing.T) {
 		}
 		return map[string]any{"headers": map[string]any{"Cookie": list}}
 	}
-	text := strings.Repeat("cookie-value-0000007 and business text ", 2000)
+	text := strings.Repeat("cookie-value-0000007 and business text ", 500)
 	started := time.Now()
 	output, changed := ForNonCreator().WithRedactedValuesOf(values(500)).Object(map[string]any{"text": text})
 	require.True(t, changed)

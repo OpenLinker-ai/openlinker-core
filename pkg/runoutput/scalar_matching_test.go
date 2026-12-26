@@ -185,3 +185,18 @@ func TestConfiguredCredentialIsRemovedBeforeProseRulesSplitIt(t *testing.T) {
 		}
 	}
 }
+
+func TestDigestMatchesKnownValuesInAnyCase(t *testing.T) {
+	credential := strings.Repeat("AB12", 16)
+	projection := ForNonCreator("Bearer " + credential)
+	digest, changed := projection.Digest(strings.ToLower(credential))
+	assert.True(t, changed)
+	assert.Equal(t, "[redacted]", digest)
+	other := strings.Repeat("cd34", 16)
+	digest, changed = projection.Digest(other)
+	assert.False(t, changed)
+	assert.Equal(t, other, digest)
+	digest, changed = Projection{}.Digest(credential)
+	assert.False(t, changed)
+	assert.Equal(t, credential, digest)
+}

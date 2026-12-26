@@ -117,7 +117,10 @@ WHERE user_id = $1
       $2::text = ''
       OR id::text ILIKE '%' || $2 || '%'
       OR query ILIKE '%' || $2 || '%'
-      OR COALESCE(completion_summary, '') ILIKE '%' || $2 || '%'
+      OR (completion_summary ILIKE '%' || $2 || '%' AND EXISTS (
+          SELECT 1 FROM runs completion_run JOIN agents completion_agent ON completion_agent.id = completion_run.agent_id
+          WHERE completion_run.id = completion_run_id AND completion_agent.creator_id = $1
+      ))
       OR COALESCE(completion_run_id::text, '') ILIKE '%' || $2 || '%'
       OR array_to_string(COALESCE(parsed_skills, ARRAY[]::text[]), ' ') ILIKE '%' || $2 || '%'
       OR array_to_string(COALESCE(mcp_tools, ARRAY[]::text[]), ' ') ILIKE '%' || $2 || '%'
@@ -176,7 +179,10 @@ WHERE user_id = $1
       $2::text = ''
       OR id::text ILIKE '%' || $2 || '%'
       OR query ILIKE '%' || $2 || '%'
-      OR COALESCE(completion_summary, '') ILIKE '%' || $2 || '%'
+      OR (completion_summary ILIKE '%' || $2 || '%' AND EXISTS (
+          SELECT 1 FROM runs completion_run JOIN agents completion_agent ON completion_agent.id = completion_run.agent_id
+          WHERE completion_run.id = completion_run_id AND completion_agent.creator_id = $1
+      ))
       OR COALESCE(completion_run_id::text, '') ILIKE '%' || $2 || '%'
       OR array_to_string(COALESCE(parsed_skills, ARRAY[]::text[]), ' ') ILIKE '%' || $2 || '%'
       OR array_to_string(COALESCE(mcp_tools, ARRAY[]::text[]), ' ') ILIKE '%' || $2 || '%'
@@ -279,7 +285,10 @@ LEFT JOIN agents chosen ON chosen.id = t.chosen_agent_id
 WHERE (
     $1::text = ''
     OR t.query ILIKE '%' || $1 || '%'
-    OR COALESCE(t.completion_summary, '') ILIKE '%' || $1 || '%'
+    OR (t.completion_summary ILIKE '%' || $1 || '%' AND EXISTS (
+          SELECT 1 FROM runs completion_run JOIN agents completion_agent ON completion_agent.id = completion_run.agent_id
+          WHERE completion_run.id = t.completion_run_id AND completion_agent.creator_id = $5
+      ))
     OR u.email ILIKE '%' || $1 || '%'
     OR u.display_name ILIKE '%' || $1 || '%'
     OR chosen.slug ILIKE '%' || $1 || '%'
@@ -296,10 +305,11 @@ ORDER BY t.created_at DESC
 LIMIT $3 OFFSET $4`
 
 type ListAdminTasksParams struct {
-	Query  string `db:"query" json:"query"`
-	Status string `db:"status" json:"status"`
-	Limit  int32  `db:"limit" json:"limit"`
-	Offset int32  `db:"offset" json:"offset"`
+	Query    string    `db:"query" json:"query"`
+	Status   string    `db:"status" json:"status"`
+	Limit    int32     `db:"limit" json:"limit"`
+	Offset   int32     `db:"offset" json:"offset"`
+	ViewerID uuid.UUID `db:"viewer_id" json:"viewer_id"`
 }
 
 type ListAdminTasksRow struct {
@@ -334,7 +344,7 @@ func scanAdminTaskRow(row interface {
 }
 
 func (q *Queries) ListAdminTasks(ctx context.Context, arg ListAdminTasksParams) ([]ListAdminTasksRow, error) {
-	rows, err := q.db.Query(ctx, listAdminTasks, arg.Query, arg.Status, arg.Limit, arg.Offset)
+	rows, err := q.db.Query(ctx, listAdminTasks, arg.Query, arg.Status, arg.Limit, arg.Offset, arg.ViewerID)
 	if err != nil {
 		return nil, err
 	}
@@ -361,7 +371,10 @@ LEFT JOIN agents chosen ON chosen.id = t.chosen_agent_id
 WHERE (
     $1::text = ''
     OR t.query ILIKE '%' || $1 || '%'
-    OR COALESCE(t.completion_summary, '') ILIKE '%' || $1 || '%'
+    OR (t.completion_summary ILIKE '%' || $1 || '%' AND EXISTS (
+          SELECT 1 FROM runs completion_run JOIN agents completion_agent ON completion_agent.id = completion_run.agent_id
+          WHERE completion_run.id = t.completion_run_id AND completion_agent.creator_id = $3
+      ))
     OR u.email ILIKE '%' || $1 || '%'
     OR u.display_name ILIKE '%' || $1 || '%'
     OR chosen.slug ILIKE '%' || $1 || '%'
@@ -376,12 +389,13 @@ WHERE (
   )`
 
 type CountAdminTasksParams struct {
-	Query  string `db:"query" json:"query"`
-	Status string `db:"status" json:"status"`
+	Query    string    `db:"query" json:"query"`
+	Status   string    `db:"status" json:"status"`
+	ViewerID uuid.UUID `db:"viewer_id" json:"viewer_id"`
 }
 
 func (q *Queries) CountAdminTasks(ctx context.Context, arg CountAdminTasksParams) (int32, error) {
-	row := q.db.QueryRow(ctx, countAdminTasks, arg.Query, arg.Status)
+	row := q.db.QueryRow(ctx, countAdminTasks, arg.Query, arg.Status, arg.ViewerID)
 	var total int32
 	err := row.Scan(&total)
 	return total, err

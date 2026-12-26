@@ -21,6 +21,23 @@ runtime protocol, and migration contract are declared stable.
   read the original, and workflow nodes still receive the original output.
   Non-creators lose `headers.Set-Cookie`-style fields and IP-valued `origin`
   from diagnostic Agents, with no way to recover them.
+- The same filter now covers three more reads. `POST
+  /api/v1/agent-runtime/delegated-runs/read` filters a child Run when the caller
+  Agent and the child Agent have different creators; the response shape does not
+  change and carries no marker, because every SDK rejects unknown fields there.
+  `completion_summary` on task and admin task reads is re-derived from the filtered
+  Run output and carries `completion_summary_redacted` when the summary itself
+  changed. Proxy Run reads and
+  `POST /proxy/remote-runs` filter `output`, `output_summary`, error fields and
+  artifact title, content and file metadata, and carry `output_redacted`.
+  An error from a remote Registry is filtered the same way.
+- `POST /proxy/runs` returns 409 when another requester already used the same
+  `idempotency_key` on the listing. It used to return that requester's Run.
+- Task search and admin task search match `completion_summary` only when the Agent
+  that completed the task belongs to the caller. Search by query, id, status and
+  Agent is unchanged.
+- A filtered delegated output that would exceed the response limit is replaced by
+  `{"output_redacted":true}`.
 - Values removed from another creator's Workflow step are also masked where a
   later step renamed or repeated them: step inputs, the Workflow result, the
   child Run's input, output, events, messages and artifacts, and synchronous

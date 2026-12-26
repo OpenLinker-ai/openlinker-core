@@ -212,7 +212,8 @@ func hideTail(text string) string {
 	if strings.HasSuffix(body, redactedText) {
 		return text
 	}
-	start := strings.LastIndexFunc(body, func(r rune) bool { return isTextSpace(r) || r >= utf8.RuneSelf })
+	compactJSON := strings.HasPrefix(body, "{") || strings.HasPrefix(body, "[")
+	start := strings.LastIndexFunc(body, func(r rune) bool { return isTextSpace(r) || r >= utf8.RuneSelf || (compactJSON && r == ',') })
 	if start >= 0 {
 		_, size := utf8.DecodeRuneInString(body[start:])
 		start += size
@@ -237,6 +238,17 @@ func (p Projection) Token(text string) (string, bool) {
 	}
 	out := p.maskText(p.beforeRules().maskText(text, 0), 0)
 	return out, out != text
+}
+
+// Digest 用于会被统一转成小写的十六进制摘要，与已知的值比对时不区分大小写。
+func (p Projection) Digest(text string) (string, bool) {
+	if !p.active {
+		return text, false
+	}
+	if p.secrets.matchesFold(text) {
+		return redactedText, true
+	}
+	return p.Token(text)
 }
 
 // JSON 过滤已序列化的内容，保留成员顺序和数字原文；没有命中时原样返回。

@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -270,7 +271,7 @@ func projectRunArtifact(projection RunProjection, artifact RunArtifactResponse) 
 		value *string
 		limit int
 	}{
-		{&artifact.ArtifactType, 0}, {&artifact.FileSHA256, 0},
+		{&artifact.ArtifactType, 0},
 		{&artifact.SourceArtifactID, maxArtifactSourceIDLen}, {&artifact.MimeType, maxArtifactMimeTypeLen},
 		{&artifact.FileURI, maxArtifactFileURILen}, {&artifact.FileName, maxArtifactFileNameLen},
 	} {
@@ -281,6 +282,9 @@ func projectRunArtifact(projection RunProjection, artifact RunArtifactResponse) 
 		*field.value = masked
 		changed = changed || fieldChanged
 	}
+	digest, digestChanged := output.Digest(artifact.FileSHA256)
+	artifact.FileSHA256 = digest
+	changed = changed || digestChanged
 	if artifact.FileSizeBytes != nil && output.HidesNumber(*artifact.FileSizeBytes) {
 		artifact.FileSizeBytes = nil
 		changed = true
@@ -312,6 +316,58 @@ func projectRunMessage(projection RunProjection, message RunMessageResponse) Run
 	}
 	message.OutputRedacted = payloadChanged || contentChanged
 	return message
+}
+
+// delegatedRunProjection 把调用方 Agent 的创建者当作查看者：Worker 属于他，子 Agent 的令牌不属于他。
+// 任一 Agent 已不存在时无法确认是同一创建者，按非创建者处理。
+func delegatedRunProjection(callerCreatorID, targetCreatorID *uuid.UUID, targetEndpointToken *string) runoutput.Projection {
+	var viewerID, creatorID uuid.UUID
+	if callerCreatorID != nil {
+		viewerID = *callerCreatorID
+	}
+	if targetCreatorID != nil {
+		creatorID = *targetCreatorID
+	}
+	return runoutput.ForViewer(viewerID, creatorID, targetEndpointToken)
+}
+
+const delegatedEnvelopeBytes = 16 << 10
+
+// 遮盖后的文字可能比原值长；放不进响应上限时只返回这个占位对象。
+var oversizedDelegatedOutput = json.RawMessage(`{"output_redacted":true}`)
+
+// projectDelegatedRun 过滤后返回内容是否有变化。未变化的输出保留原始字节，数字的写法不受影响。
+func projectDelegatedRun(view *DelegatedRunView, projection runoutput.Projection) (bool, error) {
+	if !projection.Active() {
+		return false, nil
+	}
+	projection = projection.WithOwnOutput(map[string]any{"text": view.ErrorMessage})
+	var outputChanged bool
+	if len(view.Output) > 0 {
+		var output map[string]any
+		decoder := json.NewDecoder(bytes.NewReader(view.Output))
+		decoder.UseNumber()
+		if err := decoder.Decode(&output); err != nil {
+			return false, err
+		}
+		projection = projection.WithOwnOutput(output)
+		projected, changed := projection.Object(output)
+		if changed {
+			raw, err := json.Marshal(projected)
+			if err != nil {
+				return false, err
+			}
+			if len(raw) > len(view.Output) && int64(len(raw)) > MaxRuntimeMessageBytes-delegatedEnvelopeBytes {
+				raw = oversizedDelegatedOutput
+			}
+			view.Output = raw
+			outputChanged = true
+		}
+	}
+	var codeChanged, errorChanged bool
+	view.ErrorCode, codeChanged = projection.StoredCode(view.ErrorCode)
+	view.ErrorMessage, errorChanged = projection.StoredError(view.ErrorMessage)
+	return outputChanged || codeChanged || errorChanged, nil
 }
 
 func filteredMessageContent(stored, filtered map[string]interface{}) string {

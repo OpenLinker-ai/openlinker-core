@@ -3627,10 +3627,11 @@ func TestTaskAndBenchmarkQueriesScanRowsAndArgs(t *testing.T) {
 	adminTaskRows := &fakeRows{rows: [][]any{adminTaskRow(taskValues, "user@example.com", "Task Owner", "chosen-agent", "Chosen Agent")}}
 	dbtx.queryRows = adminTaskRows
 	adminTasks, err := q.ListAdminTasks(context.Background(), ListAdminTasksParams{
-		Query:  "dashboard",
-		Status: "matched",
-		Limit:  20,
-		Offset: 40,
+		Query:    "dashboard",
+		Status:   "matched",
+		Limit:    20,
+		Offset:   40,
+		ViewerID: creatorID,
 	})
 	if err != nil {
 		t.Fatalf("ListAdminTasks error = %v", err)
@@ -3639,20 +3640,21 @@ func TestTaskAndBenchmarkQueriesScanRowsAndArgs(t *testing.T) {
 	if !adminTaskRows.closed || len(adminTasks) != 1 || adminTasks[0].UserEmail != "user@example.com" || adminTasks[0].ChosenAgentSlug == nil {
 		t.Fatalf("ListAdminTasks scan = %#v closed=%v", adminTasks, adminTaskRows.closed)
 	}
-	if !reflect.DeepEqual(dbtx.queryArgs, []any{"dashboard", "matched", int32(20), int32(40)}) {
+	if !reflect.DeepEqual(dbtx.queryArgs, []any{"dashboard", "matched", int32(20), int32(40), creatorID}) {
 		t.Fatalf("ListAdminTasks args = %#v", dbtx.queryArgs)
 	}
 
 	dbtx.row = fakeRow{values: []any{int32(6)}}
 	totalAdminTasks, err := q.CountAdminTasks(context.Background(), CountAdminTasksParams{
-		Query:  "dashboard",
-		Status: "matched",
+		Query:    "dashboard",
+		Status:   "matched",
+		ViewerID: creatorID,
 	})
 	if err != nil || totalAdminTasks != 6 {
 		t.Fatalf("CountAdminTasks = %d, %v", totalAdminTasks, err)
 	}
 	requireSQLName(t, dbtx.queryRowSQL, "CountAdminTasks")
-	if !reflect.DeepEqual(dbtx.queryRowArgs, []any{"dashboard", "matched"}) {
+	if !reflect.DeepEqual(dbtx.queryRowArgs, []any{"dashboard", "matched", creatorID}) {
 		t.Fatalf("CountAdminTasks args = %#v", dbtx.queryRowArgs)
 	}
 
