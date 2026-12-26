@@ -88,8 +88,22 @@ func TestSplitArtifactTextIsFilteredInEveryRepresentation(t *testing.T) {
 	require.Len(t, projected.Content["chunks"], 3)
 	require.Equal(t, `{"origin":`, parts[0].(map[string]interface{})["text"])
 
+	split := []interface{}{part("using sel"), part("ler-token now")}
+	joined := projectRunArtifact(RunProjection{Output: runoutput.ForNonCreator("seller-token")}, RunArtifactResponse{Content: map[string]interface{}{
+		"parts": split, "text": "using seller-token now",
+		"chunks": []interface{}{map[string]interface{}{"parts": split[:1]}, map[string]interface{}{"parts": split[1:]}},
+	}})
+	encoded, err = json.Marshal(joined.Content)
+	require.NoError(t, err)
+	require.NotContains(t, string(encoded), "ler-token")
+	require.Equal(t, "using [redacted] now", artifactTextFromParts(joined.Content["parts"].([]interface{})))
+
 	plain := map[string]interface{}{"parts": []interface{}{part("a"), part("b")}, "text": "ab"}
 	kept := projectRunArtifact(RunProjection{Output: runoutput.ForNonCreator("seller-token")}, RunArtifactResponse{Content: plain})
+	require.False(t, kept.OutputRedacted)
+	require.Equal(t, plain, kept.Content)
+	plain["chunks"] = []interface{}{map[string]interface{}{"parts": []interface{}{part("b")}}}
+	kept = projectRunArtifact(RunProjection{Output: runoutput.ForNonCreator("seller-token")}, RunArtifactResponse{Content: plain})
 	require.False(t, kept.OutputRedacted)
 	require.Equal(t, plain, kept.Content)
 }

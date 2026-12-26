@@ -499,50 +499,75 @@ func (a *afterFirstQuery) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQue
 	}
 }
 
-func TestEventsOfARunThatFinishesDuringTheReadAreFilteredAsFinished(t *testing.T) {
-	pool := setupTestDB(t)
-	svc := newTestService(t, pool)
-	buyer := insertRuntimeUser(t, pool)
-	started, release, finished := make(chan struct{}), make(chan struct{}), make(chan error, 1)
-	endpoint := startMockEndpointForService(t, svc, func(w http.ResponseWriter, _ *http.Request) {
-		close(started)
-		<-release
-		_ = json.NewEncoder(w).Encode(map[string]any{"output": map[string]any{"ok": true}, "events": []map[string]any{
-			{"event_type": "run.message.delta", "payload": map[string]any{"text": `{"origin":"198.51.`}},
-			{"event_type": "run.message.delta", "payload": map[string]any{"text": `100.4","ok":true}`}},
-		}})
-	})
-	ctx := context.Background()
-	agentID := insertAgent(t, pool, insertCreator(t, pool), endpoint, 0, "approved")
-	go func() {
-		_, err := svc.Run(ctx, buyer, makeRunReq(agentID, nil), "")
-		finished <- err
-	}()
-	<-started
-	var runID uuid.UUID
-	require.NoError(t, pool.QueryRow(ctx, `SELECT id FROM runs WHERE user_id=$1`, buyer).Scan(&runID))
-
-	tracer := &afterFirstQuery{run: func() {
-		close(release)
-		require.NoError(t, <-finished)
-	}}
-	config := pool.Config().Copy()
-	config.ConnConfig.Tracer = tracer
-	traced, err := pgxpool.NewWithConfig(ctx, config)
-	require.NoError(t, err)
-	defer traced.Close()
-	require.NoError(t, traced.Ping(ctx))
-	reader := newTestService(t, traced)
-	tracer.armed.Store(true)
-	events, err := reader.ListRunEvents(ctx, buyer, runID, 0, 100)
-	require.NoError(t, err)
-	require.False(t, tracer.armed.Load())
-	joined := ""
-	for _, event := range events {
-		if event.EventType == "run.message.delta" {
-			joined += event.Payload["text"].(string)
+func TestRecordsOfARunThatFinishesDuringTheReadAreFilteredAsFinished(t *testing.T) {
+	events := func(limit int32) func(*runtime.Service, context.Context, uuid.UUID, uuid.UUID) (string, error) {
+		return func(svc *runtime.Service, ctx context.Context, buyer, runID uuid.UUID) (string, error) {
+			page, err := svc.ListRunEvents(ctx, buyer, runID, 0, limit)
+			joined := ""
+			for _, event := range page {
+				if event.EventType == "run.message.delta" {
+					joined += event.Payload["text"].(string)
+				}
+				if limit < 100 {
+					require.NotEqual(t, "run.completed", event.EventType)
+				}
+			}
+			return joined, err
 		}
 	}
-	require.NotEmpty(t, joined)
-	require.NotContains(t, joined, "198.51.")
+	for name, read := range map[string]func(*runtime.Service, context.Context, uuid.UUID, uuid.UUID) (string, error){
+		"events": events(100), "event page before the end": events(5),
+		"messages": func(svc *runtime.Service, ctx context.Context, buyer, runID uuid.UUID) (string, error) {
+			messages, err := svc.ListRunMessages(ctx, buyer, runID)
+			joined := ""
+			for _, message := range messages {
+				if message.Role != "user" {
+					joined += message.Content
+				}
+			}
+			return joined, err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			pool := setupTestDB(t)
+			svc := newTestService(t, pool)
+			buyer := insertRuntimeUser(t, pool)
+			started, release, finished := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+			endpoint := startMockEndpointForService(t, svc, func(w http.ResponseWriter, _ *http.Request) {
+				close(started)
+				<-release
+				_ = json.NewEncoder(w).Encode(map[string]any{"output": map[string]any{"ok": true}, "events": []map[string]any{
+					{"event_type": "run.message.delta", "payload": map[string]any{"text": `{"origin":"198.51.`}},
+					{"event_type": "run.message.delta", "payload": map[string]any{"text": `100.4","ok":true}`}},
+				}})
+			})
+			ctx := context.Background()
+			agentID := insertAgent(t, pool, insertCreator(t, pool), endpoint, 0, "approved")
+			go func() {
+				_, err := svc.Run(ctx, buyer, makeRunReq(agentID, nil), "")
+				finished <- err
+			}()
+			<-started
+			var runID uuid.UUID
+			require.NoError(t, pool.QueryRow(ctx, `SELECT id FROM runs WHERE user_id=$1`, buyer).Scan(&runID))
+
+			tracer := &afterFirstQuery{run: func() {
+				close(release)
+				require.NoError(t, <-finished)
+			}}
+			config := pool.Config().Copy()
+			config.ConnConfig.Tracer = tracer
+			traced, err := pgxpool.NewWithConfig(ctx, config)
+			require.NoError(t, err)
+			defer traced.Close()
+			require.NoError(t, traced.Ping(ctx))
+			reader := newTestService(t, traced)
+			tracer.armed.Store(true)
+			joined, err := read(reader, ctx, buyer, runID)
+			require.NoError(t, err)
+			require.False(t, tracer.armed.Load())
+			require.NotEmpty(t, joined)
+			require.NotContains(t, joined, "198.51.")
+		})
+	}
 }
