@@ -65,6 +65,9 @@ func ProjectCompletionSummary(viewerID uuid.UUID, stored string, source *Complet
 			summary := CompletionSummary(projected)
 			return summary, summary != stored
 		}
+		if stored == CompletionSummary(output) {
+			return stored, false
+		}
 		return projection.Text(stored)
 	}
 	projection = projection.WithOwnOutput(storedText)

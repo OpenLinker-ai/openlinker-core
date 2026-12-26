@@ -109,3 +109,11 @@ func TestProxyArtifactsHideWhatTheSummaryAndErrorHide(t *testing.T) {
 	require.Equal(t, "seen by [redacted]", artifacts[0].Title)
 	require.Equal(t, "from [redacted]", artifacts[1].Title)
 }
+
+func TestProxyArtifactFileNameHidesWhatItsTitleHides(t *testing.T) {
+	artifacts := projectProxyRunArtifacts(runoutput.ForNonCreator(), nil, []ProxyRunArtifactResponse{
+		{Title: "origin=203.0.113.7", FileName: "203.0.113.7.json"},
+	})
+	require.NotContains(t, artifacts[0].Title, "203.0.113.7")
+	require.Equal(t, "[redacted].json", artifacts[0].FileName)
+}

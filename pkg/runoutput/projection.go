@@ -206,7 +206,8 @@ func hideTail(text string) string {
 	if strings.HasSuffix(body, redactedText) {
 		return text
 	}
-	start := strings.LastIndexFunc(body, func(r rune) bool { return isTextSpace(r) || r >= utf8.RuneSelf })
+	compactJSON := strings.HasPrefix(body, "{") || strings.HasPrefix(body, "[")
+	start := strings.LastIndexFunc(body, func(r rune) bool { return isTextSpace(r) || r >= utf8.RuneSelf || (compactJSON && r == ',') })
 	if start >= 0 {
 		_, size := utf8.DecodeRuneInString(body[start:])
 		start += size

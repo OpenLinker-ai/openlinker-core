@@ -1,6 +1,8 @@
 package runoutput
 
 import (
+	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -41,4 +43,19 @@ func TestCutSummaryDoesNotHideTextThatOnlyLooksLikeTheCutValue(t *testing.T) {
 	require.True(t, changed)
 	require.Contains(t, shown, "internal notes are ready")
 	require.NotContains(t, shown, "internal-gateway-key")
+}
+
+func TestUnchangedOutputKeepsItsCutSummary(t *testing.T) {
+	creator := uuid.New()
+	output := map[string]any{
+		"schema": map[string]any{"headers": map[string]any{"Authorization": map[string]any{"type": "string"}}},
+		"text2":  strings.Repeat("describes the endpoint ", 200),
+	}
+	raw, err := json.Marshal(output)
+	require.NoError(t, err)
+	stored := CompletionSummary(output)
+	require.Len(t, []rune(stored), maxCompletionSummaryLength)
+	shown, changed := ProjectCompletionSummary(uuid.New(), stored, &CompletionSource{Output: raw, CreatorID: &creator})
+	require.Equal(t, stored, shown)
+	require.False(t, changed)
 }

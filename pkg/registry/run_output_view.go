@@ -81,7 +81,7 @@ func projectProxyRunArtifacts(projection runoutput.Projection, output []byte, ar
 		produced = append(produced, runOutput)
 	}
 	for _, artifact := range artifacts {
-		produced = append(produced, artifact.Content)
+		produced = append(produced, artifact.Content, map[string]any{"text": artifact.Title})
 	}
 	for _, text := range texts {
 		produced = append(produced, map[string]any{"text": text})

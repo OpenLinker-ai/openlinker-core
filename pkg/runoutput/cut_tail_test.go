@@ -58,3 +58,16 @@ func TestEveryCopyOfAnErrorCutByBytesHidesItsTail(t *testing.T) {
 		}
 	}
 }
+
+func TestCutCompactJSONKeepsItsCompleteElements(t *testing.T) {
+	projection := ForNonCreator("seller-token")
+	rows := (`{"rows":[` + strings.Repeat(`[12,345],`, 200))[:1000-20] + `,"seller-to`
+	rows = rows + strings.Repeat("k", 1000-len(rows))
+	shown, changed := projection.StoredText(rows, 1000)
+	require.True(t, changed)
+	require.NotContains(t, shown, "seller-to")
+	require.Greater(t, len(shown), 900)
+	prose := strings.Repeat("x", 980) + ",seller-to"
+	shown, _ = projection.StoredText(prose, len(prose))
+	require.NotContains(t, shown, "seller-to")
+}
