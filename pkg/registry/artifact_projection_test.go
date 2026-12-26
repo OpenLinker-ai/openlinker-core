@@ -84,3 +84,26 @@ func TestProxyArtifactSizeCannotRepeatAHiddenNumber(t *testing.T) {
 	require.Equal(t, other, *artifacts[1].FileSizeBytes)
 	require.False(t, artifacts[1].OutputRedacted)
 }
+
+func TestProxyErrorsAreCutOnlyWhereTheNodeCutsThem(t *testing.T) {
+	projection := runoutput.ForNonCreator("seller-token")
+	clean := `{"errors":["` + strings.Repeat("a", 660) + `"]}`
+	run := projectProxyRun(projection, ProxyRunResponse{ErrorMessage: clean, ErrorCode: strings.Repeat("E", 60)})
+	require.Equal(t, clean, run.ErrorMessage)
+	require.False(t, run.OutputRedacted)
+
+	for _, limit := range []int{300, 500, 1000} {
+		run = projectProxyRun(projection, ProxyRunResponse{ErrorMessage: strings.Repeat("x", limit-10) + " seller-to"})
+		require.NotContains(t, run.ErrorMessage, "seller", limit)
+	}
+	run = projectProxyRun(projection, ProxyRunResponse{ErrorCode: strings.Repeat("E", 70) + " seller-to"})
+	require.NotContains(t, run.ErrorCode, "seller")
+}
+
+func TestProxyArtifactsHideWhatTheSummaryAndErrorHide(t *testing.T) {
+	artifacts := projectProxyRunArtifacts(runoutput.ForNonCreator(), nil, []ProxyRunArtifactResponse{
+		{Title: "seen by internal-gateway-key"}, {Title: "from other-gateway-key"},
+	}, `{"headers":{"Authorization":"Bearer internal-gateway-key"}}`, `{"headers":{"X-Api-Key":"other-gateway-key"}}`)
+	require.Equal(t, "seen by [redacted]", artifacts[0].Title)
+	require.Equal(t, "from [redacted]", artifacts[1].Title)
+}

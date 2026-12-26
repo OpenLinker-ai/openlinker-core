@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -49,15 +51,26 @@ func projectProxyRun(projection runoutput.Projection, resp ProxyRunResponse) Pro
 	var outputChanged, summaryChanged, codeChanged, errorChanged bool
 	resp.Output, outputChanged = projection.Object(resp.Output)
 	resp.OutputSummary, summaryChanged = projection.StoredText(resp.OutputSummary, maxOutputSummaryLength)
-	resp.ErrorCode, codeChanged = projection.StoredCode(resp.ErrorCode)
-	resp.ErrorMessage, errorChanged = projection.StoredError(resp.ErrorMessage)
+	resp.ErrorCode, codeChanged = cutAtLimits(projection, projection.Token, resp.ErrorCode, 80)
+	resp.ErrorMessage, errorChanged = cutAtLimits(projection, projection.Text, resp.ErrorMessage, 300, 500, 1000)
 	// 远端 Registry 可能已经过滤过。
 	resp.OutputRedacted = resp.OutputRedacted || outputChanged || summaryChanged || codeChanged || errorChanged
 	return resp
 }
 
+func cutAtLimits(projection runoutput.Projection, project func(string) (string, bool), stored string, limits ...int) (string, bool) {
+	filtered, _ := project(stored)
+	characters := utf8.RuneCountInString(stored)
+	if slices.ContainsFunc(limits, func(limit int) bool {
+		return characters == limit || (len(stored) <= limit && len(stored) > limit-utf8.UTFMax)
+	}) {
+		filtered = projection.HideCutTail(filtered, stored, characters)
+	}
+	return filtered, filtered != stored
+}
+
 // projectProxyRunArtifacts 过滤一个 Proxy Run 的全部产物。在输出或任一产物里被剔除的值，在其他产物里也要遮盖。
-func projectProxyRunArtifacts(projection runoutput.Projection, output []byte, artifacts []ProxyRunArtifactResponse) []ProxyRunArtifactResponse {
+func projectProxyRunArtifacts(projection runoutput.Projection, output []byte, artifacts []ProxyRunArtifactResponse, texts ...string) []ProxyRunArtifactResponse {
 	produced := make([]map[string]any, 0, len(artifacts)+1)
 	var runOutput map[string]any
 	if json.Unmarshal(output, &runOutput) == nil {
@@ -65,6 +78,9 @@ func projectProxyRunArtifacts(projection runoutput.Projection, output []byte, ar
 	}
 	for _, artifact := range artifacts {
 		produced = append(produced, artifact.Content)
+	}
+	for _, text := range texts {
+		produced = append(produced, map[string]any{"text": text})
 	}
 	projection = projection.WithOwnOutput(produced...)
 	out := make([]ProxyRunArtifactResponse, len(artifacts))

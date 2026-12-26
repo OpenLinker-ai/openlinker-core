@@ -325,3 +325,31 @@ func TestRemoteProxyRunErrorsHideValuesTheyRepeat(t *testing.T) {
 	assert.NotContains(t, err.Error(), "internal-gateway-key")
 	assert.Contains(t, err.Error(), "refused [redacted]")
 }
+
+func TestIdempotencyKeyOfAnotherRequesterReturnsNoRun(t *testing.T) {
+	pool := setupRegistryBridgeDB(t)
+	svc := newLocalRegistryService(pool)
+	ctx := context.Background()
+	owner := insertRegistryOwner(t, pool)
+	first, second := insertRegistryOwner(t, pool), insertRegistryOwner(t, pool)
+	node, err := svc.CreateNode(ctx, owner, &registry.CreateNodeRequest{NodeName: "Replay Bridge", NodeType: "bridge_proxy"})
+	require.NoError(t, err)
+	agent := insertRegistryAgent(t, pool, owner)
+	listing, err := svc.CreateRegistryListing(ctx, owner, &registry.CreateRegistryListingRequest{RegistryNodeID: node.ID, AgentID: agent.String(), PayloadPolicy: "store_full_payload"})
+	require.NoError(t, err)
+	request := func(note string) *registry.CreateProxyRunRequest {
+		return &registry.CreateProxyRunRequest{RegistryListingID: listing.RegistryListingID, IdempotencyKey: "order-1001", Input: map[string]any{"note": note}}
+	}
+	created, err := svc.CreateProxyRun(ctx, first, request("private to first"))
+	require.NoError(t, err)
+
+	replay, err := svc.CreateProxyRun(ctx, second, request("from second"))
+	require.Nil(t, replay)
+	var httpErr *httpx.HTTPError
+	require.ErrorAs(t, err, &httpErr)
+	assert.Equal(t, http.StatusConflict, httpErr.Status)
+
+	replay, err = svc.CreateProxyRun(ctx, first, request("private to first"))
+	require.NoError(t, err)
+	assert.Equal(t, created.ID, replay.ID)
+}

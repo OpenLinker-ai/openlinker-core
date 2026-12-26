@@ -693,6 +693,9 @@ func (s *Service) CreateProxyRun(ctx context.Context, requestingUserID uuid.UUID
 		log.Error().Err(err).Str("registry_listing_id", registryListingID.String()).Msg("registry.CreateProxyRun")
 		return nil, httpx.Internal("创建 Proxy Run 失败")
 	}
+	if run.RequestingUserID != requestingUserID {
+		return nil, httpx.Conflict("idempotency_key 已被使用")
+	}
 	// 幂等重放会返回已完成的 Run。
 	return s.projectProxyRunForRequester(ctx, requestingUserID, proxyRunToResponse(run))
 }
@@ -1032,7 +1035,7 @@ func (s *Service) ListProxyRunArtifacts(ctx context.Context, requestingUserID, r
 	for _, row := range rows {
 		items = append(items, proxyRunArtifactToResponse(row))
 	}
-	return projectProxyRunArtifacts(projection, run.Output, items), nil
+	return projectProxyRunArtifacts(projection, run.Output, items, stringPtrValue(run.OutputSummary), stringPtrValue(run.ErrorMessage)), nil
 }
 
 func (s *Service) DownloadProxyRunArtifact(ctx context.Context, requestingUserID, runID, artifactID uuid.UUID) (*ProxyRunArtifactDownload, error) {

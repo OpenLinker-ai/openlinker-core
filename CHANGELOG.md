@@ -31,6 +31,8 @@ runtime protocol, and migration contract are declared stable.
   `POST /proxy/remote-runs` filter `output`, `output_summary`, error fields and
   artifact title, content and file metadata, and carry `output_redacted`.
   An error from a remote Registry is filtered the same way.
+- `POST /proxy/runs` returns 409 when another requester already used the same
+  `idempotency_key` on the listing. It used to return that requester's Run.
 - Task search and admin task search match `completion_summary` only when the Agent
   that completed the task belongs to the caller. Search by query, id, status and
   Agent is unchanged.
