@@ -67,7 +67,7 @@ type deltaText struct {
 
 func deltaTexts(payload map[string]any) []deltaText {
 	texts := []deltaText{}
-	for _, key := range []string{"text", "content", "message", "delta"} {
+	for _, key := range []string{"text", "content", "message", "delta", "summary", "query", "prompt"} {
 		if value, ok := payload[key].(string); ok && value != "" {
 			texts = append(texts, deltaText{key, -1, value})
 		}

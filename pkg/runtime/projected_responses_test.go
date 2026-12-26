@@ -217,3 +217,19 @@ func TestReplacedArtifactChunksAreFilteredOnTheirOwn(t *testing.T) {
 	require.Equal(t, "draft [redacted]", at(1)+at(2))
 	require.Equal(t, "final [redacted]", at(3))
 }
+
+func TestDeltasThatCarryASummaryAreFilteredAsOneText(t *testing.T) {
+	for _, key := range []string{"summary", "query", "prompt"} {
+		streams := deltaStreams{}
+		streams.add(messageDeltaEvent, 1, map[string]any{key: "using seller-"})
+		streams.add(messageDeltaEvent, 2, map[string]any{key: "token"})
+		projection := RunProjection{Output: runoutput.ForNonCreator("seller-token")}
+		projection.deltas = streams.shown(projection.Output)
+		shown := ""
+		for sequence, text := range map[int32]string{1: "using seller-", 2: "token"} {
+			event := projectRunEvent(projection, RunEventResponse{Sequence: sequence, EventType: messageDeltaEvent, Payload: map[string]any{key: text}})
+			shown += event.Payload[key].(string)
+		}
+		require.NotContains(t, shown, "seller-", key)
+	}
+}
