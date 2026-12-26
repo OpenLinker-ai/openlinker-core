@@ -17,6 +17,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -2337,6 +2338,12 @@ func (s *Service) ListRunEvents(ctx context.Context, userID, runID uuid.UUID, af
 	if err != nil {
 		log.Error().Err(err).Str("run_id", runID.String()).Msg("runtime.ListRunEvents: ListRunEventsByRun")
 		return nil, httpx.Internal("查询调用事件失败")
+	}
+	if !isTerminalRunStatus(r.Status) && slices.ContainsFunc(events, func(event db.RunEvent) bool { return isTerminalRunEvent(event.EventType) }) {
+		if r, err = s.queries.GetRunByID(ctx, runID); err != nil {
+			log.Error().Err(err).Str("run_id", runID.String()).Msg("runtime.ListRunEvents: GetRunByID after finish")
+			return nil, httpx.Internal("查询调用记录失败")
+		}
 	}
 	projection, err := s.runRecordProjection(ctx, userID, r)
 	if err != nil {

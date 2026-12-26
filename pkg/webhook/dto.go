@@ -105,6 +105,7 @@ type TaskCallbackPayload struct {
 
 	a2aStreamResponse bool
 	contextHidden     bool
+	messageField      string
 }
 
 // WebhookPayload is the legacy Agent webhook body.

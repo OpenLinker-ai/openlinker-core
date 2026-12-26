@@ -233,15 +233,3 @@ func escapedJSONText(text string, escapeHTML bool) string {
 	encoded := bytes.TrimSuffix(buffer.Bytes(), []byte("\n"))
 	return string(encoded[1 : len(encoded)-1])
 }
-
-func uniqueKey(key string, taken func(string) bool) string {
-	if !taken(key) {
-		return key
-	}
-	for suffix := 2; ; suffix++ {
-		candidate := key + " (" + strconv.Itoa(suffix) + ")"
-		if !taken(candidate) {
-			return candidate
-		}
-	}
-}

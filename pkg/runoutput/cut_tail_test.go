@@ -3,6 +3,7 @@ package runoutput
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -70,4 +71,22 @@ func TestCutCompactJSONKeepsItsCompleteElements(t *testing.T) {
 	prose := strings.Repeat("x", 980) + ",seller-to"
 	shown, _ = projection.StoredText(prose, len(prose))
 	require.NotContains(t, shown, "seller-to")
+}
+
+func TestManyHiddenKeysAreNamedInLinearTime(t *testing.T) {
+	projection := ForNonCreator("seller-token")
+	keys := make([]string, 60000)
+	for i := range keys {
+		keys[i] = "seller-token"
+	}
+	keys[1] = "[redacted] (2)"
+	started := time.Now()
+	masked := projection.maskKeys(keys)
+	require.Less(t, time.Since(started), 2*time.Second)
+	require.Equal(t, []string{"[redacted]", "[redacted] (2)", "[redacted] (3)", "[redacted] (4)"}, masked[:4])
+	seen := map[string]struct{}{}
+	for _, key := range masked {
+		seen[key] = struct{}{}
+	}
+	require.Len(t, seen, len(keys))
 }

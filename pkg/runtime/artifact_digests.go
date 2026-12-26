@@ -21,8 +21,9 @@ func withoutDigests(object map[string]any) map[string]any {
 
 // withoutStaleDigests 去掉已被过滤的片段的校验值和校验结果，它们描述的是原文。
 func withoutStaleDigests(stored, filtered map[string]any) map[string]any {
-	storedChunks := interfaceSliceFromAny(stored["chunks"])
-	chunks := slices.Clone(interfaceSliceFromAny(filtered["chunks"]))
+	storedChunks, _ := stored["chunks"].([]any)
+	chunks, _ := filtered["chunks"].([]any)
+	chunks = slices.Clone(chunks)
 	if len(chunks) == 0 || reflect.DeepEqual(storedChunks, chunks) {
 		return filtered
 	}
