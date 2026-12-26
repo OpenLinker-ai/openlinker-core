@@ -325,6 +325,7 @@ func projectDelegatedRun(view *DelegatedRunView, projection runoutput.Projection
 	if !projection.Active() {
 		return false, nil
 	}
+	projection = projection.WithOwnOutput(map[string]any{"text": view.ErrorMessage})
 	var outputChanged bool
 	if len(view.Output) > 0 {
 		var output map[string]any

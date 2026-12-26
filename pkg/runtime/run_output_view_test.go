@@ -82,3 +82,11 @@ func TestDelegatedRunHidesValuesItRemovedElsewhere(t *testing.T) {
 	require.Equal(t, strings.Repeat("E", 109)+" [redacted]", view.ErrorCode)
 	require.Equal(t, "refused [redacted]", view.ErrorMessage)
 }
+
+func TestDelegatedErrorHidesValuesItRepeats(t *testing.T) {
+	view := DelegatedRunView{ErrorMessage: `{"headers":{"Authorization":"Bearer internal-gateway-key"},"debug":"sent internal-gateway-key"}`}
+	redacted, err := projectDelegatedRun(&view, runoutput.ForNonCreator())
+	require.NoError(t, err)
+	require.True(t, redacted)
+	require.NotContains(t, view.ErrorMessage, "internal-gateway-key")
+}

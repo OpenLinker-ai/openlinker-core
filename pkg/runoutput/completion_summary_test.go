@@ -20,3 +20,17 @@ func TestCompletionSummaryIsMarkedOnlyWhenItChanged(t *testing.T) {
 	require.Equal(t, "sent [redacted]", summary)
 	require.True(t, changed)
 }
+
+func TestStoredCompletionSummaryHidesValuesItRepeats(t *testing.T) {
+	const stored = `{"headers":{"Authorization":"Bearer internal-gateway-key"},"debug":"sent internal-gateway-key"}`
+	creator := uuid.New()
+	for name, source := range map[string]*CompletionSource{
+		"run is gone":     nil,
+		"output is empty": {CreatorID: &creator},
+		"output is clean": {Output: []byte(`{"total":3}`), CreatorID: &creator},
+	} {
+		summary, changed := ProjectCompletionSummary(uuid.New(), stored, source)
+		require.True(t, changed, name)
+		require.NotContains(t, summary, "internal-gateway-key", name)
+	}
+}

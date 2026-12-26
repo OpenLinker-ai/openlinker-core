@@ -46,8 +46,9 @@ type CompletionSource struct {
 //
 // 已存摘要可能截断了令牌或 IP，规则无法命中残段，所以优先从 Run 原始输出过滤后重算。
 func ProjectCompletionSummary(viewerID uuid.UUID, stored string, source *CompletionSource) (string, bool) {
+	storedText := map[string]any{"text": stored}
 	if source == nil {
-		return ForNonCreator().Text(stored)
+		return ForNonCreator().WithOwnOutput(storedText).Text(stored)
 	}
 	var creatorID uuid.UUID
 	if source.CreatorID != nil {
@@ -57,6 +58,7 @@ func ProjectCompletionSummary(viewerID uuid.UUID, stored string, source *Complet
 	if !projection.Active() {
 		return stored, false
 	}
+	projection = projection.WithOwnOutput(storedText)
 	var output map[string]any
 	if json.Unmarshal(source.Output, &output) == nil && output != nil {
 		projection = projection.WithOwnOutput(output)
