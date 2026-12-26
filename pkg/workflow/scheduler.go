@@ -733,8 +733,15 @@ func (s *Service) driveWorkflowAttempt(
 		}
 		return
 	}
+	callDeadline, err := s.localDeadline(ctx, deadline)
+	if err != nil {
+		if ctx.Err() == nil {
+			log.Warn().Err(err).Str("workflow_run_id", run.ID.String()).Str("node_key", node.NodeKey).Msg("workflow: read database clock")
+		}
+		return
+	}
 	if childID == uuid.Nil {
-		childCallCtx, cancelChildCall := context.WithDeadline(callCtx, deadline)
+		childCallCtx, cancelChildCall := context.WithDeadline(callCtx, callDeadline)
 		resp, runErr := launcher.RunWorkflowChild(childCallCtx, run.UserID, runRequest, "api", fence)
 		cancelChildCall()
 		if runErr != nil {
@@ -761,7 +768,7 @@ func (s *Service) driveWorkflowAttempt(
 	if ctx.Err() != nil || errors.Is(attachErr, errWorkflowRunLeaseLost) {
 		return
 	}
-	waitCtx, cancelWait := context.WithDeadline(ctx, deadline)
+	waitCtx, cancelWait := context.WithDeadline(ctx, callDeadline)
 	_, _ = s.waitForRuntimeRunCompletion(waitCtx, run.UserID, childID)
 	cancelWait()
 	for ctx.Err() == nil {
@@ -777,6 +784,14 @@ func (s *Service) driveWorkflowAttempt(
 		case <-timer.C:
 		}
 	}
+}
+
+func (s *Service) localDeadline(ctx context.Context, deadline time.Time) (time.Time, error) {
+	var databaseNow time.Time
+	if err := s.pool.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&databaseNow); err != nil {
+		return time.Time{}, err
+	}
+	return time.Now().Add(deadline.Sub(databaseNow)), nil
 }
 
 func (s *Service) failAttemptLocalLogged(ctx context.Context, runID uuid.UUID, node db.WorkflowNode, attempt int32, message string) {

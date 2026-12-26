@@ -63,6 +63,17 @@ runtime protocol, and migration contract are declared stable.
   Callback envelopes keep their protocol fields, and A2A callbacks carry
   `metadata.openlinker_output_redacted` when their content was filtered.
 
+### Workflow timeouts and concurrent saves
+
+- A Workflow node now gets its whole timeout when the database clock and the
+  Core clock differ. The deadline is written with the database clock, but Core
+  stopped the call when its own clock reached it. With a database clock behind
+  Core, the node was cut short and recorded as `failed` instead of `timeout`;
+  with a database clock ahead of Core, the call ran past its deadline.
+- Saving a Workflow while another save of the same version is being committed
+  now returns `409 WORKFLOW_VERSION_CONFLICT` with the current version. It
+  could return `404`.
+
 ### Order isolation status
 
 - Agent Node reports the optional Runtime feature `session_isolation.v1` while
