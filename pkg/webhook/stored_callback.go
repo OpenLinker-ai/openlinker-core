@@ -66,7 +66,7 @@ func projectStoredStatusUpdate(projection runtimepkg.RunProjection, eventType st
 	if body, ok := metadata["openlinker_original_body"].(map[string]interface{}); ok {
 		filtered, bodyRewritten, bodyRedacted := projectStoredEventPayload(projection, eventType, metadata["openlinker_sequence"], body)
 		metadata["openlinker_original_body"] = filtered
-		derived, shown = taskCallbackA2AMessage(eventType, body), taskCallbackA2AMessage(eventType, filtered)
+		derived, shown = taskCallbackA2AMessage(eventType, body, false), taskCallbackA2AMessage(eventType, filtered, bodyRedacted)
 		rewritten = rewritten || bodyRewritten
 		redacted = redacted || bodyRedacted
 	}

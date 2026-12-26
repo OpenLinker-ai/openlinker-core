@@ -165,7 +165,7 @@ func (q *fakeDeliveryEffectQueries) ListForeignWorkflowSources(context.Context, 
 	return nil, nil
 }
 
-func (q *fakeDeliveryEffectQueries) ListRunProjectionRecords(context.Context, db.ListRunProjectionRecordsParams) ([]db.ListRunProjectionRecordsRow, error) {
+func (q *fakeDeliveryEffectQueries) ListRunProjectionRecords(context.Context, uuid.UUID) ([]db.ListRunProjectionRecordsRow, error) {
 	return nil, nil
 }
 

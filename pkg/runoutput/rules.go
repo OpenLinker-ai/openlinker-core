@@ -27,13 +27,14 @@ var (
 		"x-openlinker-user-id",
 	}
 	// 这些名字也可能是业务字段或工作流节点 key，所以只在 headers 容器内剔除。
-	headerContainerKeys = []string{"headers", "request_headers"}
+	headerContainerKeys = []string{"headers", "request_headers", "requestheaders"}
 	transportHeaderKeys = []string{
 		"x-forwarded-for",
 		"x-real-ip",
 		"forwarded",
 		"cf-connecting-ip",
 		"true-client-ip",
+		"x-client-ip",
 		"x-envoy-external-address",
 		"authorization",
 		"proxy-authorization",
@@ -44,7 +45,7 @@ var (
 		endpointTokenHeader,
 	}
 	addressKeys = []string{
-		"origin", "forwarded", "x-forwarded-for", "x-real-ip", "cf-connecting-ip", "true-client-ip", "x-envoy-external-address",
+		"origin", "forwarded", "x-forwarded-for", "x-real-ip", "cf-connecting-ip", "true-client-ip", "x-client-ip", "x-envoy-external-address",
 	}
 )
 
@@ -58,6 +59,7 @@ const (
 	maxEmbeddedJSONNesting = 1000
 	redactedText           = "[redacted]"
 	endpointTokenHeader    = "x-openlinker-token"
+	corsHeaderPrefix       = "access-control-"
 	proseSeparatorPattern  = `(?:\\*["']?` + rawSpacePattern + `(?:=>|[:=])|\]` + rawSpacePattern + `=>)` + rawSpacePattern
 	quotedItemPattern      = `"(?:[^"\\]|\\.)*"?`
 	proseQuotedPattern     = `b?` + quotedItemPattern + `|b?'(?:[^'\\]|\\.)*'?|\\+["']` +
@@ -80,9 +82,9 @@ var (
 	addressTailPattern = regexp.MustCompile(`^(?:[0-9a-fA-F:.]*[0-9][0-9a-fA-F:.]*)?$`)
 	ipv6GroupPattern   = regexp.MustCompile(`^[0-9a-fA-F]{1,4}$`)
 	// MCP 服务的凭据头由卖家命名，按名字的结尾识别。
-	credentialName        = regexp.MustCompile(`(?:api-?key|access-key|auth|authorization|credentials?|password|secret|token)$`)
+	credentialName        = regexp.MustCompile(`(?:api-?key|(?:access|auth|secret|subscription)-key|auth|authorization|credentials?|password|secret|token)$`)
 	transportNamesPattern = `(?:` + keyNamesPattern(transportHeaderKeys) +
-		`|[\w-]*(?:api[-_]?key|access[-_]key|auth|authorization|credentials?|password|secret|token))`
+		`|[\w-]*(?:api[-_]?key|(?:access|auth|secret|subscription)[-_]key|auth|authorization|credentials?|password|secret|token))`
 	transportKeyInRaw  = jsonKeyPattern(transportNamesPattern)
 	sourceAddressInRaw = regexp.MustCompile(`(?i)["']` + keyNamesPattern(addressKeys) + `\\*["']` + rawSpacePattern + `:` + rawSpacePattern + `\[?` + rawSpacePattern + `\\*["']([^"'\\]*)`)
 	addressPortPattern = regexp.MustCompile(`^(?:(\d{1,3}(?:\.\d{1,3}){3})|\[([0-9a-fA-F:.]+)\])(?::\d{1,5})?$`)
@@ -112,6 +114,14 @@ var (
 		field: regexp.MustCompile(`(?i)(` + headerNamePrefix + `)(` + transportNamesPattern + `)([ \t]*:[ \t]*)`),
 		value: regexp.MustCompile(`(?i)^(?:[^` + spaceClass + `\\]|\\+[^rn\\])(?:[^\r\n\\]|\\+[^rn\\])*`),
 	}
+	cgiLinePattern = prosePattern{
+		field: regexp.MustCompile(`(` + headerNamePrefix + `)(HTTP_[A-Z0-9_]+)(=)`),
+		value: headerLinePattern.value,
+	}
+	mapEntryPattern = prosePattern{
+		field: regexp.MustCompile(`(?i)([{,][ \t]*)(` + transportNamesPattern + `)(=)`),
+		value: regexp.MustCompile(`^[^,{}\r\n"'\\]+`),
+	}
 	headerContainerValue = regexp.MustCompile(`(?i)(\\*)["'](?:` + strings.Join(headerContainerKeys, "|") + `)\\*["']` +
 		rawSpacePattern + `(?:=>|:)` + rawSpacePattern + `(?:map\[string\](?:\[\]string|string|interface \{\}|any)|\[\]string|[\w.]+)?`)
 	forwardedAddress     = regexp.MustCompile(`(?i)(?:^|[;,\s])(?:for|by)\s*=\s*\\*"?([^\s;,"'\\]+)`)
@@ -125,7 +135,7 @@ var (
 
 // 传输层字段名也是普通英文词或业务字段，只有处在 JSON 键的位置才算命中。
 func jsonKeyPattern(names string) *regexp.Regexp {
-	return regexp.MustCompile(`(?i)["']` + names + `\\*["']` + rawSpacePattern + `:`)
+	return regexp.MustCompile(`(?i)["'](` + names + `)\\*["']` + rawSpacePattern + `:`)
 }
 
 // CGI 环境变量把请求头写成 HTTP_X_REAL_IP，按同一个头处理。
@@ -140,6 +150,43 @@ func headerName(key string) (string, bool) {
 		return "", false
 	}
 	return name, cgi
+}
+
+func credentialHeader(key string) (named, listed, cgi bool) {
+	name, prefixed := headerName(key)
+	listed = slices.Contains(transportHeaderKeys, name)
+	named = listed || (credentialName.MatchString(name) && !strings.HasPrefix(name, corsHeaderPrefix))
+	return named, listed, named && prefixed && (listed || key == strings.ToUpper(key))
+}
+
+func isHeaderValue(value any) bool {
+	switch typed := value.(type) {
+	case string, float64, json.Number:
+		return true
+	case []any:
+		return !slices.ContainsFunc(typed, func(item any) bool {
+			_, nested := item.([]any)
+			return nested || !isHeaderValue(item)
+		})
+	default:
+		return false
+	}
+}
+
+func isHeaderNotation(field proseField) bool {
+	_, listed, cgi := credentialHeader(field.key)
+	if field.prefix == "" {
+		return true
+	}
+	last := field.prefix[len(field.prefix)-1:]
+	return !strings.ContainsAny(last, "?&") && (listed || cgi || !strings.ContainsAny(last, "=/#"))
+}
+
+func namesTransportKey(text string) bool {
+	return slices.ContainsFunc(transportKeyInRaw.FindAllStringSubmatch(text, -1), func(match []string) bool {
+		named, _, _ := credentialHeader(match[1])
+		return named
+	})
 }
 
 type prosePattern struct {
@@ -230,9 +277,10 @@ func isHeaderContainer(key string) bool {
 
 // httpbin 系的 origin 是请求来源 IP；业务输出也可能有 origin（如出发地），只在值确为 IP 时剔除。
 func isRedactedMember(key string, value any, inHeaders bool) bool {
-	name, cgi := headerName(key)
+	name, _ := headerName(key)
+	named, _, cgi := credentialHeader(key)
 	if name == endpointTokenHeader || slices.Contains(internalIdentityKeys, strings.ToLower(key)) || slices.Contains(internalIdentityKeys, name) ||
-		((inHeaders || cgi) && (slices.Contains(transportHeaderKeys, name) || credentialName.MatchString(name))) {
+		(named && (inHeaders || (cgi && isHeaderValue(value)))) {
 		return true
 	}
 	return (name == remoteAddressKey || slices.Contains(addressKeys, name)) && isSourceAddress(name, value)
@@ -455,7 +503,7 @@ func startsJSON(trimmed string) bool {
 func redactUnparsedJSON(text string, inHeaders bool) string {
 	decoded := decodeUnicodeEscapes(text)
 	if namesIdentity(decoded) ||
-		(inHeaders && transportKeyInRaw.MatchString(decoded)) || namesTransportHeader(decoded) ||
+		(inHeaders && namesTransportKey(decoded)) || namesTransportHeader(decoded) ||
 		mentionsSourceIP(decoded) {
 		return redactedText
 	}
@@ -477,12 +525,12 @@ func namesTransportHeader(decoded string) bool {
 		end := region.end
 		if !region.text {
 			if braces := bracesEnd(decoded, region.start); braces < 0 {
-				return transportKeyInRaw.MatchString(decoded[region.start:])
+				return namesTransportKey(decoded[region.start:])
 			} else if braces > end {
 				end = braces
 			}
 		}
-		if transportKeyInRaw.MatchString(decoded[region.start:end]) {
+		if namesTransportKey(decoded[region.start:end]) {
 			return true
 		}
 		checked = end
@@ -560,22 +608,31 @@ func maskHeaderLines(text string, inHeaders bool, found func(string)) string {
 
 func maskProse(text string, inHeaders bool, found func(string)) string {
 	text = maskHeaderLines(text, inHeaders, found)
+	text = maskProseValues(text, cgiLinePattern, found, func(field proseField) bool {
+		_, _, cgi := credentialHeader(field.key)
+		return cgi
+	}, nil)
 	quoted := inHeaderRegion(headerRegions(text), nil)
 	text = maskProseValues(text, quotedHeaderLine, found, func(field proseField) bool { return inHeaders || quoted(field) }, nil)
 	text = maskProseValues(text, printedHeader, found, func(field proseField) bool {
-		name, cgi := headerName(field.key)
+		name, _ := headerName(field.key)
+		_, _, cgi := credentialHeader(field.key)
 		return inHeaders || cgi || name == endpointTokenHeader
 	}, nil)
 	text = maskProseValues(text, endpointTokenInProse, found, func(field proseField) bool {
 		startsLine := field.prefix == "" || strings.ContainsAny(field.prefix[len(field.prefix)-1:], "\r\n") || escapedBreak.MatchString(field.prefix)
-		return strings.Contains(field.separator, ":") && (startsLine || !strings.HasSuffix(field.separator, ":"))
+		return !isQuotedKey(field) && strings.Contains(field.separator, ":") && (startsLine || !strings.HasSuffix(field.separator, ":"))
 	}, nil)
-	inRegion := inHeaderRegion(headerRegions(text), func(region headerRegion, field proseField) bool {
+	inMapRegion := func(region headerRegion, field proseField) bool {
 		return region.text || isQuotedKey(field)
-	})
+	}
+	inRegion := inHeaderRegion(headerRegions(text), inMapRegion)
+	text = maskProseValues(text, mapEntryPattern, found, func(field proseField) bool { return inHeaders || inRegion(field) }, nil)
+	inRegion = inHeaderRegion(headerRegions(text), inMapRegion)
 	text = maskProseValues(text, platformValueInProse, found, func(field proseField) bool {
-		name, cgi := headerName(field.key)
-		return inHeaders || name == endpointTokenHeader || (cgi && isQuotedKey(field)) || inRegion(field)
+		name, _ := headerName(field.key)
+		_, _, cgi := credentialHeader(field.key)
+		return name == endpointTokenHeader || (cgi && isQuotedKey(field)) || ((inHeaders || inRegion(field)) && isHeaderNotation(field))
 	}, nil)
 	text = maskProseValues(text, identityInProse, found, nil, isIdentityValue)
 	return maskProseValues(text, addressValueInProse, found, nil, func(field proseField) bool {
@@ -654,7 +711,7 @@ func maskProseValues(
 		part := func(group int) string { return text[offset+match[2*group] : offset+match[2*group+1]] }
 		start := offset + match[1]
 		field := proseField{start: start, prefix: part(1), key: part(2), separator: part(3)}
-		if inScope == nil || inScope(field) {
+		if !strings.HasPrefix(strings.ToLower(field.key), corsHeaderPrefix) && (inScope == nil || inScope(field)) {
 			field.value = pattern.valueOf(text, field)
 			field.after = text[start+len(field.value):]
 		}

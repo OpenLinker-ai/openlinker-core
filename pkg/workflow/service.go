@@ -1721,7 +1721,7 @@ func workflowAgentRefLabel(ref workflowAgentRef) string {
 }
 
 func (s *Service) failWorkflowRun(ctx context.Context, workflowRunID uuid.UUID, message string) error {
-	msg := truncate(message, 1000)
+	msg := truncate(message, maxStoredErrorBytes)
 	if err := s.failWorkflowRunAtomic(ctx, workflowRunID, msg); err != nil {
 		if errors.Is(err, errWorkflowRunLeaseLost) {
 			return err

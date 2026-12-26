@@ -983,7 +983,7 @@ func (q *fakeDeliveryQueries) ListForeignWorkflowSources(context.Context, db.Lis
 	return q.workflowSources, nil
 }
 
-func (q *fakeDeliveryQueries) ListRunProjectionRecords(context.Context, db.ListRunProjectionRecordsParams) ([]db.ListRunProjectionRecordsRow, error) {
+func (q *fakeDeliveryQueries) ListRunProjectionRecords(context.Context, uuid.UUID) ([]db.ListRunProjectionRecordsRow, error) {
 	return q.records, nil
 }
 

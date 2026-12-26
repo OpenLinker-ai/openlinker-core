@@ -53,15 +53,15 @@ func (s *Service) projectWorkflowRun(ctx context.Context, viewerID uuid.UUID, re
 		var inputChanged, outputChanged, errorChanged bool
 		step.Input, inputChanged = input.Object(step.Input)
 		step.Output, outputChanged = output.Object(step.Output)
-		step.Error, errorChanged = output.StoredError(step.Error)
+		step.Error, errorChanged = storedError(output, step.Error)
 		step.OutputRedacted = inputChanged || outputChanged || errorChanged
 		projected[i] = step
 	}
 	combined := view.projection(view.foreign)
 	var outputChanged, errorChanged, workerErrorChanged bool
 	resp.Output, outputChanged = projectAggregateOutput(combined, resp.Steps, projected, resp.Output)
-	resp.Error, errorChanged = combined.StoredError(resp.Error)
-	resp.LastWorkerError, workerErrorChanged = combined.StoredError(resp.LastWorkerError)
+	resp.Error, errorChanged = storedError(combined, resp.Error)
+	resp.LastWorkerError, workerErrorChanged = storedError(combined, resp.LastWorkerError)
 	resp.OutputRedacted = outputChanged || errorChanged || workerErrorChanged
 	resp.Steps = projected
 	return nil
@@ -85,6 +85,15 @@ func (s *Service) showWorkflowRunAsViewed(ctx context.Context, viewerID uuid.UUI
 		steps[i].ErrorMessage = &view.Steps[i].Error
 	}
 	return nil
+}
+
+const maxStoredErrorBytes = 1000
+
+func storedError(projection runoutput.Projection, text string) (string, bool) {
+	if len(text) < maxStoredErrorBytes {
+		return projection.StoredError(text)
+	}
+	return projection.StoredText(text, 0)
 }
 
 type workflowStepAgent struct {
@@ -117,12 +126,12 @@ func (v workflowRunView) stepProjections(index int) (input, output runoutput.Pro
 		}
 	}
 	if len(upstream) > 0 {
-		input = v.projection(upstream)
+		input = v.projection(upstream).ValuesOnly()
 	}
 	if v.agents[step.AgentID].foreign {
 		return input, v.projection(append(upstream, index))
 	}
-	return input, input.ValuesOnly()
+	return input, input
 }
 
 func (v workflowRunView) projection(sources []int) runoutput.Projection {

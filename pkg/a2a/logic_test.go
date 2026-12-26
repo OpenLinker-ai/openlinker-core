@@ -22,6 +22,7 @@ import (
 	"github.com/OpenLinker-ai/openlinker-core/pkg/agent"
 	db "github.com/OpenLinker-ai/openlinker-core/pkg/db/generated"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/httpx"
+	"github.com/OpenLinker-ai/openlinker-core/pkg/runoutput"
 	runtimepkg "github.com/OpenLinker-ai/openlinker-core/pkg/runtime"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/webhook"
 )
@@ -2605,4 +2606,16 @@ func containsString(items []string, want string) bool {
 		}
 	}
 	return false
+}
+
+func TestTasksWithAHiddenContextKeepSeparateConversations(t *testing.T) {
+	projection := runtimepkg.RunProjection{
+		Input: runoutput.ForNonCreator().WithRedactedValuesOf(map[string]any{"headers": map[string]any{"X-Api-Key": "private-context"}}).ValuesOnly(),
+	}
+	for _, contextID := range []string{"private-context", "ctx-private-context"} {
+		run := db.Run{ID: uuid.New(), Status: "success", Input: []byte(`{"contextId":"` + contextID + `"}`)}
+		require.Equal(t, run.ID.String(), taskFromDBRun(run, false, nil, nil, projection).ContextID)
+	}
+	run := db.Run{ID: uuid.New(), Status: "success", Input: []byte(`{"contextId":"ctx-open"}`)}
+	require.Equal(t, "ctx-open", taskFromDBRun(run, false, nil, nil, projection).ContextID)
 }

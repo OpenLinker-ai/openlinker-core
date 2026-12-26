@@ -794,7 +794,13 @@ func (s *Service) protocolContextIDForRun(ctx context.Context, viewerID uuid.UUI
 	if err != nil {
 		return ""
 	}
-	contextID, _ = projection.Input.Token(contextID)
+	return shownContextID(projection, contextID)
+}
+
+func shownContextID(projection runtime.RunProjection, contextID string) string {
+	if _, hidden := projection.Input.Token(contextID); hidden {
+		return ""
+	}
 	return contextID
 }
 
@@ -918,7 +924,7 @@ func taskFromDBRun(run db.Run, includeArtifacts bool, artifacts []runtime.RunArt
 			resp.Output = out
 		}
 	}
-	contextID, _ := projection.Input.Token(a2aContextIDFromRunInput(run.Input))
+	contextID := shownContextID(projection, a2aContextIDFromRunInput(run.Input))
 	task := taskFromRun(runtime.ProjectRunResponse(projection, resp), contextID, artifacts, messages)
 	statusAt := run.StartedAt
 	if run.FinishedAt != nil {

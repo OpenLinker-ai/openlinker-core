@@ -186,3 +186,24 @@ func TestIndependentOwnStepKeepsItsOriginalOutput(t *testing.T) {
 		}
 	}
 }
+
+func TestOwnInputKeepsItsFieldsAfterAForeignStep(t *testing.T) {
+	f := setupDerivedFixture(t)
+	created, err := f.svc.CreateWorkflow(context.Background(), f.buyer, &workflow.CreateWorkflowRequest{
+		Name: "Own input", Nodes: []workflow.WorkflowNodeRequest{{Key: "first", AgentID: f.foreign}, {Key: "second", AgentID: f.own}},
+	})
+	require.NoError(t, err)
+	run, err := f.svc.RunWorkflow(context.Background(), f.buyer, uuid.MustParse(created.ID), &workflow.RunWorkflowRequest{
+		Input: map[string]interface{}{"headers": map[string]interface{}{"Authorization": "Bearer callers-own-key"}},
+	})
+	require.NoError(t, err)
+	requireNothingDerivedLeaks(t, "workflow run", run)
+	child, err := f.runtime.GetRun(context.Background(), f.buyer, uuid.MustParse(run.Steps[1].RunID))
+	require.NoError(t, err)
+	requireNothingDerivedLeaks(t, "child run", child)
+	for label, input := range map[string]map[string]interface{}{"step": run.Steps[1].Input, "child": child.Input} {
+		own, ok := input["workflow_input"].(map[string]interface{})
+		require.True(t, ok, label)
+		require.Equal(t, map[string]interface{}{"Authorization": "Bearer callers-own-key"}, own["headers"], label)
+	}
+}

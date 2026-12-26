@@ -123,7 +123,7 @@ type webhookEffectQueries interface {
 	GetRunByID(context.Context, uuid.UUID) (db.Run, error)
 	GetAgentByID(context.Context, uuid.UUID) (db.Agent, error)
 	ListForeignWorkflowSources(context.Context, db.ListForeignWorkflowSourcesParams) ([]db.ListForeignWorkflowSourcesRow, error)
-	ListRunProjectionRecords(context.Context, db.ListRunProjectionRecordsParams) ([]db.ListRunProjectionRecordsRow, error)
+	ListRunProjectionRecords(context.Context, uuid.UUID) ([]db.ListRunProjectionRecordsRow, error)
 	GetAgentWebhookConfig(context.Context, uuid.UUID) (db.GetAgentWebhookConfigRow, error)
 	CreateWebhookEffectDelivery(context.Context, db.CreateWebhookEffectDeliveryParams) (db.WebhookDelivery, error)
 	GetWebhookDeliveryByID(context.Context, uuid.UUID) (db.GetWebhookDeliveryRow, error)
@@ -145,7 +145,7 @@ type webhookEffectQueries interface {
 type webhookQueries interface {
 	GetAgentByID(context.Context, uuid.UUID) (db.Agent, error)
 	ListForeignWorkflowSources(context.Context, db.ListForeignWorkflowSourcesParams) ([]db.ListForeignWorkflowSourcesRow, error)
-	ListRunProjectionRecords(context.Context, db.ListRunProjectionRecordsParams) ([]db.ListRunProjectionRecordsRow, error)
+	ListRunProjectionRecords(context.Context, uuid.UUID) ([]db.ListRunProjectionRecordsRow, error)
 	SetAgentWebhook(context.Context, db.SetAgentWebhookParams) (int64, error)
 	ClearAgentWebhook(context.Context, db.ClearAgentWebhookParams) (int64, error)
 	GetAgentWebhookConfig(context.Context, uuid.UUID) (db.GetAgentWebhookConfigRow, error)
@@ -1300,7 +1300,7 @@ func (p TaskCallbackPayload) MarshalJSON() ([]byte, error) {
 					"messageId": "push-" + p.EventID,
 					"role":      "ROLE_AGENT",
 					"parts": []map[string]interface{}{
-						{"text": taskCallbackA2AMessage(p.EventType, p.Payload)},
+						{"text": taskCallbackA2AMessage(p.EventType, p.Payload, p.OutputRedacted)},
 					},
 				},
 			},
@@ -1382,9 +1382,10 @@ func taskCallbackNormalizeA2AState(raw string) string {
 	}
 }
 
-func taskCallbackA2AMessage(eventType string, payload map[string]interface{}) string {
+func taskCallbackA2AMessage(eventType string, payload map[string]interface{}, redacted bool) string {
+	emptied := redacted && strings.HasSuffix(eventType, ".delta")
 	for _, key := range []string{"text", "message", "summary"} {
-		if value, ok := payload[key].(string); ok && strings.TrimSpace(value) != "" {
+		if value, ok := payload[key].(string); ok && (emptied || strings.TrimSpace(value) != "") {
 			return strings.TrimSpace(value)
 		}
 	}

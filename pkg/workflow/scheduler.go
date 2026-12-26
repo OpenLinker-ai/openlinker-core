@@ -637,7 +637,7 @@ func (s *Service) skipWorkflowNode(ctx context.Context, runID, nodeID uuid.UUID,
 // requests (reason workflow_failure) and claimed launches are invalidated.
 // There is never a failed run without stop requests for its children.
 func (s *Service) failWorkflowRunAtomic(ctx context.Context, runID uuid.UUID, message string) error {
-	msg := truncate(message, 1000)
+	msg := truncate(message, maxStoredErrorBytes)
 	return s.leasedTransition(ctx, runID, func(tx pgx.Tx, status string) error {
 		if status != workflowRunStatusRunning {
 			return nil

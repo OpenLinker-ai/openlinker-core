@@ -12,6 +12,7 @@ import (
 const (
 	messageDeltaEvent  = "run.message.delta"
 	artifactDeltaEvent = "run.artifact.delta"
+	statusChangedEvent = "run.status.changed"
 )
 
 // deltaSlot 指向一条流式记录里的一段文本。part 为 -1 时是 key 字段本身，否则是 parts 里的一项。
