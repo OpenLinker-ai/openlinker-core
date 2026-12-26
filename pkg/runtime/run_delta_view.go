@@ -132,6 +132,7 @@ func (d deltaStreams) shown(projection runoutput.Projection) map[deltaSlot]strin
 // showDelta 把已单独过滤的片段换成按整段文本过滤后的样子。
 func (p RunProjection) showDelta(kind string, sequence int32, payload map[string]any) (map[string]any, bool) {
 	changed := false
+	var parts []any
 	for _, text := range deltaTexts(payload) {
 		shown, known := p.deltas[deltaSlot{kind: kind, sequence: sequence, key: text.key, part: text.part}]
 		if !known || shown == text.value {
@@ -144,7 +145,10 @@ func (p RunProjection) showDelta(kind string, sequence int32, payload map[string
 			payload[text.key] = shown
 			continue
 		}
-		parts := slices.Clone(payload["parts"].([]any))
+		if parts == nil {
+			parts = slices.Clone(payload["parts"].([]any))
+			payload["parts"] = parts
+		}
 		if object, ok := parts[text.part].(map[string]any); ok {
 			object = maps.Clone(object)
 			object["text"] = shown
@@ -152,7 +156,6 @@ func (p RunProjection) showDelta(kind string, sequence int32, payload map[string
 		} else {
 			parts[text.part] = shown
 		}
-		payload["parts"] = parts
 	}
 	return payload, changed
 }

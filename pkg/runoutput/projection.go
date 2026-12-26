@@ -169,6 +169,11 @@ func (p Projection) Pieces(pieces []string) []string {
 	if !changed || strings.Join(out, "") == shown {
 		return out
 	}
+	return spreadChange(pieces, out, joined, shown)
+}
+
+func spreadChange(pieces, alone []string, joined, shown string) []string {
+	out := slices.Clone(alone)
 	start, end := changedRange(joined, shown)
 	replacement := shown[start : len(shown)-(len(joined)-end)]
 	offset := 0
@@ -286,9 +291,13 @@ func (p Projection) maskEmbedded(value any, depth int) (any, bool) {
 		out := make(embeddedObject, len(typed))
 		changed := false
 		for i, member := range typed {
-			masked, memberChanged := p.maskEmbedded(member.value, depth)
+			value, joined := member.value, false
+			if member.key == partsKey {
+				value, joined = p.maskParts(value)
+			}
+			masked, memberChanged := p.maskEmbedded(value, depth)
 			out[i] = embeddedMember{key: maskedKeys[i], value: masked}
-			changed = changed || memberChanged || maskedKeys[i] != member.key
+			changed = changed || joined || memberChanged || maskedKeys[i] != member.key
 		}
 		return out, changed
 	default:
@@ -307,7 +316,7 @@ func (p Projection) EventPayload(eventType string, payload map[string]any) (map[
 		delete(payload, "endpoint_host")
 	}
 	out, changed := p.Object(payload)
-	if !p.active || strings.HasSuffix(eventType, ".delta") {
+	if !p.active || strings.HasSuffix(eventType, ".delta") || eventType == "run.status.changed" {
 		return out, changed
 	}
 	// 平台事件里的错误字段与 Run 上保存的一样会被截断。
@@ -348,7 +357,11 @@ func (p Projection) maskValue(value any) any {
 		maskedKeys := p.maskKeys(keys)
 		out := make(map[string]any, len(typed))
 		for i, key := range keys {
-			out[maskedKeys[i]] = p.maskValue(typed[key])
+			member := typed[key]
+			if key == partsKey {
+				member, _ = p.maskParts(member)
+			}
+			out[maskedKeys[i]] = p.maskValue(member)
 		}
 		return out
 	default:

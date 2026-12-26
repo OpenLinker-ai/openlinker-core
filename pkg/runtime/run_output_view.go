@@ -175,6 +175,18 @@ func (s *Service) runRecordProjection(ctx context.Context, viewerID uuid.UUID, r
 	return projection, nil
 }
 
+func (s *Service) projectionAfterRead(ctx context.Context, viewerID uuid.UUID, run db.Run) (RunProjection, error) {
+	if !isTerminalRunStatus(run.Status) {
+		current, err := s.queries.GetRunByID(ctx, run.ID)
+		if err != nil {
+			log.Error().Err(err).Str("run_id", run.ID.String()).Msg("runtime.projectionAfterRead")
+			return RunProjection{}, httpx.Internal("查询调用记录失败")
+		}
+		run = current
+	}
+	return s.runRecordProjection(ctx, viewerID, run)
+}
+
 // ProjectRunForViewer 过滤要返回给 viewerID 的 Run，所有把 Run 交给查看者的入口都要经过这里。
 func (s *Service) ProjectRunForViewer(ctx context.Context, viewerID uuid.UUID, resp *RunResponse) (*RunResponse, error) {
 	if resp == nil {
@@ -316,12 +328,15 @@ func joinedArtifactContent(stored, filtered map[string]interface{}) map[string]i
 	text, _ := filtered["text"].(string)
 	storedText, _ := stored["text"].(string)
 	parts := interfaceSliceFromAny(filtered["parts"])
-	if storedText == "" || storedText != artifactTextFromParts(interfaceSliceFromAny(stored["parts"])) || text == artifactTextFromParts(parts) {
+	if storedText == "" || storedText != artifactTextFromParts(interfaceSliceFromAny(stored["parts"])) {
+		return filtered
+	}
+	chunks, _ := filtered["chunks"].([]interface{})
+	if text == artifactTextFromParts(parts) && (chunksText(stored) != storedText || text == chunksText(filtered)) {
 		return filtered
 	}
 	out := maps.Clone(filtered)
 	out["parts"], _ = partsShowing(parts, text)
-	chunks := interfaceSliceFromAny(filtered["chunks"])
 	rewritten := make([]interface{}, len(chunks))
 	for i, item := range chunks {
 		rewritten[i] = item
@@ -333,10 +348,21 @@ func joinedArtifactContent(stored, filtered map[string]interface{}) map[string]i
 		chunk["parts"], text = partsShowing(interfaceSliceFromAny(chunk["parts"]), text)
 		rewritten[i] = chunk
 	}
-	if _, ok := filtered["chunks"]; ok {
+	if chunks != nil {
 		out["chunks"] = rewritten
 	}
 	return out
+}
+
+func chunksText(content map[string]interface{}) string {
+	chunks, _ := content["chunks"].([]interface{})
+	parts := []interface{}{}
+	for _, item := range chunks {
+		if chunk, ok := item.(map[string]interface{}); ok {
+			parts = append(parts, interfaceSliceFromAny(chunk["parts"])...)
+		}
+	}
+	return artifactTextFromParts(parts)
 }
 
 func partsShowing(parts []interface{}, text string) ([]interface{}, string) {

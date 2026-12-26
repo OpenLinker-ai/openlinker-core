@@ -1015,7 +1015,9 @@ func writeEmbeddedString(buffer *bytes.Buffer, text string) {
 func collectRedactedValues(value any, depth int, inHeaders bool, add func(any)) {
 	member := func(key string, item any) {
 		if isRedactedMember(key, item, inHeaders) {
-			collectLeafValues(item, add)
+			if !isSchemaDeclaration(item) {
+				collectLeafValues(item, add)
+			}
 			return
 		}
 		collectRedactedValues(item, depth, inHeaders || isHeaderContainer(key), add)
