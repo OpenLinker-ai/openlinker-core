@@ -1,5 +1,7 @@
 package workflow
 
+import "time"
+
 import "github.com/google/uuid"
 
 // CreateWorkflowRequest creates a DAG of Agent nodes. Omitted/null edges use
@@ -124,6 +126,7 @@ type WorkflowRunResponse struct {
 	Status          string                    `json:"status"`
 	Input           map[string]interface{}    `json:"input"`
 	Output          map[string]interface{}    `json:"output,omitempty"`
+	OutputRedacted  bool                      `json:"output_redacted,omitempty"`
 	Error           string                    `json:"error_message,omitempty"`
 	Steps           []WorkflowRunStepResponse `json:"steps"`
 	AttemptCount    int32                     `json:"attempt_count"`
@@ -201,20 +204,24 @@ type WorkflowRunStepCompareResponse struct {
 }
 
 type WorkflowRunStepResponse struct {
-	ID         string                 `json:"id"`
-	NodeID     string                 `json:"node_id"`
-	NodeKey    string                 `json:"node_key"`
-	AgentID    string                 `json:"agent_id"`
-	RunID      string                 `json:"run_id,omitempty"`
-	Status     string                 `json:"status"`
-	Input      map[string]interface{} `json:"input"`
-	Output     map[string]interface{} `json:"output,omitempty"`
-	Error      string                 `json:"error_message,omitempty"`
-	Sequence   int32                  `json:"sequence"`
-	StartedAt  string                 `json:"started_at"`
-	FinishedAt string                 `json:"finished_at,omitempty"`
-	Attempt    int32                  `json:"attempt"`
+	ID             string                 `json:"id"`
+	NodeID         string                 `json:"node_id"`
+	NodeKey        string                 `json:"node_key"`
+	AgentID        string                 `json:"agent_id"`
+	RunID          string                 `json:"run_id,omitempty"`
+	Status         string                 `json:"status"`
+	Input          map[string]interface{} `json:"input"`
+	Output         map[string]interface{} `json:"output,omitempty"`
+	OutputRedacted bool                   `json:"output_redacted,omitempty"`
+	Error          string                 `json:"error_message,omitempty"`
+	Sequence       int32                  `json:"sequence"`
+	StartedAt      string                 `json:"started_at"`
+	FinishedAt     string                 `json:"finished_at,omitempty"`
+	Attempt        int32                  `json:"attempt"`
 	// Effective marks the node's latest listed attempt, the one readers use.
 	Effective bool   `json:"effective"`
 	Source    string `json:"source"`
+
+	startedAt  time.Time
+	finishedAt time.Time
 }

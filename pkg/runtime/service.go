@@ -45,6 +45,16 @@ const maxAgentResponseEvents = 50
 const maxAgentResponseBodyBytes = 4 << 20
 const taskCallbackSecretByteLen = 32
 const maxRunMessageContentLen = 10000
+
+const (
+	maxArtifactTitleLen    = 200
+	maxArtifactSourceIDLen = 200
+	maxArtifactMimeTypeLen = 200
+	maxArtifactFileURILen  = 2000
+	maxArtifactFileNameLen = 500
+)
+
+const nextActionSourceAgent = "agent"
 const maxA2AContextIDLen = 200
 const maxConversationHistoryRuns int32 = 50
 const maxConversationHistoryMessages = 120
@@ -1105,6 +1115,15 @@ func applyA2AContextMappingToAgentContext(ctx *AgentA2AContext, mapping db.A2ACo
 // source 标记调用来源：'web' / 'mcp' / 'api'，写入 runs.source 以便 /usage 分类显示。
 // 传空字符串时默认 'web'，便于旧调用方零修改。
 func (s *Service) Run(ctx context.Context, userID uuid.UUID, req *RunRequest, source string) (*RunResponse, error) {
+	resp, err := s.RunUnprojected(ctx, userID, req, source)
+	if err != nil {
+		return nil, err
+	}
+	return s.ProjectRunForViewer(ctx, userID, resp)
+}
+
+// RunUnprojected 返回未按查看者过滤的结果，只给要把输出继续传递的内部调用方（如工作流节点）。
+func (s *Service) RunUnprojected(ctx context.Context, userID uuid.UUID, req *RunRequest, source string) (*RunResponse, error) {
 	invocation, resp, err := s.createRunningRun(ctx, userID, req, source, createRunOptions{})
 	if err != nil {
 		return nil, err
@@ -1120,16 +1139,24 @@ func (s *Service) Run(ctx context.Context, userID uuid.UUID, req *RunRequest, so
 
 // StartRun 创建 running run 并在后台执行；调用方可用 GetRun/ListRunEvents/SSE 查询进度。
 func (s *Service) StartRun(ctx context.Context, userID uuid.UUID, req *RunRequest, source string) (*RunResponse, error) {
-	return s.startRunWithOptions(ctx, userID, req, source, createRunOptions{
+	resp, err := s.startRunWithOptions(ctx, userID, req, source, createRunOptions{
 		allowOfflineQueuedRuntime: true,
 	})
+	if err != nil {
+		return nil, err
+	}
+	return s.ProjectRunForViewer(ctx, userID, resp)
 }
 
 func (s *Service) StartAsyncRESTRun(ctx context.Context, userID uuid.UUID, req *RunRequest, source string) (*RunResponse, error) {
-	return s.startRunWithOptions(ctx, userID, req, source, createRunOptions{
+	resp, err := s.startRunWithOptions(ctx, userID, req, source, createRunOptions{
 		allowOfflineQueuedRuntime: true,
 		ownerOfflineWaitWindow:    true,
 	})
+	if err != nil {
+		return nil, err
+	}
+	return s.ProjectRunForViewer(ctx, userID, resp)
 }
 
 func (s *Service) startRunWithOptions(
@@ -2004,8 +2031,17 @@ func (s *Service) callAgent(
 	}
 }
 
-// GetRun 查单条调用详情；调用者本人和被调用 Agent 创作者可看。
+// GetRun 查单条调用详情；调用者本人和被调用 Agent 创作者可看。非创作者读到的是过滤后的输出。
 func (s *Service) GetRun(ctx context.Context, userID, runID uuid.UUID) (*RunResponse, error) {
+	resp, err := s.GetRunUnprojected(ctx, userID, runID)
+	if err != nil {
+		return nil, err
+	}
+	return s.ProjectRunForViewer(ctx, userID, resp)
+}
+
+// GetRunUnprojected 与 GetRun 的权限相同但返回原文，只给内部调用方，不得直接返回给查看者。
+func (s *Service) GetRunUnprojected(ctx context.Context, userID, runID uuid.UUID) (*RunResponse, error) {
 	r, err := s.queries.GetRunByID(ctx, runID)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -2302,36 +2338,61 @@ func (s *Service) ListRunEvents(ctx context.Context, userID, runID uuid.UUID, af
 		log.Error().Err(err).Str("run_id", runID.String()).Msg("runtime.ListRunEvents: ListRunEventsByRun")
 		return nil, httpx.Internal("查询调用事件失败")
 	}
+	projection, err := s.projectionAfterRead(ctx, userID, r)
+	if err != nil {
+		return nil, err
+	}
 	resp := make([]RunEventResponse, 0, len(events))
 	for _, event := range events {
-		resp = append(resp, s.runEventResponse(event))
+		resp = append(resp, projectRunEvent(projection, s.runEventResponse(event)))
 	}
 	return resp, nil
 }
 
 // ListRunArtifacts returns persisted artifacts for a run. Only the run owner can read them.
 func (s *Service) ListRunArtifacts(ctx context.Context, userID, runID uuid.UUID) ([]RunArtifactResponse, error) {
+	r, artifacts, err := s.listRunArtifacts(ctx, userID, runID)
+	if err != nil {
+		return nil, err
+	}
+	projection, err := s.projectionAfterRead(ctx, userID, r)
+	if err != nil {
+		return nil, err
+	}
+	for i := range artifacts {
+		artifacts[i] = projectRunArtifact(projection, artifacts[i])
+	}
+	return artifacts, nil
+}
+
+// ListRunArtifactsUnprojected 与 ListRunArtifacts 的权限相同但返回原文，只给内部调用方。
+func (s *Service) ListRunArtifactsUnprojected(ctx context.Context, userID, runID uuid.UUID) ([]RunArtifactResponse, error) {
+	_, artifacts, err := s.listRunArtifacts(ctx, userID, runID)
+	return artifacts, err
+}
+
+func (s *Service) listRunArtifacts(ctx context.Context, userID, runID uuid.UUID) (db.Run, []RunArtifactResponse, error) {
 	r, err := s.queries.GetRunByID(ctx, runID)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, httpx.NotFound("调用记录不存在")
+			return db.Run{}, nil, httpx.NotFound("调用记录不存在")
 		}
 		log.Error().Err(err).Str("run_id", runID.String()).Msg("runtime.ListRunArtifacts: GetRunByID")
-		return nil, httpx.Internal("查询调用记录失败")
+		return db.Run{}, nil, httpx.Internal("查询调用记录失败")
 	}
 	if r.UserID != userID {
-		return nil, httpx.NotFound("调用记录不存在")
+		return db.Run{}, nil, httpx.NotFound("调用记录不存在")
 	}
 	artifacts, err := s.queries.ListRunArtifactsByRun(ctx, runID)
 	if err != nil {
 		log.Error().Err(err).Str("run_id", runID.String()).Msg("runtime.ListRunArtifacts: ListRunArtifactsByRun")
-		return nil, httpx.Internal("查询运行产物失败")
+		return db.Run{}, nil, httpx.Internal("查询运行产物失败")
 	}
 	resp := make([]RunArtifactResponse, 0, len(artifacts))
 	for _, artifact := range artifacts {
 		resp = append(resp, runArtifactToResponse(artifact))
 	}
-	return resp, nil
+	return r, resp, nil
 }
 
 // ListRunMessages returns stable message replay records for a run.
@@ -2352,9 +2413,13 @@ func (s *Service) ListRunMessages(ctx context.Context, userID, runID uuid.UUID) 
 		log.Error().Err(err).Str("run_id", runID.String()).Msg("runtime.ListRunMessages: ListRunMessagesByRun")
 		return nil, httpx.Internal("查询运行消息失败")
 	}
+	projection, err := s.projectionAfterRead(ctx, userID, r)
+	if err != nil {
+		return nil, err
+	}
 	resp := make([]RunMessageResponse, 0, len(messages))
 	for _, message := range messages {
-		resp = append(resp, runMessageToResponse(message))
+		resp = append(resp, projectRunMessage(projection, runMessageToResponse(message)))
 	}
 	return resp, nil
 }
@@ -3448,9 +3513,9 @@ func artifactFileMetadataFromMap(raw map[string]interface{}) artifactFileMetadat
 		return artifactFileMetadata{}
 	}
 	meta := artifactFileMetadata{
-		MimeType:   normalizeArtifactMetadataString(firstArtifactString(raw, "mime_type", "mimeType", "content_type", "contentType"), 200),
-		FileURI:    normalizeArtifactMetadataString(firstArtifactString(raw, "file_uri", "fileUri", "uri", "url"), 2000),
-		FileName:   normalizeArtifactMetadataString(firstArtifactString(raw, "file_name", "fileName", "name", "filename"), 500),
+		MimeType:   normalizeArtifactMetadataString(firstArtifactString(raw, "mime_type", "mimeType", "content_type", "contentType"), maxArtifactMimeTypeLen),
+		FileURI:    normalizeArtifactMetadataString(firstArtifactString(raw, "file_uri", "fileUri", "uri", "url"), maxArtifactFileURILen),
+		FileName:   normalizeArtifactMetadataString(firstArtifactString(raw, "file_name", "fileName", "name", "filename"), maxArtifactFileNameLen),
 		FileSHA256: normalizeSHA256(firstArtifactString(raw, "file_sha256", "fileSha256", "sha256", "checksum")),
 	}
 	if size, ok := firstArtifactInt64(raw, "file_size_bytes", "fileSizeBytes", "size_bytes", "sizeBytes", "size"); ok {
@@ -3501,7 +3566,7 @@ func mergeArtifactFileMetadata(base, next artifactFileMetadata) artifactFileMeta
 func firstArtifactString(raw map[string]interface{}, keys ...string) string {
 	for _, key := range keys {
 		if value, ok := raw[key].(string); ok && strings.TrimSpace(value) != "" {
-			return normalizeArtifactMetadataString(value, 2000)
+			return normalizeArtifactMetadataString(value, maxArtifactFileURILen)
 		}
 	}
 	return ""
@@ -3563,8 +3628,8 @@ func normalizeArtifactSourceID(value string) string {
 		value = "default"
 	}
 	runes := []rune(value)
-	if len(runes) > 200 {
-		return string(runes[:200])
+	if len(runes) > maxArtifactSourceIDLen {
+		return string(runes[:maxArtifactSourceIDLen])
 	}
 	return value
 }
@@ -3575,8 +3640,8 @@ func normalizeArtifactTitle(title string) string {
 		title = "Agent 产物"
 	}
 	runes := []rune(title)
-	if len(runes) > 200 {
-		return string(runes[:200])
+	if len(runes) > maxArtifactTitleLen {
+		return string(runes[:maxArtifactTitleLen])
 	}
 	return title
 }
@@ -3843,7 +3908,7 @@ func nextActionFromOutput(output map[string]interface{}) (*RunNextAction, bool) 
 			Type:          "agent_suggested",
 			Label:         "执行 Agent 建议",
 			Hint:          hint,
-			Source:        "agent",
+			Source:        nextActionSourceAgent,
 			RequiresHuman: true,
 		}, true
 	case map[string]interface{}:
@@ -3870,7 +3935,7 @@ func nextActionFromOutput(output map[string]interface{}) (*RunNextAction, bool) 
 			RequiresHuman:   true,
 			ResourceType:    stringFromMap(v, "resource_type"),
 			ResourceID:      stringFromMap(v, "resource_id"),
-			Source:          "agent",
+			Source:          nextActionSourceAgent,
 			AdditionalProps: v,
 		}, true
 	default:
@@ -3963,18 +4028,23 @@ func messageContentFromMap(payload map[string]interface{}) string {
 	if payload == nil {
 		return ""
 	}
-	for _, key := range []string{"text", "content", "message", "summary", "query", "prompt"} {
-		if raw, ok := payload[key]; ok && raw != nil {
-			if s, ok := raw.(string); ok && strings.TrimSpace(s) != "" {
-				return truncateRunMessageContent(strings.TrimSpace(s))
-			}
-		}
+	if key := messageContentKey(payload); key != "" {
+		return truncateRunMessageContent(strings.TrimSpace(payload[key].(string)))
 	}
 	raw, err := json.Marshal(payload)
 	if err != nil {
 		return ""
 	}
 	return truncateRunMessageContent(string(raw))
+}
+
+func messageContentKey(payload map[string]interface{}) string {
+	for _, key := range []string{"text", "content", "message", "summary", "query", "prompt"} {
+		if text, ok := payload[key].(string); ok && strings.TrimSpace(text) != "" {
+			return key
+		}
+	}
+	return ""
 }
 
 func truncateRunMessageContent(s string) string {

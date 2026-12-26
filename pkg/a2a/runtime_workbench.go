@@ -309,6 +309,7 @@ LIMIT $3`, userID, agentID, runtimeWorkbenchRecentRunLimit)
 	defer rows.Close()
 
 	items := make([]RuntimeWorkbenchRun, 0, runtimeWorkbenchRecentRunLimit)
+	runIDs := make([]uuid.UUID, 0, runtimeWorkbenchRecentRunLimit)
 	for rows.Next() {
 		var runID uuid.UUID
 		var status, dispatchState, source string
@@ -347,8 +348,30 @@ LIMIT $3`, userID, agentID, runtimeWorkbenchRecentRunLimit)
 			item.LatestAttemptID = &value
 		}
 		items = append(items, item)
+		runIDs = append(runIDs, runID)
 	}
-	return items, rows.Err()
+	if err = rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	for i := range items {
+		if items[i].ErrorMessage == nil && items[i].ErrorCode == nil {
+			continue
+		}
+		projection, err := s.runtime.RunRecordProjection(ctx, userID, db.Run{ID: runIDs[i], AgentID: agentID, Status: items[i].Status})
+		if err != nil {
+			return nil, err
+		}
+		if items[i].ErrorCode != nil {
+			code, _ := projection.Output.StoredCode(*items[i].ErrorCode)
+			items[i].ErrorCode = &code
+		}
+		if items[i].ErrorMessage != nil {
+			message, _ := projection.Output.StoredError(*items[i].ErrorMessage)
+			items[i].ErrorMessage = &message
+		}
+	}
+	return items, nil
 }
 
 func runtimeWorkbenchState(

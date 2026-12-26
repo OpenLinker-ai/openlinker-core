@@ -527,7 +527,7 @@ func (s *Service) GetProtocolTask(ctx context.Context, userID uuid.UUID, slug, t
 			messages = messages[len(messages)-*historyLength:]
 		}
 	}
-	task := taskFromRun(resp, s.protocolContextIDForRun(ctx, runID, runRow.Input), artifacts, messages)
+	task := taskFromRun(resp, s.protocolContextIDForRun(ctx, userID, runRow), artifacts, messages)
 	task.Status.Timestamp = a2aRunStatusTimestamp(runRow)
 	if historyLength != nil {
 		trimA2ATaskHistory(task, *historyLength)
@@ -639,11 +639,15 @@ func (s *Service) ListProtocolTasks(ctx context.Context, userID uuid.UUID, slug 
 				messages = messages[len(messages)-*params.HistoryLength:]
 			}
 		}
-		task := taskFromDBRun(row, includeArtifacts, artifacts, messages)
+		projection, err := s.runtime.RunRecordProjection(ctx, userID, row)
+		if err != nil {
+			return nil, err
+		}
+		task := taskFromDBRun(row, includeArtifacts, artifacts, messages, projection)
 		if params.HistoryLength != nil {
 			trimA2ATaskHistory(task, *params.HistoryLength)
 		}
-		if contextID := s.protocolContextIDForRun(ctx, row.ID, row.Input); contextID != "" {
+		if contextID := s.protocolContextIDForRun(ctx, userID, row); contextID != "" {
 			task.ContextID = contextID
 		}
 		tasks = append(tasks, *task)
@@ -742,7 +746,7 @@ func (s *Service) ensureProtocolRunContext(ctx context.Context, userID uuid.UUID
 		log.Error().Err(err).Str("run_id", runID.String()).Msg("a2a.ensureProtocolRun: GetRunByID")
 		return uuid.Nil, "", httpx.Internal("查询任务失败")
 	}
-	return runID, s.protocolContextIDForRun(ctx, runID, runRow.Input), nil
+	return runID, s.protocolContextIDForRun(ctx, userID, runRow), nil
 }
 
 func (s *Service) resolveProtocolTaskRunID(ctx context.Context, userID, agentID uuid.UUID, taskID string) (uuid.UUID, error) {
@@ -774,15 +778,30 @@ LIMIT 1
 	return runID, nil
 }
 
-func (s *Service) protocolContextIDForRun(ctx context.Context, runID uuid.UUID, input []byte) string {
-	mapping, err := s.queries.GetA2AContextMappingByRun(ctx, runID)
+func (s *Service) protocolContextIDForRun(ctx context.Context, viewerID uuid.UUID, run db.Run) string {
+	mapping, err := s.queries.GetA2AContextMappingByRun(ctx, run.ID)
 	if err == nil && strings.TrimSpace(mapping.ProtocolContextID) != "" {
 		return strings.TrimSpace(mapping.ProtocolContextID)
 	}
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		log.Warn().Err(err).Str("run_id", runID.String()).Msg("a2a.protocolContextIDForRun")
+		log.Warn().Err(err).Str("run_id", run.ID.String()).Msg("a2a.protocolContextIDForRun")
 	}
-	return a2aContextIDFromRunInput(input)
+	contextID := a2aContextIDFromRunInput(run.Input)
+	if contextID == "" {
+		return ""
+	}
+	projection, err := s.runtime.RunOutputProjection(ctx, viewerID, run.ID, run.AgentID)
+	if err != nil {
+		return ""
+	}
+	return shownContextID(projection, contextID)
+}
+
+func shownContextID(projection runtime.RunProjection, contextID string) string {
+	if _, hidden := projection.Input.Token(contextID); hidden {
+		return ""
+	}
+	return contextID
 }
 
 func (s *Service) protocolTaskIDForRun(ctx context.Context, runID uuid.UUID) string {
@@ -883,7 +902,7 @@ func parseA2AStatusTimestampAfter(raw string) (time.Time, bool, error) {
 	return value, false, nil
 }
 
-func taskFromDBRun(run db.Run, includeArtifacts bool, artifacts []runtime.RunArtifactResponse, messages []runtime.RunMessageResponse) *A2ATask {
+func taskFromDBRun(run db.Run, includeArtifacts bool, artifacts []runtime.RunArtifactResponse, messages []runtime.RunMessageResponse, projection runtime.RunProjection) *A2ATask {
 	resp := &runtime.RunResponse{
 		RunID:     run.ID.String(),
 		Status:    run.Status,
@@ -905,7 +924,8 @@ func taskFromDBRun(run db.Run, includeArtifacts bool, artifacts []runtime.RunArt
 			resp.Output = out
 		}
 	}
-	task := taskFromRun(resp, a2aContextIDFromRunInput(run.Input), artifacts, messages)
+	contextID := shownContextID(projection, a2aContextIDFromRunInput(run.Input))
+	task := taskFromRun(runtime.ProjectRunResponse(projection, resp), contextID, artifacts, messages)
 	statusAt := run.StartedAt
 	if run.FinishedAt != nil {
 		statusAt = *run.FinishedAt
@@ -1175,6 +1195,9 @@ func taskFromRun(resp *runtime.RunResponse, contextID string, artifacts []runtim
 	}
 	if resp.CallerAgentID != "" {
 		task.Metadata["openlinker"].(map[string]interface{})["caller_agent_id"] = resp.CallerAgentID
+	}
+	if resp.OutputRedacted {
+		task.Metadata["openlinker"].(map[string]interface{})["output_redacted"] = true
 	}
 	if resp.A2AContext != nil {
 		task.Metadata["openlinker"].(map[string]interface{})["a2a_context"] = resp.A2AContext

@@ -43,7 +43,18 @@ func (s *Service) workflowParallelism() int {
 
 // workflowRunFailedError reports that the run ended failed. Synchronous
 // entry points return it as their error, as before; Rerun reports the run.
-type workflowRunFailedError struct{ message string }
+type workflowRunFailedError struct {
+	message       string
+	viewerMessage string
+}
+
+func newWorkflowRunFailedError(message string, resp *WorkflowRunResponse) *workflowRunFailedError {
+	failure := &workflowRunFailedError{message: message}
+	if resp != nil {
+		failure.viewerMessage = resp.Error
+	}
+	return failure
+}
 
 func (e *workflowRunFailedError) Error() string { return "workflow 执行失败: " + e.message }
 
@@ -51,7 +62,10 @@ func (e *workflowRunFailedError) Error() string { return "workflow 执行失败:
 func workflowExecutionError(err error) error {
 	var failed *workflowRunFailedError
 	if errors.As(err, &failed) {
-		return httpx.Internal(failed.Error())
+		if failed.viewerMessage == "" {
+			return httpx.Internal("workflow 执行失败")
+		}
+		return httpx.Internal("workflow 执行失败: " + failed.viewerMessage)
 	}
 	return err
 }
@@ -431,7 +445,7 @@ func (s *Service) executeWorkflowRun(
 			if err != nil {
 				return nil, err
 			}
-			return resp, &workflowRunFailedError{message: msg}
+			return resp, newWorkflowRunFailedError(msg, resp)
 		}
 		if decision.done {
 			return s.completeWorkflowRun(ctx, run, graph, snapshot, rs, input)
@@ -535,7 +549,7 @@ func (s *Service) completeWorkflowRun(
 		if err != nil {
 			return nil, err
 		}
-		return resp, &workflowRunFailedError{message: failure}
+		return resp, newWorkflowRunFailedError(failure, resp)
 	}
 	finalJSON, _ := json.Marshal(finalOutput)
 	if err := s.fencedWrite(ctx, run.ID, func(q *db.Queries) error {
@@ -623,7 +637,7 @@ func (s *Service) skipWorkflowNode(ctx context.Context, runID, nodeID uuid.UUID,
 // requests (reason workflow_failure) and claimed launches are invalidated.
 // There is never a failed run without stop requests for its children.
 func (s *Service) failWorkflowRunAtomic(ctx context.Context, runID uuid.UUID, message string) error {
-	msg := truncate(message, 1000)
+	msg := truncate(message, maxStoredErrorBytes)
 	return s.leasedTransition(ctx, runID, func(tx pgx.Tx, status string) error {
 		if status != workflowRunStatusRunning {
 			return nil

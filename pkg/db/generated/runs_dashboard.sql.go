@@ -171,7 +171,26 @@ WHERE r.user_id = $1
       $10::text = ''
       OR ctx.protocol_context_id = $10
       OR ctx.root_context_id = $10
-      OR r.input->>'a2a_context_id' = $10
+      OR (r.input->>'a2a_context_id' = $10
+          AND NOT EXISTS (
+              WITH RECURSIVE lineage AS (
+                  SELECT r.id, r.replay_of_run_id, r.idempotency_key_hash, r.request_metadata
+                  UNION
+                  SELECT origin.id, origin.replay_of_run_id, origin.idempotency_key_hash, origin.request_metadata
+                  FROM lineage
+                  JOIN runs origin ON origin.id = lineage.replay_of_run_id AND origin.user_id = r.user_id
+              )
+              SELECT 1 FROM lineage
+              WHERE EXISTS (SELECT 1 FROM workflow_run_steps step WHERE step.run_id = lineage.id)
+                 OR EXISTS (
+                  SELECT 1 FROM workflow_runs parent
+                  JOIN workflow_step_launches launch ON launch.workflow_run_id = parent.id
+                  WHERE parent.user_id = r.user_id
+                    AND parent.id = CASE
+                        WHEN lineage.request_metadata->>'workflow_run_id' ~ '^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$'
+                        THEN (lineage.request_metadata->>'workflow_run_id')::uuid
+                    END
+                    AND (launch.run_id = lineage.id OR launch.idempotency_key_hash = lineage.idempotency_key_hash))))
       OR r.id::text = $10
   )
 ORDER BY r.started_at DESC, r.id DESC
@@ -225,7 +244,26 @@ WHERE r.user_id = $1
       $7::text = ''
       OR ctx.protocol_context_id = $7
       OR ctx.root_context_id = $7
-      OR r.input->>'a2a_context_id' = $7
+      OR (r.input->>'a2a_context_id' = $7
+          AND NOT EXISTS (
+              WITH RECURSIVE lineage AS (
+                  SELECT r.id, r.replay_of_run_id, r.idempotency_key_hash, r.request_metadata
+                  UNION
+                  SELECT origin.id, origin.replay_of_run_id, origin.idempotency_key_hash, origin.request_metadata
+                  FROM lineage
+                  JOIN runs origin ON origin.id = lineage.replay_of_run_id AND origin.user_id = r.user_id
+              )
+              SELECT 1 FROM lineage
+              WHERE EXISTS (SELECT 1 FROM workflow_run_steps step WHERE step.run_id = lineage.id)
+                 OR EXISTS (
+                  SELECT 1 FROM workflow_runs parent
+                  JOIN workflow_step_launches launch ON launch.workflow_run_id = parent.id
+                  WHERE parent.user_id = r.user_id
+                    AND parent.id = CASE
+                        WHEN lineage.request_metadata->>'workflow_run_id' ~ '^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$'
+                        THEN (lineage.request_metadata->>'workflow_run_id')::uuid
+                    END
+                    AND (launch.run_id = lineage.id OR launch.idempotency_key_hash = lineage.idempotency_key_hash))))
       OR r.id::text = $7
   )`
 

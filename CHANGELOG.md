@@ -7,6 +7,62 @@ runtime protocol, and migration contract are declared stable.
 
 ## Unreleased
 
+### Changed
+
+- Run reads now filter Agent output for anyone who is not the Agent's creator.
+  Echoing Agents could hand callers the endpoint token Core sends upstream
+  (`X-OpenLinker-Token`), plus source IPs, credential headers and internal
+  identity. `POST /run`, `POST /runs`, `GET /runs/:id`, `/events`, `/stream`,
+  `/messages`, `/artifacts`, the MCP run tools, A2A task reads, `/workflow-runs`,
+  task callbacks and run deliveries all apply the same rules from
+  `pkg/runoutput`, and non-creators no longer see `endpoint_host` on
+  `run.started`. Filtered items carry `output_redacted: true`; event ids and
+  sequence numbers do not change. Stored Runs are not rewritten, creators still
+  read the original, and workflow nodes still receive the original output.
+  Non-creators lose `headers.Set-Cookie`-style fields and IP-valued `origin`
+  from diagnostic Agents, with no way to recover them.
+- Values removed from another creator's Workflow step are also masked where a
+  later step renamed or repeated them: step inputs, the Workflow result, the
+  child Run's input, output, events, messages and artifacts, and synchronous
+  Workflow errors. The viewer's own steps keep their original output, and the
+  caller's own Run input is returned unchanged. Artifact file names and links,
+  `next_action` and error codes mask known credentials.
+- Deliveries and task callbacks queued by an earlier version are filtered
+  before each send. Stored rows are not rewritten.
+- Workflow Run history search matches output and error text only when every step
+  Agent belongs to the caller, so a query can no longer probe hidden values.
+  Search by input, id, status, node and Agent is unchanged. Comparing two
+  Workflow Runs reports changes in the filtered content.
+- A value removed anywhere in a Run is masked everywhere in that Run: result,
+  error, events, messages, artifacts, deliveries and task callbacks. Once the Run
+  has finished, a value split across message or artifact deltas is masked too;
+  the deltas still join to the filtered text. A piece that becomes empty is
+  delivered as an empty piece, not as a status sentence. Another creator's output or
+  messages that reach the viewer's own step through the conversation history are
+  masked in that step's output.
+- Artifact chunks whose content was filtered no longer carry the digests and
+  checksum status of the original content.
+- The administrator dead-letter list filters error text for the administrator who reads it.
+- Error text, error codes and artifact titles, ids, names, links and media types
+  stored at their length limit lose their cut-off tail, which could hold part of a
+  credential. Agent output of the same length is not affected.
+- Unparseable JSON text that carries a platform value or a source IP is hidden as a whole.
+  Prose, logs and object dumps are masked in place instead: the endpoint token
+  header, internal identity keys and source IPs everywhere, and generic
+  credential headers inside a quoted `"headers":` value. Code samples, SQL, type
+  declarations and field lists that only mention these names are left alone.
+- Each Workflow step is filtered against the other creators' steps that finished
+  before it started, so later steps do not hide the viewer's earlier output.
+- A2A task lists no longer match `contextId` against the input of Workflow child
+  Runs or their replays. Matching by Run id and by recorded context is unchanged. When the
+  recorded context itself is hidden, the task reports its Run id as its context,
+  so different conversations never share one id. Task callbacks do the same.
+- A delivery or task callback whose filtering cannot be decided counts as a
+  failed attempt and is not sent, so it still ends as `failed` after the last try.
+  A task callback is stored even when the check used up the request's time.
+  Callback envelopes keep their protocol fields, and A2A callbacks carry
+  `metadata.openlinker_output_redacted` when their content was filtered.
+
 ### Workflow timeouts and concurrent saves
 
 - A Workflow node now gets its whole timeout when the database clock and the

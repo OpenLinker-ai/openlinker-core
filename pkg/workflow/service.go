@@ -50,8 +50,8 @@ type Service struct {
 }
 
 type workflowRuntime interface {
-	Run(context.Context, uuid.UUID, *runtime.RunRequest, string) (*runtime.RunResponse, error)
-	GetRun(context.Context, uuid.UUID, uuid.UUID) (*runtime.RunResponse, error)
+	RunUnprojected(context.Context, uuid.UUID, *runtime.RunRequest, string) (*runtime.RunResponse, error)
+	GetRunUnprojected(context.Context, uuid.UUID, uuid.UUID) (*runtime.RunResponse, error)
 }
 
 const defaultWorkflowRunMaxAttempts int32 = 3
@@ -716,6 +716,14 @@ func (s *Service) CompareWorkflowRuns(ctx context.Context, userID, baseRunID, ca
 		log.Error().Err(err).Str("workflow_run_id", candidateRun.ID.String()).Msg("workflow.CompareWorkflowRuns: candidate steps")
 		return nil, httpx.Internal("查询 workflow_run_steps 失败")
 	}
+	for _, side := range []struct {
+		run   *db.WorkflowRun
+		steps []db.WorkflowRunStep
+	}{{&baseRun, baseSteps}, {&candidateRun, candidateSteps}} {
+		if err := s.showWorkflowRunAsViewed(ctx, userID, side.run, side.steps); err != nil {
+			return nil, err
+		}
+	}
 	resp := compareWorkflowRuns(baseRun, candidateRun, baseSteps, candidateSteps)
 	return &resp, nil
 }
@@ -873,7 +881,11 @@ func (s *Service) ListWorkflowRunsPage(ctx context.Context, userID, workflowID u
 		return nil, httpx.Internal("查询 workflow_run_steps 失败")
 	}
 	for _, run := range rows {
-		items = append(items, workflowRunToResponse(run, stepsByRunID[run.ID]))
+		item := workflowRunToResponse(run, stepsByRunID[run.ID])
+		if err := s.projectWorkflowRun(ctx, userID, &item); err != nil {
+			return nil, err
+		}
+		items = append(items, item)
 	}
 	if s.pool != nil {
 		if err := decorateWorkflowRunStopEvidence(ctx, s.pool, items); err != nil {
@@ -1057,7 +1069,7 @@ func (s *Service) waitForRuntimeRunCompletionByEvent(
 				Category: "workflow.child_run.query", Reason: reason, BatchSize: 1,
 			})
 		}
-		childRun, err := s.runtime.GetRun(ctx, userID, runID)
+		childRun, err := s.runtime.GetRunUnprojected(ctx, userID, runID)
 		if err != nil {
 			return nil, err
 		}
@@ -1116,7 +1128,7 @@ func (s *Service) waitForRuntimeRunCompletionByPollingUntil(
 				Category: "workflow.child_run.query", Reason: reason, BatchSize: 1,
 			})
 		}
-		childRun, err := s.runtime.GetRun(ctx, userID, runID)
+		childRun, err := s.runtime.GetRunUnprojected(ctx, userID, runID)
 		if err != nil {
 			return nil, err
 		}
@@ -1148,7 +1160,20 @@ func (s *Service) waitForRuntimeRunCompletionByPollingUntil(
 	return nil, fmt.Errorf("workflow node run %s did not finish within %s", runID.String(), timeout)
 }
 
+// GetWorkflowRun 返回给查看者的 workflow run：各节点 Agent 的输出按创作者是否是查看者过滤。
 func (s *Service) GetWorkflowRun(ctx context.Context, userID, workflowRunID uuid.UUID) (*WorkflowRunResponse, error) {
+	resp, err := s.GetWorkflowRunUnprojected(ctx, userID, workflowRunID)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.projectWorkflowRun(ctx, userID, resp); err != nil {
+		return nil, err
+	}
+	return resp, nil
+}
+
+// GetWorkflowRunUnprojected 与 GetWorkflowRun 的权限相同但返回原文，只给内部调用方。
+func (s *Service) GetWorkflowRunUnprojected(ctx context.Context, userID, workflowRunID uuid.UUID) (*WorkflowRunResponse, error) {
 	if s.pool == nil {
 		run, err := s.getWorkflowRunForOwner(ctx, userID, workflowRunID)
 		if err != nil {
@@ -1696,7 +1721,7 @@ func workflowAgentRefLabel(ref workflowAgentRef) string {
 }
 
 func (s *Service) failWorkflowRun(ctx context.Context, workflowRunID uuid.UUID, message string) error {
-	msg := truncate(message, 1000)
+	msg := truncate(message, maxStoredErrorBytes)
 	if err := s.failWorkflowRunAtomic(ctx, workflowRunID, msg); err != nil {
 		if errors.Is(err, errWorkflowRunLeaseLost) {
 			return err
@@ -2096,6 +2121,7 @@ func workflowRunStepToResponse(step db.WorkflowRunStep) WorkflowRunStepResponse 
 		StartedAt: step.StartedAt.UTC().Format(time.RFC3339),
 		Attempt:   step.Attempt,
 		Source:    step.Source,
+		startedAt: step.StartedAt,
 	}
 	if step.RunID != nil {
 		resp.RunID = step.RunID.String()
@@ -2105,6 +2131,7 @@ func workflowRunStepToResponse(step db.WorkflowRunStep) WorkflowRunStepResponse 
 	}
 	if step.FinishedAt != nil {
 		resp.FinishedAt = step.FinishedAt.UTC().Format(time.RFC3339)
+		resp.finishedAt = *step.FinishedAt
 	}
 	return resp
 }

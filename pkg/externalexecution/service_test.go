@@ -1164,7 +1164,7 @@ func (f *fakeRuntimeService) GetRunCancellationEvidence(context.Context, uuid.UU
 	return runtime.RunCancellationEvidence{CancellationID: uuid.New(), State: "stopped"}, nil
 }
 
-func (f *fakeRuntimeService) GetRun(_ context.Context, _ uuid.UUID, runID uuid.UUID) (*runtime.RunResponse, error) {
+func (f *fakeRuntimeService) GetRunUnprojected(_ context.Context, _ uuid.UUID, runID uuid.UUID) (*runtime.RunResponse, error) {
 	f.lookupMu.Lock()
 	f.getCalls++
 	run, runErr := f.runs[runID], f.runErrs[runID]
@@ -1181,7 +1181,7 @@ func (f *fakeRuntimeService) GetRun(_ context.Context, _ uuid.UUID, runID uuid.U
 	return f.getResponse, nil
 }
 
-func (f *fakeRuntimeService) ListRunArtifacts(_ context.Context, _ uuid.UUID, runID uuid.UUID) ([]runtime.RunArtifactResponse, error) {
+func (f *fakeRuntimeService) ListRunArtifactsUnprojected(_ context.Context, _ uuid.UUID, runID uuid.UUID) ([]runtime.RunArtifactResponse, error) {
 	return f.artifacts[runID], nil
 }
 

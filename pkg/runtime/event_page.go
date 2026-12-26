@@ -89,9 +89,15 @@ func (s *Service) ListRunEventsPage(
 		return nil, httpx.Internal("查询调用事件失败")
 	}
 
+	var projection RunProjection
+	if len(events) > 0 {
+		if projection, err = s.runRecordProjection(ctx, userID, run); err != nil {
+			return nil, err
+		}
+	}
 	items := make([]RunEventResponse, 0, len(events))
 	for _, event := range events {
-		items = append(items, s.runEventResponse(event))
+		items = append(items, projectRunEvent(projection, s.runEventResponse(event)))
 	}
 	terminal := isTerminalRunStatus(run.Status)
 	streamComplete := false
