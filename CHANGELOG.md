@@ -36,7 +36,8 @@ runtime protocol, and migration contract are declared stable.
 - A value removed anywhere in a Run is masked everywhere in that Run: result,
   error, events, messages, artifacts, deliveries and task callbacks. Once the Run
   has finished, a value split across message or artifact deltas is masked too;
-  the deltas still join to the filtered text. Another creator's output or
+  the deltas still join to the filtered text. A piece that becomes empty is
+  delivered as an empty piece, not as a status sentence. Another creator's output or
   messages that reach the viewer's own step through the conversation history are
   masked in that step's output.
 - Artifact chunks whose content was filtered no longer carry the digests and
@@ -53,7 +54,9 @@ runtime protocol, and migration contract are declared stable.
 - Each Workflow step is filtered against the other creators' steps that finished
   before it started, so later steps do not hide the viewer's earlier output.
 - A2A task lists no longer match `contextId` against the input of Workflow child
-  Runs or their replays. Matching by Run id and by recorded context is unchanged.
+  Runs or their replays. Matching by Run id and by recorded context is unchanged. When the
+  recorded context itself is hidden, the task reports its Run id as its context,
+  so different conversations never share one id.
 - A delivery or task callback whose filtering cannot be decided counts as a
   failed attempt and is not sent, so it still ends as `failed` after the last try.
   Callback envelopes keep their protocol fields, and A2A callbacks carry

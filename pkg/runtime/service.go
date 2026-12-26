@@ -4028,18 +4028,23 @@ func messageContentFromMap(payload map[string]interface{}) string {
 	if payload == nil {
 		return ""
 	}
-	for _, key := range []string{"text", "content", "message", "summary", "query", "prompt"} {
-		if raw, ok := payload[key]; ok && raw != nil {
-			if s, ok := raw.(string); ok && strings.TrimSpace(s) != "" {
-				return truncateRunMessageContent(strings.TrimSpace(s))
-			}
-		}
+	if key := messageContentKey(payload); key != "" {
+		return truncateRunMessageContent(strings.TrimSpace(payload[key].(string)))
 	}
 	raw, err := json.Marshal(payload)
 	if err != nil {
 		return ""
 	}
 	return truncateRunMessageContent(string(raw))
+}
+
+func messageContentKey(payload map[string]interface{}) string {
+	for _, key := range []string{"text", "content", "message", "summary", "query", "prompt"} {
+		if text, ok := payload[key].(string); ok && strings.TrimSpace(text) != "" {
+			return key
+		}
+	}
+	return ""
 }
 
 func truncateRunMessageContent(s string) string {

@@ -179,3 +179,16 @@ func TestValuesRemovedFromTheOutputAreHiddenElsewhereInIt(t *testing.T) {
 	}})
 	require.Equal(t, map[string]interface{}{"headers": map[string]interface{}{}, "debug": "sent [redacted]"}, projected.Output)
 }
+
+func TestEmptiedFragmentStaysEmpty(t *testing.T) {
+	sequence := int32(4)
+	projection := RunProjection{
+		Output: runoutput.ForNonCreator("seller-token"),
+		deltas: map[deltaSlot]string{{kind: messageDeltaEvent, sequence: sequence, key: "text", part: -1}: ""},
+	}
+	payload := map[string]interface{}{"text": "ler-token"}
+	message := projectRunMessage(projection, RunMessageResponse{Role: "agent", EventSequence: &sequence, Payload: payload, Content: "ler-token"})
+	require.True(t, message.OutputRedacted)
+	require.Equal(t, map[string]interface{}{"text": ""}, message.Payload)
+	require.Empty(t, message.Content)
+}

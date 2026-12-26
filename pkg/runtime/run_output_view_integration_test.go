@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	db "github.com/OpenLinker-ai/openlinker-core/pkg/db/generated"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/runoutput"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/runtime"
 )
@@ -437,4 +438,46 @@ func TestValueRemovedFromAnArtifactIsHiddenInTheRunAndItsError(t *testing.T) {
 	got, err := svc.GetRun(context.Background(), buyer, uuid.MustParse(run.RunID))
 	require.NoError(t, err)
 	require.Equal(t, map[string]any{"debug": "sent [redacted]"}, got.Output)
+}
+
+func TestValuesFromStatusEventsAndErrorsAreHiddenInTheRun(t *testing.T) {
+	pool := setupTestDB(t)
+	svc := newTestService(t, pool)
+	buyer := insertRuntimeUser(t, pool)
+	endpoint := startMockEndpointForService(t, svc, func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"output": map[string]any{"debug": "sent internal-gateway-key"},
+			"events": []map[string]any{{"event_type": "run.status.changed", "payload": map[string]any{
+				"headers": map[string]any{"Authorization": "Bearer internal-gateway-key"},
+			}}},
+		})
+	})
+	ctx := context.Background()
+	agentID := insertAgent(t, pool, insertCreator(t, pool), endpoint, 0, "approved")
+	run, err := svc.Run(ctx, buyer, makeRunReq(agentID, nil), "")
+	require.NoError(t, err)
+	runID := uuid.MustParse(run.RunID)
+	got, err := svc.GetRun(ctx, buyer, runID)
+	require.NoError(t, err)
+	require.Equal(t, map[string]any{"debug": "sent [redacted]"}, got.Output)
+
+	project := func(status string) runtime.RunProjection {
+		projection, err := svc.RunRecordProjection(ctx, buyer, db.Run{ID: runID, AgentID: agentID, Status: status})
+		require.NoError(t, err)
+		return projection
+	}
+	shown, changed := project("running").Event(9, "run.message.delta", map[string]any{"text": "again internal-gateway-key"})
+	require.True(t, changed, "a complete value is hidden while the Run is still producing")
+	require.Equal(t, "again [redacted]", shown["text"])
+
+	refusing := startMockEndpointForService(t, svc, func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"code": "UPSTREAM", "message": "refused origin=198.51.100.4"}})
+	})
+	agentID = insertAgent(t, pool, insertCreator(t, pool), refusing, 0, "approved")
+	run, err = svc.Run(ctx, buyer, makeRunReq(agentID, nil), "")
+	require.NoError(t, err)
+	runID = uuid.MustParse(run.RunID)
+	shown, changed = project("failed").Event(9, "run.status.changed", map[string]any{"note": "peer 198.51.100.4"})
+	require.True(t, changed)
+	require.Equal(t, "peer [redacted]", shown["note"])
 }

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"reflect"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -95,7 +96,7 @@ func RunProjectionForViewer(ctx context.Context, queries RunProjectionQueries, v
 		}
 	}
 	if len(passedIn.outputs) > 0 {
-		projection.Input = passedIn.projection()
+		projection.Input = passedIn.projection().ValuesOnly()
 	}
 	if projection.Output.Active() {
 		projection.Output = received.projection()
@@ -124,7 +125,7 @@ func (s *runSources) projection() runoutput.Projection {
 // RunRecordQueries 另外需要读取这个 Run 的产物、消息和流式片段。
 type RunRecordQueries interface {
 	RunProjectionQueries
-	ListRunProjectionRecords(context.Context, db.ListRunProjectionRecordsParams) ([]db.ListRunProjectionRecordsRow, error)
+	ListRunProjectionRecords(context.Context, uuid.UUID) ([]db.ListRunProjectionRecordsRow, error)
 }
 
 // RunRecordProjection 用于读取和投递一个 Run 的任何内容。在一处被剔除的值，在这个 Run 的其他位置也要遮盖；
@@ -134,21 +135,20 @@ func RunRecordProjection(ctx context.Context, queries RunRecordQueries, viewerID
 	if err != nil || !projection.Output.Active() {
 		return projection, err
 	}
-	records, err := queries.ListRunProjectionRecords(ctx, db.ListRunProjectionRecordsParams{
-		RunID: run.ID, Finished: isTerminalRunStatus(run.Status),
-	})
+	records, err := queries.ListRunProjectionRecords(ctx, run.ID)
 	if err != nil {
 		return RunProjection{}, fmt.Errorf("list run records for projection: %w", err)
 	}
 	streams := deltaStreams{}
 	produced := make([]map[string]any, 0, len(records)+1)
+	finished := isTerminalRunStatus(run.Status)
 	for _, record := range append(records, db.ListRunProjectionRecordsRow{Payload: run.Output}) {
 		content := map[string]any{}
 		if len(record.Payload) == 0 || json.Unmarshal(record.Payload, &content) != nil {
 			continue
 		}
 		produced = append(produced, content)
-		if record.Sequence != nil {
+		if finished && record.Sequence != nil && record.Kind != statusChangedEvent {
 			streams.add(record.Kind, *record.Sequence, content)
 		}
 	}
@@ -289,13 +289,22 @@ func projectRunMessage(projection RunProjection, message RunMessageResponse) Run
 	// 由负载生成的正文按过滤后的负载重新生成，截断不会留下无法识别的残段。
 	if side.Active() && message.Content == messageContentFromMap(stored) {
 		if payloadChanged {
-			message.Content = messageContentFromMap(message.Payload)
+			message.Content = filteredMessageContent(stored, message.Payload)
 		}
 	} else {
 		message.Content, contentChanged = side.StoredText(message.Content, maxRunMessageContentLen)
 	}
 	message.OutputRedacted = payloadChanged || contentChanged
 	return message
+}
+
+func filteredMessageContent(stored, filtered map[string]interface{}) string {
+	if key := messageContentKey(stored); key != "" {
+		if text, ok := filtered[key].(string); ok {
+			return truncateRunMessageContent(strings.TrimSpace(text))
+		}
+	}
+	return messageContentFromMap(filtered)
 }
 
 // joinedArtifactContent 处理被拆进多个片段的文本：合并后才命中规则时，各片段改为展示合并后的过滤结果。

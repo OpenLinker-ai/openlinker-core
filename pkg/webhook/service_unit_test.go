@@ -1229,7 +1229,7 @@ func (q *fakeWebhookQueries) GetAgentByID(context.Context, uuid.UUID) (db.Agent,
 	return *q.agent, nil
 }
 
-func (q *fakeWebhookQueries) ListRunProjectionRecords(context.Context, db.ListRunProjectionRecordsParams) ([]db.ListRunProjectionRecordsRow, error) {
+func (q *fakeWebhookQueries) ListRunProjectionRecords(context.Context, uuid.UUID) ([]db.ListRunProjectionRecordsRow, error) {
 	return q.records, nil
 }
 

@@ -977,5 +977,163 @@
       "env": "REMOTE_ADDR=[redacted] STATUS=200",
       "sql": "seller_user_id = payload->>'owner' AND caller_service_id = o->c1"
     }
+  },
+  {
+    "name": "CORS policy headers stay in response reports",
+    "input": {
+      "headers": {
+        "Access-Control-Allow-Credentials": "true",
+        "Access-Control-Allow-Headers": "Authorization, X-Api-Key",
+        "X-Shop-Token": "sk 1"
+      },
+      "raw": {
+        "headers": "Access-Control-Allow-Credentials: true\nX-Shop-Token: sk 2"
+      },
+      "log": "got {'headers': {'Access-Control-Allow-Credentials': 'true', 'X-Shop-Token': 'sk 3'}}",
+      "cut": "{\"headers\":{\"Access-Control-Allow-Credentials\":\"true\",\"Vary\":\"Origin\""
+    },
+    "expected": {
+      "headers": {
+        "Access-Control-Allow-Credentials": "true",
+        "Access-Control-Allow-Headers": "Authorization, X-Api-Key"
+      },
+      "raw": {
+        "headers": "Access-Control-Allow-Credentials: true\nX-Shop-Token: [redacted]"
+      },
+      "log": "got {'headers': {'Access-Control-Allow-Credentials': 'true', 'X-Shop-Token': '[redacted]'}}",
+      "cut": "{\"headers\":{\"Access-Control-Allow-Credentials\":\"true\",\"Vary\":\"Origin\""
+    }
+  },
+  {
+    "name": "parameters inside header values stay",
+    "input": {
+      "headers": {
+        "Link": "<https://catalog.example/items?pageToken=next42&limit=25>; rel=\"next\"",
+        "Location": "https://catalog.example/search?q=token:next42&auth=none",
+        "X-Echo": "map[X-Goog-Api-Key:[k1] Accept:[*/*]]"
+      },
+      "log": "got {'headers': {'Link': '<https://catalog.example/items?limit=25&pageToken=next42>; rel=\"next\"'}}"
+    },
+    "expected": {
+      "headers": {
+        "Link": "<https://catalog.example/items?pageToken=next42&limit=25>; rel=\"next\"",
+        "Location": "https://catalog.example/search?q=token:next42&auth=none",
+        "X-Echo": "map[X-Goog-Api-Key:[redacted] Accept:[*/*]]"
+      },
+      "log": "got {'headers': {'Link': '<https://catalog.example/items?limit=25&pageToken=next42>; rel=\"next\"'}}"
+    }
+  },
+  {
+    "name": "business objects with an http_ name stay while CGI headers go",
+    "input": {
+      "http_auth": {
+        "method": "Basic",
+        "supported": true
+      },
+      "http_token": "bearer",
+      "HTTP_COOKIE": {
+        "supported": false
+      },
+      "HTTP_X_SHOP_TOKEN": "sk 1",
+      "HTTP_X_API_KEY": [
+        "sk 2"
+      ],
+      "http_authorization": "Bearer sk_3",
+      "log": "probe {'http_auth': 'basic', 'HTTP_X_SHOP_TOKEN': 'sk 4'}"
+    },
+    "expected": {
+      "http_auth": {
+        "method": "Basic",
+        "supported": true
+      },
+      "http_token": "bearer",
+      "HTTP_COOKIE": {
+        "supported": false
+      },
+      "log": "probe {'http_auth': 'basic', 'HTTP_X_SHOP_TOKEN': '[redacted]'}"
+    }
+  },
+  {
+    "name": "camelCase header containers and Java map text",
+    "input": {
+      "requestHeaders": {
+        "X-Api-Key": "sk 1",
+        "Accept": "*/*"
+      },
+      "headers": "{X-Goog-Api-Key=sk_2, Accept=*/*, Cookie=sk_3}",
+      "log": "got {\"requestHeaders\": {\"X-Shop-Token\": \"sk 4\"}, 'ok': true}"
+    },
+    "expected": {
+      "requestHeaders": {
+        "Accept": "*/*"
+      },
+      "headers": "{X-Goog-Api-Key=[redacted], Accept=*/*, Cookie=[redacted]}",
+      "log": "got {\"requestHeaders\": {\"X-Shop-Token\": \"[redacted]\"}, 'ok': true}"
+    }
+  },
+  {
+    "name": "CGI environment dumps hide whole values",
+    "input": {
+      "env": "PATH=/bin\nHTTP_X_API_KEY=sk_1\nHTTP_COOKIE=a=1; b=2\nHTTP_ACCEPT=*/*",
+      "code": "HTTP_AUTH_TOKEN = None\nhttp_token=basic"
+    },
+    "expected": {
+      "env": "PATH=/bin\nHTTP_X_API_KEY=[redacted]\nHTTP_COOKIE=[redacted]\nHTTP_ACCEPT=*/*",
+      "code": "HTTP_AUTH_TOKEN = None\nhttp_token=basic"
+    }
+  },
+  {
+    "name": "URL parameters and code after a header object stay",
+    "input": {
+      "headers": {
+        "Location": "https://a.example/list?forwarded=false&format=csv"
+      },
+      "code": "send({\"X-OpenLinker-Token\": token}, retries, timeout);"
+    },
+    "expected": {
+      "headers": {
+        "Location": "https://a.example/list?forwarded=false&format=csv"
+      },
+      "code": "send({\"X-OpenLinker-Token\": [redacted]}, retries, timeout);"
+    }
+  },
+  {
+    "name": "vendor key headers and client address headers",
+    "input": {
+      "headers": {
+        "X-Secret-Key": "k1",
+        "X-Auth-Key": "k2",
+        "Ocp-Apim-Subscription-Key": "k3",
+        "X-Client-IP": "203.0.113.7",
+        "X-Request-Id": "r1"
+      },
+      "log": "got {'headers': {'X-Secret-Key': 'k 1', 'Accept': '*/*'}}",
+      "client": {
+        "X-Client-IP": "203.0.113.7",
+        "secret_key": "noun"
+      },
+      "x_client_ip": "none"
+    },
+    "expected": {
+      "headers": {
+        "X-Request-Id": "r1"
+      },
+      "log": "got {'headers': {'X-Secret-Key': '[redacted]', 'Accept': '*/*'}}",
+      "client": {
+        "secret_key": "noun"
+      },
+      "x_client_ip": "none"
+    }
+  },
+  {
+    "name": "Java map text hides whole header values",
+    "input": {
+      "headers": "{Cookie=theme=dark; session=abc, Accept=*/*, Authorization=ApiKey k1}",
+      "note": "use {Cookie=theme=dark; session=abc, Accept=*/*}"
+    },
+    "expected": {
+      "headers": "{Cookie=[redacted], Accept=*/*, Authorization=[redacted]}",
+      "note": "use {Cookie=theme=dark; session=abc, Accept=*/*}"
+    }
   }
 ]

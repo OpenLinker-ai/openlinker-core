@@ -136,3 +136,30 @@ func TestLateCallbacksHideWhatTheFinishedRunHides(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "seen [redacted]", fresh.Payload["note"])
 }
+
+func TestEmptiedFragmentIsNotReplacedByAStatusSentence(t *testing.T) {
+	token := "seller-token"
+	run := db.Run{ID: uuid.New(), UserID: uuid.New(), AgentID: uuid.New(), Status: "success"}
+	first, second := int32(3), int32(4)
+	queries := &fakeWebhookQueries{run: run, agent: &db.Agent{ID: run.AgentID, CreatorID: uuid.New(), EndpointAuthHeader: &token}, records: []db.ListRunProjectionRecordsRow{
+		{Kind: "run.message.delta", Sequence: &first, Payload: []byte(`{"text":"using seller-"}`)},
+		{Kind: "run.message.delta", Sequence: &second, Payload: []byte(`{"text":"token"}`)},
+	}}
+	ctx := context.Background()
+	subscription := db.TaskCallbackSubscription{ID: uuid.New(), RunID: run.ID, OwnerUserID: run.UserID, Metadata: []byte(`{"openlinker_a2a_stream_response":true}`)}
+	event := db.RunEvent{ID: uuid.New(), RunID: run.ID, EventType: "run.message.delta", Sequence: second, Payload: queries.records[1].Payload}
+	fresh, err := projectedTaskCallbackPayload(ctx, queries, subscription, event)
+	require.NoError(t, err)
+	created, err := json.Marshal(fresh)
+	require.NoError(t, err)
+	stored, err := json.Marshal(taskCallbackPayload(subscription, event))
+	require.NoError(t, err)
+	sent, err := outboundTaskCallbackPayload(ctx, queries, db.GetTaskCallbackDeliveryByIDRow{
+		TaskCallbackDelivery: db.TaskCallbackDelivery{Payload: stored}, EventType: event.EventType, OwnerUserID: run.UserID, RunID: run.ID,
+	})
+	require.NoError(t, err)
+	for _, raw := range [][]byte{created, sent} {
+		require.Contains(t, string(raw), `"parts":[{"text":""}]`)
+		require.NotContains(t, string(raw), "OpenLinker task updated")
+	}
+}

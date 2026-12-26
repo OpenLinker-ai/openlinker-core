@@ -133,9 +133,9 @@ func (p Projection) StoredToken(text string, limit int) (string, bool) {
 	return out, out != text
 }
 
-// HideCutTail 在原文达到保存上限时遮盖过滤结果的末尾一段。有的上限按字节算，有的按字符算，取先到的字节数。
+// HideCutTail 在原文达到保存上限时遮盖过滤结果的末尾一段，limit 按字符算。
 func (p Projection) HideCutTail(filtered, stored string, limit int) string {
-	if !p.active || p.secrets.empty() || len(stored) < limit {
+	if !p.active || p.secrets.empty() || utf8.RuneCountInString(stored) < limit {
 		return filtered
 	}
 	return hideTail(filtered)
@@ -198,7 +198,7 @@ func hideTail(text string) string {
 		_, size := utf8.DecodeRuneInString(body[start:])
 		start += size
 	}
-	start = max(start, len(body)-maxHiddenTail)
+	start = max(start, len(body)-maxHiddenTail, 0)
 	for start < len(body) && !utf8.RuneStart(body[start]) {
 		start++
 	}
