@@ -110,6 +110,9 @@ func (p Projection) Text(text string) (string, bool) {
 
 // StoredError 处理保存时可能被截断的错误信息。
 func (p Projection) StoredError(text string) (string, bool) {
+	if len(text) <= errorMessageLimit && len(text) > errorMessageLimit-utf8.UTFMax {
+		return p.StoredText(text, utf8.RuneCountInString(text))
+	}
 	return p.StoredText(text, errorMessageLimit)
 }
 

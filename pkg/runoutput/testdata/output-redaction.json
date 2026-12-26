@@ -1135,5 +1135,175 @@
       "headers": "{Cookie=[redacted], Accept=*/*, Authorization=[redacted]}",
       "note": "use {Cookie=theme=dark; session=abc, Accept=*/*}"
     }
+  },
+  {
+    "name": "seller-named key headers go while ordinary keys and page tokens stay",
+    "input": {
+      "headers": {
+        "X-Functions-Key": "k1",
+        "X-App-Key": "k2",
+        "DD-APPLICATION-KEY": "k3",
+        "HTTP_X_TENANT_KEY": "k4",
+        "X-Vendor-Access-Token": "k5",
+        "Idempotency-Key": "order-1",
+        "X-Cache-Key": "items/1",
+        "Sec-WebSocket-Key": "abc",
+        "X-Next-Page-Token": "next42",
+        "X-Continuation-Token": "c1",
+        "order_key": "A1",
+        "key": "b"
+      },
+      "log": "got {'headers': {'X-Functions-Key': 'k 1', 'X-Next-Page-Token': 'next 42', 'X-Cache-Key': 'items 1'}}",
+      "raw": {
+        "headers": "X-App-Key: k 2\r\nX-Next-Page-Token: next 42\r\nIdempotency-Key: order 1"
+      },
+      "table": {
+        "primary_key": "id",
+        "x_axis_key": "month"
+      }
+    },
+    "expected": {
+      "headers": {
+        "Idempotency-Key": "order-1",
+        "X-Cache-Key": "items/1",
+        "Sec-WebSocket-Key": "abc",
+        "X-Next-Page-Token": "next42",
+        "X-Continuation-Token": "c1",
+        "order_key": "A1",
+        "key": "b"
+      },
+      "log": "got {'headers': {'X-Functions-Key': '[redacted]', 'X-Next-Page-Token': 'next 42', 'X-Cache-Key': 'items 1'}}",
+      "raw": {
+        "headers": "X-App-Key: [redacted]\r\nX-Next-Page-Token: next 42\r\nIdempotency-Key: order 1"
+      },
+      "table": {
+        "primary_key": "id",
+        "x_axis_key": "month"
+      }
+    }
+  },
+  {
+    "name": "source addresses added by common proxies",
+    "input": {
+      "headers": {
+        "Fly-Client-IP": "203.0.113.7",
+        "CF-Connecting-IPv6": "2001:db8::7",
+        "X-Cluster-Client-IP": "203.0.113.7",
+        "Fastly-Client-IP": "203.0.113.7",
+        "X-Original-Forwarded-For": "203.0.113.7",
+        "X-Azure-ClientIP": "203.0.113.7",
+        "X-AppEngine-User-IP": "203.0.113.7",
+        "X-Remote-Addr": "203.0.113.7",
+        "X-Remote-IP": "203.0.113.7",
+        "Accept": "*/*"
+      },
+      "seen": {
+        "CF-Connecting-IPv6": "2001:db8::7",
+        "x_remote_ip": "office"
+      },
+      "log": "Fly-Client-IP: 203.0.113.7 ok"
+    },
+    "expected": {
+      "headers": {
+        "Accept": "*/*"
+      },
+      "seen": {
+        "x_remote_ip": "office"
+      },
+      "log": "Fly-Client-IP: [redacted] ok"
+    }
+  },
+  {
+    "name": "headers printed as a list of entries",
+    "input": {
+      "headers": [
+        [
+          "X-Forwarded-For",
+          "203.0.113.7"
+        ],
+        [
+          "Cookie",
+          "sid=k1"
+        ],
+        [
+          "Accept",
+          "*/*"
+        ]
+      ],
+      "har": {
+        "headers": [
+          {
+            "name": "Authorization",
+            "value": "Bearer k2"
+          },
+          {
+            "key": "X-Api-Key",
+            "value": [
+              "k3"
+            ]
+          },
+          {
+            "name": "Accept",
+            "value": "*/*"
+          },
+          {
+            "name": "Token"
+          }
+        ]
+      },
+      "text": "{\"headers\":[[\"Cookie\",\"sid=k1\"],[\"Accept\",\"*/*\"],{\"name\":\"X-Api-Key\",\"value\":\"k3\"}]}",
+      "rows": [
+        [
+          "Cookie",
+          "oatmeal"
+        ],
+        [
+          "token",
+          "noun"
+        ]
+      ],
+      "fields": [
+        {
+          "name": "password",
+          "value": "required"
+        }
+      ]
+    },
+    "expected": {
+      "headers": [
+        [
+          "Accept",
+          "*/*"
+        ]
+      ],
+      "har": {
+        "headers": [
+          {
+            "name": "Accept",
+            "value": "*/*"
+          },
+          {
+            "name": "Token"
+          }
+        ]
+      },
+      "text": "{\"headers\":[[\"Accept\",\"*/*\"]]}",
+      "rows": [
+        [
+          "Cookie",
+          "oatmeal"
+        ],
+        [
+          "token",
+          "noun"
+        ]
+      ],
+      "fields": [
+        {
+          "name": "password",
+          "value": "required"
+        }
+      ]
+    }
   }
 ]

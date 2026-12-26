@@ -24,8 +24,9 @@ type deltaSlot struct {
 }
 
 type deltaStream struct {
-	slots  []deltaSlot
-	pieces map[deltaSlot]string
+	slots    []deltaSlot
+	pieces   map[deltaSlot]string
+	restarts map[int32]bool
 }
 
 // deltaStreams 把依次相连的片段归到一起：同一条消息或同一个产物的同一个字段。
@@ -33,8 +34,10 @@ type deltaStreams map[string]*deltaStream
 
 func (d deltaStreams) add(kind string, sequence int32, payload map[string]any) {
 	owner := ""
+	restarts := false
 	if kind == artifactDeltaEvent {
-		owner = artifactDeltaDraftFromPayload(payload).SourceArtifactID
+		draft := artifactDeltaDraftFromPayload(payload)
+		owner, restarts = draft.SourceArtifactID, !draft.Append
 	} else {
 		// 消息记录与它的事件内容相同，事件被清理后仍靠消息记录。
 		kind = messageDeltaEvent
@@ -45,12 +48,13 @@ func (d deltaStreams) add(kind string, sequence int32, payload map[string]any) {
 		name := strings.Join([]string{kind, owner, text.key}, "\x00")
 		stream := d[name]
 		if stream == nil {
-			stream = &deltaStream{pieces: map[deltaSlot]string{}}
+			stream = &deltaStream{pieces: map[deltaSlot]string{}, restarts: map[int32]bool{}}
 			d[name] = stream
 		}
 		if _, seen := stream.pieces[slot]; !seen {
 			stream.slots = append(stream.slots, slot)
 			stream.pieces[slot] = text.value
+			stream.restarts[sequence] = restarts
 		}
 	}
 }
@@ -81,26 +85,45 @@ func deltaTexts(payload map[string]any) []deltaText {
 	return texts
 }
 
-func (d *deltaStream) ordered() []string {
+func (d *deltaStream) segments() [][]deltaSlot {
 	slices.SortStableFunc(d.slots, func(left, right deltaSlot) int {
 		return cmp.Or(cmp.Compare(left.sequence, right.sequence), cmp.Compare(left.part, right.part))
 	})
-	pieces := make([]string, len(d.slots))
+	var segments [][]deltaSlot
 	for i, slot := range d.slots {
-		pieces[i] = d.pieces[slot]
+		if i == 0 || (d.restarts[slot.sequence] && slot.sequence != d.slots[i-1].sequence) {
+			segments = append(segments, nil)
+		}
+		segments[len(segments)-1] = append(segments[len(segments)-1], slot)
 	}
-	return pieces
+	return segments
 }
 
-func (d *deltaStream) text() string {
-	return strings.Join(d.ordered(), "")
+func (d *deltaStream) textsOf(segment []deltaSlot) []string {
+	texts := make([]string, len(segment))
+	for i, slot := range segment {
+		texts[i] = d.pieces[slot]
+	}
+	return texts
+}
+
+func (d deltaStreams) texts() []string {
+	var out []string
+	for _, stream := range d {
+		for _, segment := range stream.segments() {
+			out = append(out, strings.Join(stream.textsOf(segment), ""))
+		}
+	}
+	return out
 }
 
 func (d deltaStreams) shown(projection runoutput.Projection) map[deltaSlot]string {
 	out := map[deltaSlot]string{}
 	for _, stream := range d {
-		for i, text := range projection.Pieces(stream.ordered()) {
-			out[stream.slots[i]] = text
+		for _, segment := range stream.segments() {
+			for i, text := range projection.Pieces(stream.textsOf(segment)) {
+				out[segment[i]] = text
+			}
 		}
 	}
 	return out

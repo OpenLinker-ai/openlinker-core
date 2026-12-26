@@ -27,3 +27,18 @@ func TestStorageLimitsCountCharacters(t *testing.T) {
 	_, changed = projection.EventPayload("run.failed", map[string]any{"error_message": strings.Repeat("错", 200)})
 	require.False(t, changed)
 }
+
+func TestErrorsCutByBytesHideTheirTail(t *testing.T) {
+	projection := ForNonCreator("seller-token")
+	for _, spare := range []int{0, 1, 2} {
+		stored := strings.Repeat("错", (errorMessageLimit-10-spare)/3) + " seller-to"
+		stored = strings.Repeat("x", errorMessageLimit-spare-len(stored)) + stored
+		shown, changed := projection.StoredError(stored)
+		require.True(t, changed)
+		require.NotContains(t, shown, "seller")
+	}
+	short := strings.Repeat("错", 100)
+	shown, changed := projection.StoredError(short)
+	require.False(t, changed)
+	require.Equal(t, short, shown)
+}

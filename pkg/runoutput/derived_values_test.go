@@ -133,3 +133,16 @@ func TestUnmatchableValueSetsHideText(t *testing.T) {
 	assert.NotContains(t, string(encoded), "business text")
 	assert.Contains(t, string(encoded), "3")
 }
+
+func TestValuesFromListedHeadersAreHiddenElsewhere(t *testing.T) {
+	for name, headers := range map[string]any{
+		"pairs":    []any{[]any{"Authorization", "Bearer internal-gateway-key"}, []any{"Accept", "text/plain"}},
+		"entries":  []any{map[string]any{"name": "X-Api-Key", "value": "internal-gateway-key"}},
+		"embedded": `[["X-Api-Key","internal-gateway-key"]]`,
+	} {
+		output := map[string]any{"headers": headers, "debug": "sent internal-gateway-key as text/plain"}
+		shown, changed := ForNonCreator().WithOwnOutput(output).Object(output)
+		require.True(t, changed, name)
+		require.Equal(t, "sent [redacted] as text/plain", shown["debug"], name)
+	}
+}

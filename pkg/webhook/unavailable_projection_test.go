@@ -76,3 +76,31 @@ func TestTaskCallbackIsStoredForRetryWhenItCannotBeCheckedYet(t *testing.T) {
 	require.NotContains(t, string(sent), "alice")
 	require.Contains(t, string(sent), `"ok":true`)
 }
+
+type expiringWebhookQueries struct {
+	*fakeWebhookQueries
+	expire context.CancelFunc
+}
+
+func (q *expiringWebhookQueries) GetRunByID(ctx context.Context, _ uuid.UUID) (db.Run, error) {
+	q.expire()
+	return db.Run{}, ctx.Err()
+}
+
+func (q *expiringWebhookQueries) CreateTaskCallbackDelivery(ctx context.Context, arg db.CreateTaskCallbackDeliveryParams) (db.TaskCallbackDelivery, error) {
+	if err := ctx.Err(); err != nil {
+		return db.TaskCallbackDelivery{}, err
+	}
+	return q.fakeWebhookQueries.CreateTaskCallbackDelivery(ctx, arg)
+}
+
+func TestTaskCallbackIsStoredWhenTheCheckUsedUpTheDeadline(t *testing.T) {
+	run := db.Run{ID: uuid.New(), UserID: uuid.New(), AgentID: uuid.New()}
+	event := db.RunEvent{ID: uuid.New(), RunID: run.ID, EventType: "run.completed", Payload: []byte(`{"output":{"ok":true}}`)}
+	subscription := db.TaskCallbackSubscription{ID: uuid.New(), RunID: run.ID, OwnerUserID: run.UserID, TargetURL: "https://callback.example", Secret: "secret"}
+	ctx, expire := context.WithCancel(context.Background())
+	q := &expiringWebhookQueries{fakeWebhookQueries: &fakeWebhookQueries{run: run}, expire: expire}
+	require.NoError(t, (&Service{queries: q}).enqueueTaskCallbackDelivery(ctx, subscription, event))
+	require.Error(t, ctx.Err())
+	require.Equal(t, subscription.ID, q.createRunDeliveryArg.SubscriptionID)
+}

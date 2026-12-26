@@ -70,7 +70,11 @@ func projectStoredStatusUpdate(projection runtimepkg.RunProjection, eventType st
 		rewritten = rewritten || bodyRewritten
 		redacted = redacted || bodyRedacted
 	}
-	mask(update, "contextId", projection.Output.Text)
+	mask(update, "contextId", func(contextID string) (string, bool) {
+		_, hidden := projection.Output.Text(contextID)
+		taskID, _ := update["taskId"].(string)
+		return taskID, hidden
+	})
 	status, _ := update["status"].(map[string]interface{})
 	message, _ := status["message"].(map[string]interface{})
 	parts, _ := message["parts"].([]interface{})

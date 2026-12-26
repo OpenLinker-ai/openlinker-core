@@ -56,9 +56,10 @@ runtime protocol, and migration contract are declared stable.
 - A2A task lists no longer match `contextId` against the input of Workflow child
   Runs or their replays. Matching by Run id and by recorded context is unchanged. When the
   recorded context itself is hidden, the task reports its Run id as its context,
-  so different conversations never share one id.
+  so different conversations never share one id. Task callbacks do the same.
 - A delivery or task callback whose filtering cannot be decided counts as a
   failed attempt and is not sent, so it still ends as `failed` after the last try.
+  A task callback is stored even when the check used up the request's time.
   Callback envelopes keep their protocol fields, and A2A callbacks carry
   `metadata.openlinker_output_redacted` when their content was filtered.
 
