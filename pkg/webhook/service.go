@@ -119,6 +119,7 @@ type Service struct {
 	// taskCallbackCacheGeneration increases whenever cached misses are
 	// invalidated, so a lookup that raced the invalidation cannot re-cache.
 	taskCallbackCacheGeneration uint64
+	callbackProjections         callbackProjectionCache
 }
 
 type webhookEffectQueries interface {
@@ -877,7 +878,7 @@ func (s *Service) forgetTaskCallbackRunMisses(runID uuid.UUID) {
 }
 
 func (s *Service) enqueueTaskCallbackDelivery(ctx context.Context, sub db.TaskCallbackSubscription, event db.RunEvent) error {
-	projected, err := projectedTaskCallbackPayload(ctx, s.queries, sub, event)
+	projected, err := projectedTaskCallbackPayload(ctx, s.callbackLookup(s.queries), sub, event)
 	if err != nil {
 		// 投递行保留原文，每次发送前都会重新过滤；暂时查不到 Agent 不能丢掉这次回调。
 		log.Warn().Err(err).Str("subscription_id", sub.ID.String()).Msg("webhook.enqueueTaskCallbackDelivery: stored for retry")
@@ -999,7 +1000,7 @@ var errCallbackPayloadUnchecked = errors.New("task callback payload cannot be ch
 
 // deliverStoredTaskCallback 过滤并发送已存的负载。无法确认过滤方式时不发送，按一次失败的尝试处理，重试耗尽后仍会落到终态。
 func (s *Service) deliverStoredTaskCallback(ctx context.Context, q taskCallbackAgentLookup, row db.GetTaskCallbackDeliveryByIDRow, deliveryID uuid.UUID) (int, string, error) {
-	payload, err := outboundTaskCallbackPayload(ctx, q, row)
+	payload, err := outboundTaskCallbackPayload(ctx, s.callbackLookup(q), row)
 	if err != nil {
 		log.Error().Err(err).Str("delivery_id", deliveryID.String()).Msg("webhook.deliverStoredTaskCallback")
 		return 0, "", errCallbackPayloadUnchecked
@@ -1220,11 +1221,12 @@ type taskCallbackAgentLookup interface {
 
 // 回调目标属于订阅者，不是 Agent 创作者时与读取接口一样过滤；投递行里存的是过滤后的内容。
 func projectedTaskCallbackPayload(ctx context.Context, q taskCallbackAgentLookup, sub db.TaskCallbackSubscription, event db.RunEvent) (TaskCallbackPayload, error) {
-	projection, err := taskCallbackProjection(ctx, q, sub.OwnerUserID, event.RunID)
+	payload := taskCallbackPayload(sub, event)
+	projection, err := taskCallbackProjection(ctx, q, sub.OwnerUserID, event.RunID, payload.Payload)
 	if err != nil {
 		return TaskCallbackPayload{}, err
 	}
-	payload := taskCallbackPayload(sub, event)
+	payload.messageField = taskCallbackMessageField(payload.Payload)
 	contextID := taskCallbackContextID(payload)
 	payload.Payload, payload.OutputRedacted = projection.Event(event.Sequence, event.EventType, payload.Payload)
 	payload.contextHidden = taskCallbackContextID(payload) != contextID
@@ -1232,7 +1234,7 @@ func projectedTaskCallbackPayload(ctx context.Context, q taskCallbackAgentLookup
 }
 
 // 查不到 Run 或 Agent 时无法确认创作者，按非创作者处理；其他查询错误不投递。
-func taskCallbackProjection(ctx context.Context, q taskCallbackAgentLookup, ownerID, runID uuid.UUID) (runtimepkg.RunProjection, error) {
+func taskCallbackProjection(ctx context.Context, q taskCallbackAgentLookup, ownerID, runID uuid.UUID, own map[string]interface{}) (runtimepkg.RunProjection, error) {
 	run, err := q.GetRunByID(ctx, runID)
 	if err != nil {
 		if !errors.Is(err, pgx.ErrNoRows) {
@@ -1240,16 +1242,23 @@ func taskCallbackProjection(ctx context.Context, q taskCallbackAgentLookup, owne
 		}
 		run = db.Run{ID: runID}
 	}
-	projection, err := runtimepkg.RunRecordProjection(ctx, q, ownerID, run)
-	if err != nil {
-		return runtimepkg.RunProjection{}, fmt.Errorf("task callback: %w", err)
+	load := func() (runtimepkg.RunProjection, error) {
+		projection, err := runtimepkg.RunRecordProjection(ctx, q, ownerID, run)
+		if err != nil {
+			return runtimepkg.RunProjection{}, fmt.Errorf("task callback: %w", err)
+		}
+		return projection, nil
 	}
-	return projection, nil
+	cached, ok := q.(cachedCallbackLookup)
+	if !ok || run.Status == "" || runtimepkg.IsTerminalRunStatus(run.Status) {
+		return load()
+	}
+	return cached.projections.get(callbackProjectionKey{run: runID, viewer: ownerID}, own, load)
 }
 
 // 旧版本写入的待投递内容未经过滤，发送前按同一规则处理；没有命中时保持原字节，不改写投递行。
 func outboundTaskCallbackPayload(ctx context.Context, q taskCallbackAgentLookup, row db.GetTaskCallbackDeliveryByIDRow) ([]byte, error) {
-	projection, err := taskCallbackProjection(ctx, q, row.OwnerUserID, row.RunID)
+	projection, err := taskCallbackProjection(ctx, q, row.OwnerUserID, row.RunID, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -1306,7 +1315,7 @@ func (p TaskCallbackPayload) MarshalJSON() ([]byte, error) {
 					"messageId": "push-" + p.EventID,
 					"role":      "ROLE_AGENT",
 					"parts": []map[string]interface{}{
-						{"text": taskCallbackA2AMessage(p.EventType, p.Payload, p.OutputRedacted)},
+						{"text": taskCallbackA2AMessage(p.EventType, p.Payload, p.messageField)},
 					},
 				},
 			},
@@ -1391,12 +1400,21 @@ func taskCallbackNormalizeA2AState(raw string) string {
 	}
 }
 
-func taskCallbackA2AMessage(eventType string, payload map[string]interface{}, redacted bool) string {
-	emptied := redacted && strings.HasSuffix(eventType, ".delta")
+func taskCallbackMessageField(payload map[string]interface{}) string {
 	for _, key := range []string{"text", "message", "summary"} {
-		if value, ok := payload[key].(string); ok && (emptied || strings.TrimSpace(value) != "") {
-			return strings.TrimSpace(value)
+		if value, ok := payload[key].(string); ok && strings.TrimSpace(value) != "" {
+			return key
 		}
+	}
+	return ""
+}
+
+func taskCallbackA2AMessage(eventType string, payload map[string]interface{}, field string) string {
+	if value, ok := payload[field].(string); ok && (strings.HasSuffix(eventType, ".delta") || strings.TrimSpace(value) != "") {
+		return strings.TrimSpace(value)
+	}
+	if field := taskCallbackMessageField(payload); field != "" {
+		return strings.TrimSpace(payload[field].(string))
 	}
 	switch eventType {
 	case "run.completed":

@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"sync/atomic"
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -480,4 +482,67 @@ func TestValuesFromStatusEventsAndErrorsAreHiddenInTheRun(t *testing.T) {
 	shown, changed = project("failed").Event(9, "run.status.changed", map[string]any{"note": "peer 198.51.100.4"})
 	require.True(t, changed)
 	require.Equal(t, "peer [redacted]", shown["note"])
+}
+
+type afterFirstQuery struct {
+	armed atomic.Bool
+	run   func()
+}
+
+func (a *afterFirstQuery) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	return ctx
+}
+
+func (a *afterFirstQuery) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {
+	if a.armed.CompareAndSwap(true, false) {
+		a.run()
+	}
+}
+
+func TestEventsOfARunThatFinishesDuringTheReadAreFilteredAsFinished(t *testing.T) {
+	pool := setupTestDB(t)
+	svc := newTestService(t, pool)
+	buyer := insertRuntimeUser(t, pool)
+	started, release, finished := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	endpoint := startMockEndpointForService(t, svc, func(w http.ResponseWriter, _ *http.Request) {
+		close(started)
+		<-release
+		_ = json.NewEncoder(w).Encode(map[string]any{"output": map[string]any{"ok": true}, "events": []map[string]any{
+			{"event_type": "run.message.delta", "payload": map[string]any{"text": `{"origin":"198.51.`}},
+			{"event_type": "run.message.delta", "payload": map[string]any{"text": `100.4","ok":true}`}},
+		}})
+	})
+	ctx := context.Background()
+	agentID := insertAgent(t, pool, insertCreator(t, pool), endpoint, 0, "approved")
+	go func() {
+		_, err := svc.Run(ctx, buyer, makeRunReq(agentID, nil), "")
+		finished <- err
+	}()
+	<-started
+	var runID uuid.UUID
+	require.NoError(t, pool.QueryRow(ctx, `SELECT id FROM runs WHERE user_id=$1`, buyer).Scan(&runID))
+
+	tracer := &afterFirstQuery{run: func() {
+		close(release)
+		require.NoError(t, <-finished)
+	}}
+	config := pool.Config().Copy()
+	config.ConnConfig.Tracer = tracer
+	traced, err := pgxpool.NewWithConfig(ctx, config)
+	require.NoError(t, err)
+	defer traced.Close()
+	require.NoError(t, traced.Ping(ctx))
+	reader := newTestService(t, traced)
+	tracer.armed.Store(true)
+	events, err := reader.ListRunEvents(ctx, buyer, runID, 0, 100)
+	require.NoError(t, err)
+	require.False(t, tracer.armed.Load())
+	joined := ""
+	for _, event := range events {
+		if event.EventType == "run.message.delta" {
+			joined += event.Payload["text"].(string)
+		}
+	}
+	require.NotEmpty(t, joined)
+	require.NotContains(t, joined, "198.51.")
 }

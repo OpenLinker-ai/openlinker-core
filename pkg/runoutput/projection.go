@@ -5,6 +5,7 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -374,14 +375,16 @@ func (p Projection) maskKeys(keys []string) []string {
 			taken[key] = struct{}{}
 		}
 	}
+	next := map[string]int{}
 	for i, key := range keys {
 		if masked[i] == key {
 			continue
 		}
-		masked[i] = uniqueKey(masked[i], func(candidate string) bool {
-			_, used := taken[candidate]
-			return used
-		})
+		base := masked[i]
+		for _, used := taken[masked[i]]; used; _, used = taken[masked[i]] {
+			next[base] = max(next[base]+1, 2)
+			masked[i] = base + " (" + strconv.Itoa(next[base]) + ")"
+		}
 		taken[masked[i]] = struct{}{}
 	}
 	return masked

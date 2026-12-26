@@ -233,3 +233,10 @@ func TestDeltasThatCarryASummaryAreFilteredAsOneText(t *testing.T) {
 		require.NotContains(t, shown, "seller-", key)
 	}
 }
+
+func TestFilteredArtifactKeepsAnObjectNamedChunks(t *testing.T) {
+	artifact := projectRunArtifact(RunProjection{Output: runoutput.ForNonCreator()}, RunArtifactResponse{
+		Content: map[string]interface{}{"chunks": map[string]interface{}{"text": "report", "origin": "203.0.113.7"}},
+	})
+	require.Equal(t, map[string]interface{}{"chunks": map[string]interface{}{"text": "report"}}, artifact.Content)
+}
