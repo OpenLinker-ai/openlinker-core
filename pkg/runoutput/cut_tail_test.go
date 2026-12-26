@@ -42,3 +42,19 @@ func TestErrorsCutByBytesHideTheirTail(t *testing.T) {
 	require.False(t, changed)
 	require.Equal(t, short, shown)
 }
+
+func TestEveryCopyOfAnErrorCutByBytesHidesItsTail(t *testing.T) {
+	projection := ForNonCreator("seller-token")
+	cut := (strings.Repeat("错", 163) + " seller-token")[:errorMessageLimit]
+	require.Contains(t, cut, "seller-tok")
+	for _, stored := range []string{cut, "MCP endpoint 返回非 JSON-RPC: " + cut, "agent endpoint 返回非 JSON: " + cut} {
+		shown, changed := projection.StoredError(stored)
+		require.True(t, changed)
+		require.NotContains(t, shown, "seller")
+		for _, event := range []string{"run.failed", "failed"} {
+			payload, changed := projection.EventPayload(event, map[string]any{"error_message": stored})
+			require.True(t, changed)
+			require.NotContains(t, payload["error_message"], "seller", event)
+		}
+	}
+}

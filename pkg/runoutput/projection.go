@@ -110,10 +110,20 @@ func (p Projection) Text(text string) (string, bool) {
 
 // StoredError 处理保存时可能被截断的错误信息。
 func (p Projection) StoredError(text string) (string, bool) {
-	if len(text) <= errorMessageLimit && len(text) > errorMessageLimit-utf8.UTFMax {
-		return p.StoredText(text, utf8.RuneCountInString(text))
+	out, _ := p.Text(text)
+	out = p.hideCutError(out, text)
+	return out, out != text
+}
+
+func (p Projection) hideCutError(filtered, stored string) string {
+	limit := errorMessageLimit
+	_, body, _ := strings.Cut(stored, ": ")
+	for _, text := range []string{stored, body} {
+		if len(text) <= errorMessageLimit && len(text) > errorMessageLimit-utf8.UTFMax {
+			limit = 0
+		}
 	}
-	return p.StoredText(text, errorMessageLimit)
+	return p.HideCutTail(filtered, stored, limit)
 }
 
 // StoredCode 处理保存时可能被截断的错误码。
@@ -311,10 +321,16 @@ func (p Projection) EventPayload(eventType string, payload map[string]any) (map[
 		return out, changed
 	}
 	// 平台事件里的错误字段与 Run 上保存的一样会被截断。
-	for key, limit := range map[string]int{"error_code": errorCodeLimit, "error_message": errorMessageLimit} {
+	for key, hide := range map[string]func(string, string) string{
+		"error_code":    func(filtered, stored string) string { return p.HideCutTail(filtered, stored, errorCodeLimit) },
+		"error_message": p.hideCutError,
+	} {
 		stored, isText := payload[key].(string)
 		filtered, kept := out[key].(string)
-		if hidden := p.HideCutTail(filtered, stored, limit); isText && kept && hidden != filtered {
+		if !isText || !kept {
+			continue
+		}
+		if hidden := hide(filtered, stored); hidden != filtered {
 			if !changed {
 				out, changed = maps.Clone(out), true
 			}

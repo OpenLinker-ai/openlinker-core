@@ -1305,5 +1305,226 @@
         }
       ]
     }
+  },
+  {
+    "name": "listed headers inside log lines and with capitalised field names",
+    "input": {
+      "log": "[INFO] request={\"headers\":[{\"name\":\"X-OpenLinker-Token\",\"value\":\"k 1\"},{\"name\":\"Accept\",\"value\":\"*/*\"}]} ok",
+      "pairs": "got {'headers': [['Cookie', 'sid=k 2'], ['Accept', '*/*']]}",
+      "go": {
+        "headers": [
+          {
+            "Key": "X-Forwarded-For",
+            "Value": "203.0.113.7"
+          },
+          {
+            "Key": "Cookie",
+            "Value": [
+              "k3"
+            ]
+          },
+          {
+            "Key": "Accept",
+            "Value": "*/*"
+          }
+        ]
+      },
+      "rows": "rows=[{'name': 'Cookie', 'value': 'oatmeal'}]"
+    },
+    "expected": {
+      "log": "[INFO] request={\"headers\":[{\"name\":\"X-OpenLinker-Token\",\"value\":\"[redacted]\"},{\"name\":\"Accept\",\"value\":\"*/*\"}]} ok",
+      "pairs": "got {'headers': [['Cookie', '[redacted]'], ['Accept', '*/*']]}",
+      "go": {
+        "headers": [
+          {
+            "Key": "Accept",
+            "Value": "*/*"
+          }
+        ]
+      },
+      "rows": "rows=[{'name': 'Cookie', 'value': 'oatmeal'}]"
+    }
+  },
+  {
+    "name": "schemas that describe headers stay complete",
+    "input": {
+      "schema": {
+        "properties": {
+          "headers": {
+            "type": "object",
+            "properties": {
+              "Authorization": {
+                "type": "string",
+                "description": "Bearer token"
+              },
+              "X-Api-Key": {
+                "$ref": "#/$defs/key"
+              }
+            },
+            "required": [
+              "Authorization"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "openapi": {
+        "headers": {
+          "X-Auth-Token": {
+            "schema": {
+              "type": "string"
+            },
+            "description": "next token"
+          }
+        }
+      },
+      "text": "{\"headers\":{\"Authorization\":{\"type\":\"string\"}}}",
+      "parsed": {
+        "headers": {
+          "Cookie": {
+            "sid": "k1"
+          },
+          "Authorization": {
+            "type": "bearer",
+            "token": "k2"
+          },
+          "Accept": "*/*"
+        }
+      }
+    },
+    "expected": {
+      "schema": {
+        "properties": {
+          "headers": {
+            "type": "object",
+            "properties": {
+              "Authorization": {
+                "type": "string",
+                "description": "Bearer token"
+              },
+              "X-Api-Key": {
+                "$ref": "#/$defs/key"
+              }
+            },
+            "required": [
+              "Authorization"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "openapi": {
+        "headers": {
+          "X-Auth-Token": {
+            "schema": {
+              "type": "string"
+            },
+            "description": "next token"
+          }
+        }
+      },
+      "text": "{\"headers\":{\"Authorization\":{\"type\":\"string\"}}}",
+      "parsed": {
+        "headers": {
+          "Accept": "*/*"
+        }
+      }
+    }
+  },
+  {
+    "name": "column headers and header declarations in reports stay",
+    "input": {
+      "table": "# Report\n{\"headers\":[\"Token\",\"Count\",\"Percentage\"]}",
+      "two": "see {\"headers\":[\"Token\",\"Count\"]}",
+      "mcp": "config {\"headers\":[{\"name\":\"X-API-Key\",\"isSecret\":true}]}",
+      "tuples": "got {'headers': [('Cookie', 'sid=k 1'), ('Accept', '*/*')]}"
+    },
+    "expected": {
+      "table": "# Report\n{\"headers\":[\"Token\",\"Count\",\"Percentage\"]}",
+      "two": "see {\"headers\":[\"Token\",\"Count\"]}",
+      "mcp": "config {\"headers\":[{\"name\":\"X-API-Key\",\"isSecret\":true}]}",
+      "tuples": "got {'headers': [('Cookie', '[redacted]'), ('Accept', '*/*')]}"
+    }
+  },
+  {
+    "name": "union schemas and continuation tokens stay",
+    "input": {
+      "headers": {
+        "type": "object",
+        "properties": {
+          "Authorization": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "X-Api-Key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "Cookie": {
+            "oneOf": [
+              {
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "required": [
+          "Authorization"
+        ]
+      },
+      "page": {
+        "headers": {
+          "X-MS-ContinuationToken": "c1",
+          "Accept": "*/*"
+        }
+      }
+    },
+    "expected": {
+      "headers": {
+        "type": "object",
+        "properties": {
+          "Authorization": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "X-Api-Key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "Cookie": {
+            "oneOf": [
+              {
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "required": [
+          "Authorization"
+        ]
+      },
+      "page": {
+        "headers": {
+          "X-MS-ContinuationToken": "c1",
+          "Accept": "*/*"
+        }
+      }
+    }
   }
 ]

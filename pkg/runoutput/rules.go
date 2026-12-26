@@ -91,7 +91,7 @@ var (
 	ipv6GroupPattern   = regexp.MustCompile(`^[0-9a-fA-F]{1,4}$`)
 	// MCP 服务的凭据头由卖家命名，按名字的结尾识别。
 	credentialName        = regexp.MustCompile(`(?:api-?key|^x-.+-key|(?:access|app|application|auth|client|functions?|integration|license|master|private|secret|service|shared|signing|subscription)-key|auth|authorization|credentials?|password|secret|token)$`)
-	ordinaryHeaderName    = regexp.MustCompile(`^access-control-|(?:^|-)(?:cache|idempotency|surrogate|websocket)-key$|(?:^|-)(?:continuation|cursor|next|page|pagination|sync)-token$`)
+	ordinaryHeaderName    = regexp.MustCompile(`^access-control-|(?:^|-)(?:cache|idempotency|surrogate|websocket)-key$|(?:^|-)continuation-?token$|(?:^|-)(?:cursor|next|page|pagination|sync)-token$`)
 	transportNamesPattern = `(?:` + keyNamesPattern(transportHeaderKeys) +
 		`|(?:http_)?x[-_][\w-]*[-_]key|[\w-]*(?:api[-_]?key|(?:access|app|application|auth|client|functions?|integration|license|master|private|secret|service|shared|signing|subscription)[-_]key|auth|authorization|credentials?|password|secret|token))`
 	transportKeyInRaw  = jsonKeyPattern(transportNamesPattern)
@@ -131,6 +131,14 @@ var (
 		field: regexp.MustCompile(`(?i)([{,][ \t]*)(` + transportNamesPattern + `)(=)`),
 		value: regexp.MustCompile(`^[^,{}\r\n"'\\]+`),
 	}
+	listedEntryPattern = prosePattern{
+		field: regexp.MustCompile(`(?i)((?:["'](?:name|key)\\*["']` + rawSpacePattern + `:|[\[(,]` + rawSpacePattern + `[\[(])` + rawSpacePattern + `\\*["'])(` + transportNamesPattern +
+			`)(\\*["']` + rawSpacePattern + `,` + rawSpacePattern + `(?:\\*["']value\\*["']` + rawSpacePattern + `:` + rawSpacePattern + `)?)`),
+		value: regexp.MustCompile(`(?is)^(?:` + proseQuotedPattern + `)`),
+	}
+	pairEnd              = regexp.MustCompile(`^` + rawSpacePattern + `[\])]`)
+	literalValue         = regexp.MustCompile(`^(?:true|false|null|True|False|None)$`)
+	schemaTypes          = []string{"string", "array", "object", "integer", "number", "boolean", "null"}
 	headerContainerValue = regexp.MustCompile(`(?i)(\\*)["'](?:` + strings.Join(headerContainerKeys, "|") + `)\\*["']` +
 		rawSpacePattern + `(?:=>|:)` + rawSpacePattern + `(?:map\[string\](?:\[\]string|string|interface \{\}|any)|\[\]string|[\w.]+)?`)
 	forwardedAddress     = regexp.MustCompile(`(?i)(?:^|[;,\s])(?:for|by)\s*=\s*\\*"?([^\s;,"'\\]+)`)
@@ -296,7 +304,7 @@ func isRedactedMember(key string, value any, inHeaders bool) bool {
 	name, _ := headerName(key)
 	named, _, cgi := credentialHeader(key)
 	if name == endpointTokenHeader || slices.Contains(internalIdentityKeys, strings.ToLower(key)) || slices.Contains(internalIdentityKeys, name) ||
-		(named && (inHeaders || (cgi && isHeaderValue(value)))) {
+		(named && ((inHeaders && !isSchemaDeclaration(value)) || (cgi && isHeaderValue(value)))) {
 		return true
 	}
 	return (name == remoteAddressKey || slices.Contains(addressKeys, name)) && isSourceAddress(name, value)
@@ -307,6 +315,38 @@ func isRedactedEntry(item any) bool {
 	return ok && isRedactedMember(name, value, true)
 }
 
+func objectFields(value any) map[string]any {
+	object, ok := value.(embeddedObject)
+	if !ok {
+		fields, _ := value.(map[string]any)
+		return fields
+	}
+	fields := make(map[string]any, len(object))
+	for _, member := range object {
+		fields[member.key] = member.value
+	}
+	return fields
+}
+
+func isSchemaDeclaration(value any) bool {
+	fields := objectFields(value)
+	kinds, isUnion := fields["type"].([]any)
+	if !isUnion {
+		kinds = []any{fields["type"]}
+	}
+	_, refers := fields["$ref"].(string)
+	return refers || objectFields(fields["schema"]) != nil || isSchemaList(fields["anyOf"]) || isSchemaList(fields["oneOf"]) || isSchemaList(fields["allOf"]) ||
+		(len(kinds) > 0 && !slices.ContainsFunc(kinds, func(kind any) bool {
+			name, ok := kind.(string)
+			return !ok || !slices.Contains(schemaTypes, name)
+		}))
+}
+
+func isSchemaList(value any) bool {
+	items, _ := value.([]any)
+	return len(items) > 0 && !slices.ContainsFunc(items, func(item any) bool { return !isSchemaDeclaration(item) })
+}
+
 func headerEntry(item any) (string, any, bool) {
 	var fields map[string]any
 	switch typed := item.(type) {
@@ -315,12 +355,10 @@ func headerEntry(item any) (string, any, bool) {
 			return "", nil, false
 		}
 		fields = map[string]any{"name": typed[0], "value": typed[1]}
-	case map[string]any:
-		fields = typed
-	case embeddedObject:
-		fields = make(map[string]any, len(typed))
-		for _, member := range typed {
-			fields[member.key] = member.value
+	default:
+		fields = map[string]any{}
+		for key, field := range objectFields(item) {
+			fields[strings.ToLower(key)] = field
 		}
 	}
 	value, hasValue := fields["value"]
@@ -672,13 +710,15 @@ func maskProse(text string, inHeaders bool, found func(string)) string {
 		return region.text || isQuotedKey(field)
 	}
 	inRegion := inHeaderRegion(headerRegions(text), inMapRegion)
+	text = maskProseValues(text, listedEntryPattern, found, func(field proseField) bool { return inHeaders || inRegion(field) }, isListedValue)
+	inRegion = inHeaderRegion(headerRegions(text), inMapRegion)
 	text = maskProseValues(text, mapEntryPattern, found, func(field proseField) bool { return inHeaders || inRegion(field) }, nil)
 	inRegion = inHeaderRegion(headerRegions(text), inMapRegion)
 	text = maskProseValues(text, platformValueInProse, found, func(field proseField) bool {
 		name, _ := headerName(field.key)
 		_, _, cgi := credentialHeader(field.key)
 		return name == endpointTokenHeader || (cgi && isQuotedKey(field)) || ((inHeaders || inRegion(field)) && isHeaderNotation(field))
-	}, nil)
+	}, func(field proseField) bool { return !isQuotedKey(field) || !literalValue.MatchString(field.value) })
 	text = maskProseValues(text, identityInProse, found, nil, isIdentityValue)
 	return maskProseValues(text, addressValueInProse, found, nil, func(field proseField) bool {
 		name, _ := headerName(field.key)
@@ -707,6 +747,13 @@ func isIdentityValue(field proseField) bool {
 	return quotedOrList.MatchString(field.value) ||
 		!(identityExpression.MatchString(field.value) || strings.HasPrefix(field.after, "(") ||
 			(strings.HasPrefix(field.after, ">") && strings.HasSuffix(field.value, "-")))
+}
+
+func isListedValue(field proseField) bool {
+	if strings.IndexByte("[(,", field.prefix[0]) < 0 {
+		return strings.Contains(field.separator, ":")
+	}
+	return !strings.Contains(field.separator, ":") && pairEnd.MatchString(field.after)
 }
 
 func isNestedKey(field proseField) bool {
