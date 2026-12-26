@@ -104,6 +104,7 @@ type TaskCallbackPayload struct {
 	CreatedAt      string                 `json:"created_at"`
 
 	a2aStreamResponse bool
+	contextHidden     bool
 }
 
 // WebhookPayload is the legacy Agent webhook body.

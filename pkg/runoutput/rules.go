@@ -28,14 +28,25 @@ var (
 	}
 	// 这些名字也可能是业务字段或工作流节点 key，所以只在 headers 容器内剔除。
 	headerContainerKeys = []string{"headers", "request_headers", "requestheaders"}
-	transportHeaderKeys = []string{
-		"x-forwarded-for",
-		"x-real-ip",
+	addressHeaderKeys   = []string{
 		"forwarded",
-		"cf-connecting-ip",
-		"true-client-ip",
+		"x-forwarded-for",
+		"x-original-forwarded-for",
+		"x-real-ip",
 		"x-client-ip",
+		"x-cluster-client-ip",
+		"x-remote-ip",
+		"x-remote-addr",
+		"x-appengine-user-ip",
+		"x-azure-clientip",
 		"x-envoy-external-address",
+		"cf-connecting-ip",
+		"cf-connecting-ipv6",
+		"fastly-client-ip",
+		"fly-client-ip",
+		"true-client-ip",
+	}
+	transportHeaderKeys = slices.Concat(addressHeaderKeys, []string{
 		"authorization",
 		"proxy-authorization",
 		"cookie",
@@ -43,10 +54,8 @@ var (
 		"x-api-key",
 		// Core 把卖家登记的 endpoint_auth_header 放在这个头里发给上游。
 		endpointTokenHeader,
-	}
-	addressKeys = []string{
-		"origin", "forwarded", "x-forwarded-for", "x-real-ip", "cf-connecting-ip", "true-client-ip", "x-client-ip", "x-envoy-external-address",
-	}
+	})
+	addressKeys = slices.Concat([]string{"origin"}, addressHeaderKeys)
 )
 
 const (
@@ -59,7 +68,6 @@ const (
 	maxEmbeddedJSONNesting = 1000
 	redactedText           = "[redacted]"
 	endpointTokenHeader    = "x-openlinker-token"
-	corsHeaderPrefix       = "access-control-"
 	proseSeparatorPattern  = `(?:\\*["']?` + rawSpacePattern + `(?:=>|[:=])|\]` + rawSpacePattern + `=>)` + rawSpacePattern
 	quotedItemPattern      = `"(?:[^"\\]|\\.)*"?`
 	proseQuotedPattern     = `b?` + quotedItemPattern + `|b?'(?:[^'\\]|\\.)*'?|\\+["']` +
@@ -82,9 +90,10 @@ var (
 	addressTailPattern = regexp.MustCompile(`^(?:[0-9a-fA-F:.]*[0-9][0-9a-fA-F:.]*)?$`)
 	ipv6GroupPattern   = regexp.MustCompile(`^[0-9a-fA-F]{1,4}$`)
 	// MCP 服务的凭据头由卖家命名，按名字的结尾识别。
-	credentialName        = regexp.MustCompile(`(?:api-?key|(?:access|auth|secret|subscription)-key|auth|authorization|credentials?|password|secret|token)$`)
+	credentialName        = regexp.MustCompile(`(?:api-?key|^x-.+-key|(?:access|app|application|auth|client|functions?|integration|license|master|private|secret|service|shared|signing|subscription)-key|auth|authorization|credentials?|password|secret|token)$`)
+	ordinaryHeaderName    = regexp.MustCompile(`^access-control-|(?:^|-)(?:cache|idempotency|surrogate|websocket)-key$|(?:^|-)(?:continuation|cursor|next|page|pagination|sync)-token$`)
 	transportNamesPattern = `(?:` + keyNamesPattern(transportHeaderKeys) +
-		`|[\w-]*(?:api[-_]?key|(?:access|auth|secret|subscription)[-_]key|auth|authorization|credentials?|password|secret|token))`
+		`|(?:http_)?x[-_][\w-]*[-_]key|[\w-]*(?:api[-_]?key|(?:access|app|application|auth|client|functions?|integration|license|master|private|secret|service|shared|signing|subscription)[-_]key|auth|authorization|credentials?|password|secret|token))`
 	transportKeyInRaw  = jsonKeyPattern(transportNamesPattern)
 	sourceAddressInRaw = regexp.MustCompile(`(?i)["']` + keyNamesPattern(addressKeys) + `\\*["']` + rawSpacePattern + `:` + rawSpacePattern + `\[?` + rawSpacePattern + `\\*["']([^"'\\]*)`)
 	addressPortPattern = regexp.MustCompile(`^(?:(\d{1,3}(?:\.\d{1,3}){3})|\[([0-9a-fA-F:.]+)\])(?::\d{1,5})?$`)
@@ -155,8 +164,13 @@ func headerName(key string) (string, bool) {
 func credentialHeader(key string) (named, listed, cgi bool) {
 	name, prefixed := headerName(key)
 	listed = slices.Contains(transportHeaderKeys, name)
-	named = listed || (credentialName.MatchString(name) && !strings.HasPrefix(name, corsHeaderPrefix))
+	named = listed || (credentialName.MatchString(name) && !ordinaryHeaderName.MatchString(name))
 	return named, listed, named && prefixed && (listed || key == strings.ToUpper(key))
+}
+
+func isOrdinaryHeader(key string) bool {
+	name, _ := headerName(key)
+	return ordinaryHeaderName.MatchString(name)
 }
 
 func isHeaderValue(value any) bool {
@@ -259,9 +273,11 @@ func redactOutputValue(value any, inHeaders bool) any {
 	case string:
 		return redactEmbeddedJSON(typed, 0, inHeaders)
 	case []any:
-		out := make([]any, len(typed))
-		for i, item := range typed {
-			out[i] = redactOutputValue(item, inHeaders)
+		out := make([]any, 0, len(typed))
+		for _, item := range typed {
+			if !inHeaders || !isRedactedEntry(item) {
+				out = append(out, redactOutputValue(item, inHeaders))
+			}
 		}
 		return out
 	case map[string]any:
@@ -284,6 +300,35 @@ func isRedactedMember(key string, value any, inHeaders bool) bool {
 		return true
 	}
 	return (name == remoteAddressKey || slices.Contains(addressKeys, name)) && isSourceAddress(name, value)
+}
+
+func isRedactedEntry(item any) bool {
+	name, value, ok := headerEntry(item)
+	return ok && isRedactedMember(name, value, true)
+}
+
+func headerEntry(item any) (string, any, bool) {
+	var fields map[string]any
+	switch typed := item.(type) {
+	case []any:
+		if len(typed) != 2 {
+			return "", nil, false
+		}
+		fields = map[string]any{"name": typed[0], "value": typed[1]}
+	case map[string]any:
+		fields = typed
+	case embeddedObject:
+		fields = make(map[string]any, len(typed))
+		for _, member := range typed {
+			fields[member.key] = member.value
+		}
+	}
+	value, hasValue := fields["value"]
+	name, named := fields["name"].(string)
+	if !named {
+		name, named = fields["key"].(string)
+	}
+	return name, value, named && hasValue
 }
 
 func isSourceAddress(name string, value any) bool {
@@ -711,7 +756,7 @@ func maskProseValues(
 		part := func(group int) string { return text[offset+match[2*group] : offset+match[2*group+1]] }
 		start := offset + match[1]
 		field := proseField{start: start, prefix: part(1), key: part(2), separator: part(3)}
-		if !strings.HasPrefix(strings.ToLower(field.key), corsHeaderPrefix) && (inScope == nil || inScope(field)) {
+		if !isOrdinaryHeader(field.key) && (inScope == nil || inScope(field)) {
 			field.value = pattern.valueOf(text, field)
 			field.after = text[start+len(field.value):]
 		}
@@ -850,10 +895,14 @@ func redactEmbeddedValue(value any, depth int, inHeaders bool) (any, bool) {
 		return redacted, redacted != typed
 	case []any:
 		changed := false
-		out := make([]any, len(typed))
-		for i, item := range typed {
+		out := make([]any, 0, len(typed))
+		for _, item := range typed {
+			if inHeaders && isRedactedEntry(item) {
+				changed = true
+				continue
+			}
 			redacted, itemChanged := redactEmbeddedValue(item, depth, inHeaders)
-			out[i] = redacted
+			out = append(out, redacted)
 			changed = changed || itemChanged
 		}
 		return out, changed
@@ -935,6 +984,11 @@ func collectRedactedValues(value any, depth int, inHeaders bool, add func(any)) 
 		}
 	case []any:
 		for _, item := range typed {
+			if inHeaders && isRedactedEntry(item) {
+				_, header, _ := headerEntry(item)
+				collectLeafValues(header, add)
+				continue
+			}
 			collectRedactedValues(item, depth, inHeaders, add)
 		}
 	case string:

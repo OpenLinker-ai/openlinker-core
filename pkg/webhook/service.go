@@ -48,6 +48,8 @@ const (
 	// Event types are open-ended strings; longer ones are not cached.
 	taskCallbackMaxCachedEventTypeLen = 128
 
+	taskCallbackStoreTimeout = 5 * time.Second
+
 	// errorMessageMaxLen 错误信息截断长度。
 	errorMessageMaxLen = 500
 
@@ -886,7 +888,9 @@ func (s *Service) enqueueTaskCallbackDelivery(ctx context.Context, sub db.TaskCa
 	if err != nil {
 		return err
 	}
-	delivery, err := s.queries.CreateTaskCallbackDelivery(ctx, db.CreateTaskCallbackDeliveryParams{
+	storeCtx, cancelStore := context.WithTimeout(context.WithoutCancel(ctx), taskCallbackStoreTimeout)
+	defer cancelStore()
+	delivery, err := s.queries.CreateTaskCallbackDelivery(storeCtx, db.CreateTaskCallbackDeliveryParams{
 		SubscriptionID: sub.ID,
 		RunEventID:     event.ID,
 		Payload:        payloadBytes,
@@ -1221,7 +1225,9 @@ func projectedTaskCallbackPayload(ctx context.Context, q taskCallbackAgentLookup
 		return TaskCallbackPayload{}, err
 	}
 	payload := taskCallbackPayload(sub, event)
+	contextID := taskCallbackContextID(payload)
 	payload.Payload, payload.OutputRedacted = projection.Event(event.Sequence, event.EventType, payload.Payload)
+	payload.contextHidden = taskCallbackContextID(payload) != contextID
 	return payload, nil
 }
 
@@ -1330,6 +1336,9 @@ func taskCallbackMetadataBool(raw []byte, key string) bool {
 }
 
 func taskCallbackContextID(p TaskCallbackPayload) string {
+	if p.contextHidden {
+		return p.RunID
+	}
 	for _, key := range []string{"a2a_context_id", "contextId", "context_id"} {
 		if value, ok := p.Payload[key].(string); ok && strings.TrimSpace(value) != "" {
 			return strings.TrimSpace(value)

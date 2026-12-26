@@ -9,6 +9,7 @@ import (
 	"maps"
 	"reflect"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -153,8 +154,8 @@ func RunRecordProjection(ctx context.Context, queries RunRecordQueries, viewerID
 			streams.add(record.Kind, *record.Sequence, content)
 		}
 	}
-	for _, stream := range streams {
-		produced = append(produced, map[string]any{"text": stream.text()})
+	for _, text := range streams.texts() {
+		produced = append(produced, map[string]any{"text": text})
 	}
 	projection.Output = projection.Output.WithOwnOutput(produced...)
 	projection.deltas = streams.shown(projection.Output)
@@ -240,6 +241,9 @@ func projectRunArtifact(projection RunProjection, artifact RunArtifactResponse) 
 	} {
 		stored, isText := artifact.Content[key].(string)
 		filtered, kept := content[key].(string)
+		if utf8.RuneCountInString(stored) > limit {
+			continue
+		}
 		if hidden := output.HideCutTail(filtered, stored, limit); isText && kept && hidden != filtered {
 			content = maps.Clone(content)
 			content[key] = hidden

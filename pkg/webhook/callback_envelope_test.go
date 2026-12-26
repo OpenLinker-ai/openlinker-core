@@ -41,7 +41,7 @@ func TestCallbackFilteringKeepsProtocolFields(t *testing.T) {
 		metadata := update["metadata"].(map[string]interface{})
 		require.Equal(t, "run.completed", metadata["openlinker_event_type"])
 		require.Equal(t, true, metadata["openlinker_output_redacted"])
-		require.Equal(t, "ctx-[redacted]", update["contextId"])
+		require.Equal(t, run.ID.String(), update["contextId"])
 		status := update["status"].(map[string]interface{})
 		require.Equal(t, "TASK_STATE_COMPLETED", status["state"])
 		message := status["message"].(map[string]interface{})
@@ -101,6 +101,13 @@ func TestStoredA2AContextFollowsTheFilteredBody(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.NotContains(t, string(sent), "usr-1")
+	var envelope struct {
+		StatusUpdate struct {
+			ContextID string `json:"contextId"`
+		} `json:"statusUpdate"`
+	}
+	require.NoError(t, json.Unmarshal(sent, &envelope))
+	require.Equal(t, run.ID.String(), envelope.StatusUpdate.ContextID)
 }
 
 func TestLateCallbacksHideWhatTheFinishedRunHides(t *testing.T) {

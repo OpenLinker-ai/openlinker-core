@@ -192,3 +192,28 @@ func TestEmptiedFragmentStaysEmpty(t *testing.T) {
 	require.Equal(t, map[string]interface{}{"text": ""}, message.Payload)
 	require.Empty(t, message.Content)
 }
+
+func TestLongLinksInOrdinaryOutputAreKept(t *testing.T) {
+	link := "https://files.example/report?signature=" + strings.Repeat("a", maxArtifactFileURILen+100)
+	artifact := projectRunArtifact(RunProjection{Output: runoutput.ForNonCreator("seller-token")}, RunArtifactResponse{
+		Content: map[string]interface{}{"file_uri": link},
+	})
+	require.Equal(t, link, artifact.Content["file_uri"])
+	require.False(t, artifact.OutputRedacted)
+}
+
+func TestReplacedArtifactChunksAreFilteredOnTheirOwn(t *testing.T) {
+	streams := deltaStreams{}
+	chunk := func(text string, appended bool) map[string]any {
+		return map[string]any{"artifact_id": "a1", "append": appended, "parts": []any{map[string]any{"text": text}}}
+	}
+	streams.add(artifactDeltaEvent, 3, chunk("final seller-token", false))
+	streams.add(artifactDeltaEvent, 1, chunk("draft seller-", true))
+	streams.add(artifactDeltaEvent, 2, chunk("token", true))
+	shown := streams.shown(runoutput.ForNonCreator("seller-token"))
+	at := func(sequence int32) string {
+		return shown[deltaSlot{kind: artifactDeltaEvent, sequence: sequence, key: "parts", part: 0}]
+	}
+	require.Equal(t, "draft [redacted]", at(1)+at(2))
+	require.Equal(t, "final [redacted]", at(3))
+}
