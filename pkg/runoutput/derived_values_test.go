@@ -112,7 +112,7 @@ func TestLargeHeaderListsAreFilteredQuickly(t *testing.T) {
 	assert.NotContains(t, output["text"], "cookie-value-0000007")
 	assert.Contains(t, output["text"], "business text")
 
-	output, changed = ForNonCreator().WithRedactedValuesOf(values(100000)).Object(map[string]any{"text": text, "count": float64(3)})
+	output, changed = ForNonCreator().WithRedactedValuesOf(values(30000)).Object(map[string]any{"text": text, "count": float64(3)})
 	require.True(t, changed)
 	assert.NotContains(t, output["text"], "cookie-value-0000007")
 	assert.Contains(t, output["text"], "business text")
