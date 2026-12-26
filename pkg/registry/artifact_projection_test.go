@@ -96,6 +96,8 @@ func TestProxyErrorsAreCutOnlyWhereTheNodeCutsThem(t *testing.T) {
 		run = projectProxyRun(projection, ProxyRunResponse{ErrorMessage: strings.Repeat("x", limit-10) + " seller-to"})
 		require.NotContains(t, run.ErrorMessage, "seller", limit)
 	}
+	run = projectProxyRun(projection, ProxyRunResponse{ErrorMessage: "local agent endpoint returned non-JSON: " + strings.Repeat("x", 290) + " seller-to"})
+	require.NotContains(t, run.ErrorMessage, "seller")
 	run = projectProxyRun(projection, ProxyRunResponse{ErrorCode: strings.Repeat("E", 70) + " seller-to"})
 	require.NotContains(t, run.ErrorCode, "seller")
 }

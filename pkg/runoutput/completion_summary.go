@@ -58,7 +58,6 @@ func ProjectCompletionSummary(viewerID uuid.UUID, stored string, source *Complet
 	if !projection.Active() {
 		return stored, false
 	}
-	projection = projection.WithOwnOutput(storedText)
 	var output map[string]any
 	if json.Unmarshal(source.Output, &output) == nil && output != nil {
 		projection = projection.WithOwnOutput(output)
@@ -68,6 +67,7 @@ func ProjectCompletionSummary(viewerID uuid.UUID, stored string, source *Complet
 		}
 		return projection.Text(stored)
 	}
+	projection = projection.WithOwnOutput(storedText)
 	filtered, _ := projection.Text(stored)
 	filtered = projection.HideCutTail(filtered, stored, maxCompletionSummaryLength)
 	return filtered, filtered != stored

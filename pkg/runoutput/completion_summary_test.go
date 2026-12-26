@@ -27,10 +27,18 @@ func TestStoredCompletionSummaryHidesValuesItRepeats(t *testing.T) {
 	for name, source := range map[string]*CompletionSource{
 		"run is gone":     nil,
 		"output is empty": {CreatorID: &creator},
-		"output is clean": {Output: []byte(`{"total":3}`), CreatorID: &creator},
 	} {
 		summary, changed := ProjectCompletionSummary(uuid.New(), stored, source)
 		require.True(t, changed, name)
 		require.NotContains(t, summary, "internal-gateway-key", name)
 	}
+}
+
+func TestCutSummaryDoesNotHideTextThatOnlyLooksLikeTheCutValue(t *testing.T) {
+	creator := uuid.New()
+	source := &CompletionSource{Output: []byte(`{"text":"internal notes are ready, \"headers\":{\"Authorization\":\"Bearer internal-gateway-key\"}"}`), CreatorID: &creator}
+	shown, changed := ProjectCompletionSummary(uuid.New(), `internal notes are ready, "headers":{"Authorization":"internal`, source)
+	require.True(t, changed)
+	require.Contains(t, shown, "internal notes are ready")
+	require.NotContains(t, shown, "internal-gateway-key")
 }

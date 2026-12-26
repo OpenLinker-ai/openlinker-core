@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
@@ -60,11 +61,14 @@ func projectProxyRun(projection runoutput.Projection, resp ProxyRunResponse) Pro
 
 func cutAtLimits(projection runoutput.Projection, project func(string) (string, bool), stored string, limits ...int) (string, bool) {
 	filtered, _ := project(stored)
-	characters := utf8.RuneCountInString(stored)
-	if slices.ContainsFunc(limits, func(limit int) bool {
-		return characters == limit || (len(stored) <= limit && len(stored) > limit-utf8.UTFMax)
-	}) {
-		filtered = projection.HideCutTail(filtered, stored, characters)
+	_, body, _ := strings.Cut(stored, ": ")
+	for _, text := range []string{stored, body} {
+		if slices.ContainsFunc(limits, func(limit int) bool {
+			return utf8.RuneCountInString(text) == limit || (len(text) <= limit && len(text) > limit-utf8.UTFMax)
+		}) {
+			filtered = projection.HideCutTail(filtered, stored, 0)
+			break
+		}
 	}
 	return filtered, filtered != stored
 }
