@@ -36,6 +36,11 @@ func runMigrateCommandProcess(t *testing.T, databaseURL string, args ...string) 
 	if err != nil {
 		t.Fatal(err)
 	}
+	return runMigrateCommandIn(t, databaseURL, migrations, args...)
+}
+
+func runMigrateCommandIn(t *testing.T, databaseURL, migrations string, args ...string) (string, string, int) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	command := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestMigrateCommandHelperProcess$")
@@ -46,7 +51,7 @@ func runMigrateCommandProcess(t *testing.T, databaseURL string, args ...string) 
 	)
 	var stdout, stderr bytes.Buffer
 	command.Stdout, command.Stderr = &stdout, &stderr
-	err = command.Run()
+	err := command.Run()
 	code := 0
 	var exit *exec.ExitError
 	if errors.As(err, &exit) {

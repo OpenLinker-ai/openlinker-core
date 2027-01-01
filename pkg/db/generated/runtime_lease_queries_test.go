@@ -423,6 +423,7 @@ func TestLockNextClaimableRuntimeRunForAgentCarriesBrowserOwnershipFence(t *test
 		&mode, "pending", int32(0), int32(20), int32(0), int32(3),
 		(*time.Time)(nil), &dispatchDeadline, &runDeadline, int64(0), now, now,
 	}}}
+	excluded := uuid.New()
 	row, err := New(dbtx).LockNextClaimableRuntimeRunForAgent(
 		context.Background(),
 		LockNextClaimableRuntimeRunForAgentParams{
@@ -431,12 +432,16 @@ func TestLockNextClaimableRuntimeRunForAgentCarriesBrowserOwnershipFence(t *test
 			FullBrowserInteraction:  true,
 			SkillPackageProviders:   []string{"codex"},
 			MCPBindings:             true,
+			CollabCallers:           true,
+			InteractionFeatures:     []string{"interaction.v1"},
+			DelegationRoles:         []string{"child"},
+			FreshExcludedRuns:       []uuid.UUID{excluded},
 		},
 	)
 	if err != nil || row.ID != runID {
 		t.Fatalf("LockNextClaimableRuntimeRunForAgent = %#v, %v", row, err)
 	}
-	if !reflect.DeepEqual(dbtx.queryRowArgs, []any{agentID, true, true, []string{"codex"}, true}) {
+	if !reflect.DeepEqual(dbtx.queryRowArgs, []any{agentID, true, true, []string{"codex"}, true, true, []string{"interaction.v1"}, []string{"child"}, []uuid.UUID{excluded}}) {
 		t.Fatalf("claim args = %#v", dbtx.queryRowArgs)
 	}
 	for _, guard := range []string{
@@ -447,6 +452,8 @@ func TestLockNextClaimableRuntimeRunForAgentCarriesBrowserOwnershipFence(t *test
 		"WHEN $3::boolean THEN 'full'",
 		"a.visibility = 'private'",
 		"a.creator_id = r.user_id",
+		"delegation_role}' = ANY(COALESCE($8::text[], '{}'::text[]))",
+		"NOT (r.id=ANY(COALESCE($9::uuid[], ARRAY[]::uuid[])))",
 	} {
 		if !strings.Contains(dbtx.queryRowSQL, guard) {
 			t.Fatalf("Browser claim is missing %q:\\n%s", guard, dbtx.queryRowSQL)

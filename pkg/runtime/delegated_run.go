@@ -102,6 +102,9 @@ WHERE d.parent_run_id = $1 AND d.caller_agent_id = $2 AND d.child_run_id = $3
 	if err = ValidateRuntimePayload(result.RunSummary); err != nil {
 		return DelegatedRunView{}, err
 	}
+	if err = s.guardDelegatedRead(ctx, tx, capability, parentUserID, request.RunID, uuid.Nil, &result); err != nil {
+		return DelegatedRunView{}, delegationGuardError(err)
+	}
 	if err = tx.Commit(ctx); err != nil {
 		return DelegatedRunView{}, runtimeDatabaseUnavailable(err)
 	}

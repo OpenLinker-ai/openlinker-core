@@ -55,7 +55,7 @@ func StartA2AGRPCServer(rootCtx context.Context, cfg *config.Config, services *S
 	if err != nil {
 		return nil, fmt.Errorf("listen a2a grpc %s: %w", addr, err)
 	}
-	server := grpc.NewServer()
+	server := grpc.NewServer(grpc.UnaryInterceptor(services.admitUnary), grpc.StreamInterceptor(services.admitStream))
 	a2aServer := a2a.NewGRPCServer(
 		services.A2A,
 		services.AgentMarket,

@@ -4,6 +4,7 @@
 DO $$
 DECLARE
     public_tables BIGINT;
+    public_columns BIGINT;
     public_constraints BIGINT;
     public_indexes BIGINT;
     public_triggers BIGINT;
@@ -13,8 +14,19 @@ BEGIN
     FROM pg_catalog.pg_tables
     WHERE schemaname = 'public'
       AND tablename NOT IN ('schema_migrations', 'schema_migrations_cloud');
-    IF public_tables <> 106 THEN
-        RAISE EXCEPTION 'Core initializer table count is %, expected 106', public_tables;
+    IF public_tables <> 290 THEN
+        RAISE EXCEPTION 'Core initializer table count is %, expected 290', public_tables;
+    END IF;
+
+    SELECT count(*) INTO public_columns
+    FROM pg_catalog.pg_attribute a
+    JOIN pg_catalog.pg_class r ON r.oid = a.attrelid
+    WHERE r.relnamespace = 'public'::regnamespace
+      AND r.relkind IN ('r', 'p')
+      AND r.relname NOT IN ('schema_migrations', 'schema_migrations_cloud')
+      AND a.attnum > 0 AND NOT a.attisdropped;
+    IF public_columns <> 3098 THEN
+        RAISE EXCEPTION 'Core initializer column count is %, expected 3098', public_columns;
     END IF;
 
     SELECT count(*) INTO public_constraints
@@ -23,16 +35,16 @@ BEGIN
     JOIN pg_catalog.pg_namespace n ON n.oid = r.relnamespace
     WHERE n.nspname = 'public'
       AND r.relname NOT IN ('schema_migrations', 'schema_migrations_cloud');
-    IF public_constraints <> 829 THEN
-        RAISE EXCEPTION 'Core initializer constraint count is %, expected 829', public_constraints;
+    IF public_constraints <> 2561 THEN
+        RAISE EXCEPTION 'Core initializer constraint count is %, expected 2561', public_constraints;
     END IF;
 
     SELECT count(*) INTO public_indexes
     FROM pg_catalog.pg_indexes
     WHERE schemaname = 'public'
       AND tablename NOT IN ('schema_migrations', 'schema_migrations_cloud');
-    IF public_indexes <> 339 THEN
-        RAISE EXCEPTION 'Core initializer index count is %, expected 339', public_indexes;
+    IF public_indexes <> 1012 THEN
+        RAISE EXCEPTION 'Core initializer index count is %, expected 1012', public_indexes;
     END IF;
 
     SELECT count(*) INTO public_triggers
@@ -42,16 +54,61 @@ BEGIN
     WHERE n.nspname = 'public'
       AND c.relname NOT IN ('schema_migrations', 'schema_migrations_cloud')
       AND NOT t.tgisinternal;
-    IF public_triggers <> 86 THEN
-        RAISE EXCEPTION 'Core initializer trigger count is %, expected 86', public_triggers;
+    IF public_triggers <> 267 THEN
+        RAISE EXCEPTION 'Core initializer trigger count is %, expected 267', public_triggers;
+    END IF;
+
+    IF EXISTS (
+        SELECT 1
+        FROM pg_catalog.pg_trigger t
+        JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid
+        WHERE c.relnamespace = 'public'::regnamespace
+          AND t.tgenabled <> 'O'
+    ) THEN
+        RAISE EXCEPTION 'Core initializer has a disabled or nonstandard trigger';
     END IF;
 
     SELECT count(*) INTO public_functions
     FROM pg_catalog.pg_proc p
     JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
     WHERE n.nspname = 'public';
-    IF public_functions <> 80 THEN
-        RAISE EXCEPTION 'Core initializer function count is %, expected 80', public_functions;
+    IF public_functions <> 199 THEN
+        RAISE EXCEPTION 'Core initializer function count is %, expected 199', public_functions;
+    END IF;
+
+    IF EXISTS (
+        SELECT FROM unnest(ARRAY[
+        'work_next_admin_changes', 'work_next_control', 'work_next_instances', 'work_next_members', 'work_next_metric_events', 'work_next_metric_windows', 'work_next_operations', 'work_next_policies', 'work_next_previews',
+        'runtime_artifact_corrections', 'runtime_artifact_parts', 'runtime_artifact_publications', 'runtime_artifact_sources',
+        'interaction_receipt_control', 'interaction_receipts',
+        'work_desk_changes', 'work_desk_occurrences', 'work_desk_page_sessions', 'work_desk_pages', 'work_desk_preferences', 'work_desk_refs',
+        'work_next_notices', 'work_next_reminders', 'work_preference_policy',
+        'work_handover_fences',
+        'work_check_connections', 'work_check_groups', 'work_check_links', 'work_check_observations', 'work_check_policies', 'work_check_previews', 'work_check_receipts', 'work_check_targets', 'work_connection_grants', 'work_target_contacts',
+        'work_dispatch_permits', 'work_regression_budgets', 'work_regression_custody', 'work_regression_manifests', 'work_regression_runs',
+        'work_delivery_attestations', 'work_proof_dependencies', 'work_proof_guards', 'work_proof_losses', 'work_proof_sources', 'work_protected_assemblies', 'work_required_ballots', 'work_required_eligibilities', 'work_required_items', 'work_required_previews',
+        'work_share_applications', 'work_share_invitations', 'work_share_previews', 'work_share_recipients', 'work_share_snapshots', 'work_source_declarations', 'work_source_policy', 'work_source_rights',
+        'runtime_native_bindings', 'work_fixed_audiences', 'work_session_executions', 'work_session_previews', 'work_session_proposal_scopes', 'work_session_scopes',
+        'work_input_claims', 'work_input_ranges', 'work_material_uses', 'work_proposal_chunks', 'work_proposal_files', 'work_proposal_uploads',
+        'work_review_anchors', 'work_review_mappings',
+        'login_revocations', 'web_login_handoffs', 'web_login_instances',
+        'work_delivery_queue', 'work_device_authority', 'work_device_intents', 'work_device_subscriptions',
+        'runtime_delegation_approved_slots', 'runtime_delegation_authorizations', 'runtime_delegation_operations', 'runtime_delegation_pilots', 'runtime_delegation_policy', 'runtime_delegation_targets',
+        'runtime_delegation_batches', 'runtime_delegation_capacity', 'runtime_delegation_events', 'runtime_delegation_joins', 'runtime_delegation_queue', 'runtime_delegation_slots', 'runtime_delegation_waiters'
+        ]::text[]) AS required(name)
+        WHERE NOT EXISTS (SELECT FROM pg_catalog.pg_tables WHERE schemaname='public' AND tablename=required.name)
+    ) THEN
+        RAISE EXCEPTION 'Core initializer is missing a registered collaboration relation';
+    END IF;
+
+    IF (SELECT count(*) FROM public.work_next_control WHERE singleton) <> 1
+       OR (SELECT array_agg(feature::text ORDER BY feature COLLATE "C") FROM public.work_next_policies)
+          IS DISTINCT FROM ARRAY['annotations','desk','fresh_sessions','handover','proposal_files','push','regression','required_checks','snapshots','tracking']
+       OR (SELECT count(*) FROM public.interaction_receipt_control c
+           JOIN public.work_mode m USING(deployment) WHERE c.singleton AND m.singleton) <> 1
+       OR (SELECT count(*) FROM public.work_preference_policy WHERE singleton) <> 1
+       OR (SELECT count(*) FROM public.work_source_policy WHERE singleton) <> 1 THEN
+        RAISE EXCEPTION 'Core initializer collaboration seed contract is incomplete';
     END IF;
 
     IF (SELECT count(*) FROM skills WHERE id IN (
@@ -81,17 +138,29 @@ BEGIN
         RAISE EXCEPTION 'Core singleton initialization is incomplete';
     END IF;
 
-    IF (SELECT count(*) FROM runtime_schema_contracts) <> 13
+    IF (SELECT count(*) FROM runtime_schema_contracts) <> 15
        OR (SELECT count(*) FROM runtime_schema_contracts WHERE is_current) <> 1
        OR NOT EXISTS (
             SELECT 1 FROM runtime_schema_contracts
-            WHERE schema_version = 100
-              AND migration_name = '100_runtime_mtls_transition'
+            WHERE schema_version = 112
+              AND migration_name = '112_interaction_requests'
               AND runtime_contract_id = 'openlinker.runtime.v2'
               AND runtime_contract_digest = '4be9b2fe09eeedf0e37119075134064be88f93b301c502cdfa21a6cb978c6481'
               AND is_current
        ) THEN
         RAISE EXCEPTION 'Core Runtime schema contract initialization is inconsistent';
+    END IF;
+
+    IF (SELECT count(*) FROM public.runtime_schema_contracts
+        WHERE (schema_version, migration_name) IN (
+            (95, '095_runtime_node_upgrade'),
+            (99, '099_runtime_node_upgrade_features'),
+            (100, '100_runtime_mtls_transition'),
+            (110, '110_agent_collaboration')
+        ) AND NOT is_current AND runtime_contract_id = 'openlinker.runtime.v2'
+          AND runtime_contract_digest = '4be9b2fe09eeedf0e37119075134064be88f93b301c502cdfa21a6cb978c6481'
+    ) <> 4 THEN
+        RAISE EXCEPTION 'Core historical Runtime contracts are inconsistent';
     END IF;
 
     IF (SELECT count(*) FROM runtime_wire_contracts) <> 5
@@ -375,6 +444,73 @@ BEGIN
           AND NOT trigger_row.tgisinternal
        ) THEN
         RAISE EXCEPTION 'Core initializer is missing the notification mirror of availability alerts';
+    END IF;
+
+    IF to_regclass('public.work_accounts') IS NULL
+       OR to_regclass('public.work_items') IS NULL
+       OR to_regclass('public.work_reviews') IS NULL
+       OR to_regclass('public.work_decisions') IS NULL
+       OR to_regclass('public.work_operations') IS NULL
+       OR to_regclass('public.work_run_origins') IS NULL
+       OR to_regclass('public.collaboration_grants') IS NULL
+       OR to_regclass('public.run_authorization_basis') IS NULL
+       OR to_regclass('public.interaction_requests') IS NULL
+       OR to_regclass('public.work_sessions') IS NULL
+       OR to_regclass('public.work_flows') IS NULL
+       OR to_regclass('public.work_parts') IS NULL
+       OR to_regclass('public.work_plans') IS NULL
+       OR to_regclass('public.work_metric_publications') IS NULL
+       OR to_regclass('public.work_metric_waits') IS NULL
+       OR (SELECT count(*) FROM public.work_file_limits WHERE singleton) <> 1
+       OR (SELECT count(*) FROM public.work_inbox_state WHERE singleton AND pilot_generation > 0) <> 1
+       OR NOT EXISTS (
+            SELECT 1 FROM pg_catalog.pg_attribute
+            WHERE attrelid='public.work_file_chunks'::regclass
+              AND attname='content' AND attstorage='e' AND NOT attisdropped
+       )
+       OR (SELECT count(*) FROM public.work_mode WHERE singleton) <> 1 THEN
+        RAISE EXCEPTION 'Core collaboration data or operating mode is missing';
+    END IF;
+
+    IF EXISTS (
+        SELECT 1
+        FROM (VALUES
+            ('users', 'work_sync_user'),
+            ('work_mode', 'work_mode_guard'),
+            ('work_accounts', 'work_guard_account'),
+            ('work_items', 'work_check_item'),
+            ('work_decisions', 'work_check_decision'),
+            ('runs', 'record_openlinker_run_creation'),
+            ('runtime_agent_execution_profiles', 'close_browser_agent_origins'),
+            ('run_authorization_basis', 'guard_run_authorization_basis'),
+            ('run_attempts', 'enforce_collaboration_claim'),
+            ('runs', 'interaction_run_guard'),
+            ('run_attempts', 'interaction_attempt_guard'),
+            ('run_mcp_tool_calls', 'interaction_mcp_guard'),
+            ('work_sessions', 'work_session_reserve'),
+            ('run_interaction_policies', 'work_session_interaction_guard'),
+            ('work_accounts', 'work_session_account_end'),
+            ('a2a_context_mappings', 'work_session_root_guard'),
+            ('work_launches', 'work_guard_launch'),
+            ('work_invalidations', 'work_flow_account_end'),
+            ('run_deliveries', 'work_private_delivery'),
+            ('webhook_deliveries', 'work_private_webhook'),
+            ('run_effect_outbox', 'work_private_effect'),
+            ('part_links', 'part_check_link'),
+            ('work_file_chunks', 'work_guard_file_chunk'),
+            ('users', 'work_plan_retire_account'),
+            ('work_mode', 'work_metric_pilot_list'),
+            ('work_accounts', 'work_metric_pilot_exception'),
+            ('work_items', 'work_metric_clear')
+        ) AS guard(table_name, trigger_name)
+        WHERE NOT EXISTS (
+            SELECT 1
+            FROM pg_catalog.pg_trigger t
+            WHERE t.tgrelid = to_regclass('public.' || guard.table_name)
+              AND t.tgname = guard.trigger_name AND t.tgenabled = 'O' AND NOT t.tgisinternal
+        )
+    ) THEN
+        RAISE EXCEPTION 'Core collaboration guard is missing or disabled';
     END IF;
 
     IF NOT EXISTS (

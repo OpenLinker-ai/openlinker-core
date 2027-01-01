@@ -100,7 +100,6 @@ func (s *Service) SetUserProvisioner(provisioner UserProvisioner) {
 //  1. email 已存在 -> Conflict
 //  2. bcrypt(cost=12) 哈希密码
 //  3. 事务内 CreateUser，并执行可选 UserProvisioner
-//  4. 签 JWT 返回
 func (s *Service) Register(ctx context.Context, req *RegisterRequest) (*AuthResponse, error) {
 	email := authutil.NormalizeEmail(req.Email)
 
@@ -132,7 +131,10 @@ func (s *Service) Register(ctx context.Context, req *RegisterRequest) (*AuthResp
 		return nil, httpx.Internal("创建用户失败")
 	}
 
-	return s.respondWithToken(&user)
+	if req.RegisterOnly {
+		return &AuthResponse{UserID: user.ID.String(), Email: user.Email, DisplayName: user.DisplayName}, nil
+	}
+	return s.respondWithLogin(ctx, &user)
 }
 
 // Login 邮箱 + 密码登录。
@@ -159,11 +161,17 @@ func (s *Service) Login(ctx context.Context, req *LoginRequest) (*AuthResponse, 
 		return nil, httpx.Unauthorized("邮箱或密码错误")
 	}
 
-	return s.respondWithToken(&user)
+	return s.respondWithLogin(ctx, &user)
 }
 
 // RefreshToken issues a fresh JWT for the currently authenticated user.
 func (s *Service) RefreshToken(ctx context.Context, userID uuid.UUID) (*AuthResponse, error) {
+	if p, ok := ctx.Value(refreshContextKey{}).(*AuthPrincipal); ok {
+		if !p.WebSession() || p.UserID != userID {
+			return nil, httpx.Unauthorized("")
+		}
+		return s.refreshWebLogin(ctx, p)
+	}
 	return s.refreshTokenWithQueries(ctx, s.queries, userID)
 }
 
@@ -295,10 +303,16 @@ WHERE expires_at < NOW() - INTERVAL '1 hour'
 	if s.oauthCodeStorageMode == OAuthCodeStorageModeLegacyJWT {
 		storedJWT = &resp.JWT
 	}
-	_, err = s.pool.Exec(ctx, `
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `
 INSERT INTO oauth_login_codes (code_hash, user_id, jwt, expires_at)
-VALUES ($1, $2, $3, $4)
-`, codeHash, userID, storedJWT, time.Now().UTC().Add(oauthCodeTTL))
+VALUES ($1, $2, $3, clock_timestamp()+$4::bigint*interval '1 second')
+`, codeHash, userID, storedJWT, int64(oauthCodeTTL/time.Second))
+		if err != nil {
+			return err
+		}
+		return s.BindWebHandoff(ctx, tx, codeHash, resp)
+	})
 	if err != nil {
 		log.Error().Err(err).Str("user_id", userID.String()).Msg("auth.IssueOAuthCode: insert")
 		return "", httpx.Internal("创建 OAuth 登录 code 失败")
@@ -327,7 +341,7 @@ SELECT user_id, jwt
 FROM oauth_login_codes
 WHERE code_hash = $1
   AND consumed_at IS NULL
-  AND expires_at > NOW()
+  AND expires_at > clock_timestamp()
 FOR UPDATE
 `, hashOAuthCode(code)).Scan(&userID, &storedJWT)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -369,20 +383,22 @@ FOR UPDATE
 		}
 	}
 
+	if err := s.CompleteWebLogin(ctx, tx, response, hashOAuthCode(code)); err != nil {
+		return nil, err
+	}
 	tag, err := tx.Exec(ctx, `
 UPDATE oauth_login_codes
-SET consumed_at = NOW()
+SET consumed_at = clock_timestamp()
 WHERE code_hash = $1
   AND consumed_at IS NULL
-  AND expires_at > NOW()
+  AND expires_at > clock_timestamp()
 `, hashOAuthCode(code))
 	if err != nil {
 		log.Error().Err(err).Msg("auth.ExchangeOAuthCode: consume")
 		return nil, httpx.Internal("交换 OAuth code 失败")
 	}
 	if tag.RowsAffected() != 1 {
-		log.Error().Int64("rows_affected", tag.RowsAffected()).Msg("auth.ExchangeOAuthCode: consume invariant")
-		return nil, httpx.Internal("交换 OAuth code 失败")
+		return nil, httpx.Unauthorized("OAuth code 无效或已过期")
 	}
 	if err := tx.Commit(ctx); err != nil {
 		log.Error().Err(err).Msg("auth.ExchangeOAuthCode: commit")

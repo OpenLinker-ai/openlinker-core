@@ -57,6 +57,8 @@ func TestAgentRuntimeProxyMiddlewareDerivesCreatorAndSlug(t *testing.T) {
 		require.Equal(t, agentID, c.Get(a2aTargetAgentIDContextKey))
 		require.Equal(t, creatorID.String(), httpx.UserIDFrom(c))
 		require.Equal(t, auth.AuthMethodJWT, httpx.AuthMethodFrom(c))
+		require.Equal(t, auth.SourceRuntimeProxy, auth.PrincipalFrom(c).Source)
+		require.False(t, auth.PrincipalFrom(c).WebSession())
 		target, ok := agentRuntimeProxyTargetFromContext(c.Request().Context())
 		require.True(t, ok)
 		require.Equal(t, "private", target.Visibility)
@@ -142,11 +144,11 @@ func TestRuntimeProxyTargetPreservesPrivateAgentExecutionWithoutPublicLookup(t *
 	}
 	ctx := context.WithValue(context.Background(), agentRuntimeProxyTargetContextKey{}, target)
 
-	resolved, err := (&Service{}).resolveProtocolAgent(ctx, ownerID, target.Slug)
+	resolved, err := (&Service{}).resolveProtocolAgent(ctx, ownerID, target.Slug, "")
 	require.NoError(t, err)
 	require.Equal(t, target, resolved)
 
-	_, err = (&Service{}).resolveProtocolAgent(ctx, uuid.New(), target.Slug)
+	_, err = (&Service{}).resolveProtocolAgent(ctx, uuid.New(), target.Slug, "")
 	require.Error(t, err)
 }
 

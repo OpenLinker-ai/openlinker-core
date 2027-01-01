@@ -342,14 +342,17 @@ func (s *Service) UpdateWorkflow(ctx context.Context, userID, workflowID uuid.UU
 	}
 	var written workflowVersionDefinition
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		var owner uuid.UUID
+		var owner, currentID uuid.UUID
 		var status string
 		var current int32
 		if err := tx.QueryRow(ctx, `
-			SELECT w.user_id, w.status, v.version
-			FROM workflows w JOIN workflow_versions v ON v.id = w.current_version_id
-			WHERE w.id = $1 FOR UPDATE OF w
-		`, workflowID).Scan(&owner, &status, &current); err != nil {
+			SELECT user_id, status, current_version_id FROM workflows WHERE id = $1 FOR UPDATE
+		`, workflowID).Scan(&owner, &status, &currentID); err != nil {
+			return err
+		}
+		if err := tx.QueryRow(ctx, `
+			SELECT version FROM workflow_versions WHERE id = $1
+		`, currentID).Scan(&current); err != nil {
 			return err
 		}
 		if owner != userID {

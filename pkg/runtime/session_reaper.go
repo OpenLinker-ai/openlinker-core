@@ -205,6 +205,12 @@ func (r *RuntimeSessionReaper) reapExpiredLeaseSessions(ctx context.Context, lim
 			}
 			continue
 		}
+		if candidate.Status == "draining" && candidate.Inflight > 0 {
+			if scheduleErr := r.leases.ScheduleCheck(ctx, runtimeSessionID, r.heartbeatTTL); scheduleErr != nil {
+				errs = append(errs, scheduleErr)
+			}
+			continue
+		}
 		remaining := candidate.HeartbeatAt.Add(r.heartbeatTTL).Sub(databaseNow)
 		if remaining >= 0 {
 			if scheduleErr := r.leases.ScheduleCheck(ctx, runtimeSessionID, remaining+time.Millisecond); scheduleErr != nil {
@@ -258,6 +264,7 @@ func (r *RuntimeSessionReaper) reapCandidate(ctx context.Context, candidate db.R
 			return err
 		}
 		if (current.Status != "active" && current.Status != "draining") ||
+			current.Status == "draining" && current.Inflight > 0 ||
 			!current.HeartbeatAt.Equal(candidate.HeartbeatAt) ||
 			current.AttachedCoreInstanceID == nil || *current.AttachedCoreInstanceID == uuid.Nil {
 			return errRuntimeSessionReapSkipped

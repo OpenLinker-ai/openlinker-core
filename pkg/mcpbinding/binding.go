@@ -74,6 +74,10 @@ func configDigest(secret string, target uuid.UUID, config []byte) string {
 // invalidates the grant until the owner explicitly saves it again. The stable Core
 // master secret prevents the public digest from becoming an offline credential oracle.
 func Resolve(ctx context.Context, q DB, owner, target uuid.UUID, secret string) (Tool, error) {
+	return resolve(ctx, q, owner, target, secret, " FOR SHARE OF a")
+}
+
+func resolve(ctx context.Context, q DB, owner, target uuid.UUID, secret, lock string) (Tool, error) {
 	if strings.TrimSpace(secret) == "" {
 		return Tool{}, httpx.ServiceUnavailable("MCP authorization key is unavailable")
 	}
@@ -83,7 +87,7 @@ func Resolve(ctx context.Context, q DB, owner, target uuid.UUID, secret string) 
  `+configSQL+`
  FROM agents a LEFT JOIN agent_capabilities c ON c.agent_id=a.id LEFT JOIN agent_call_policies p ON p.agent_id=a.id
  WHERE a.id=$1 AND a.connection_mode='mcp_server' AND a.lifecycle_status='active'
- AND (a.creator_id=$2 OR (a.visibility IN ('public','unlisted') AND COALESCE(p.callable_by,'public')='public')) FOR SHARE OF a`, target, owner).Scan(&t.Title, &t.Description, &t.ToolName, &t.InputSchema, &config)
+ AND (a.creator_id=$2 OR (a.visibility IN ('public','unlisted') AND COALESCE(p.callable_by,'public')='public'))`+lock, target, owner).Scan(&t.Title, &t.Description, &t.ToolName, &t.InputSchema, &config)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return t, denied()
 	}
@@ -121,18 +125,30 @@ func ReferenceFrom(value any) (*Reference, error) {
 // Authorize is called both before admission and under the parent's active
 // Attempt locks. A removed/replaced grant cannot be revived by an old snapshot.
 func Authorize(ctx context.Context, q DB, parentRun, parentAgent, target uuid.UUID, ref Reference, secret string) error {
+	return authorize(ctx, q, parentRun, parentAgent, target, ref, secret, true)
+}
+
+func AuthorizeSnapshot(ctx context.Context, tx pgx.Tx, parentRun, parentAgent, target uuid.UUID, ref Reference, secret string) error {
+	return authorize(ctx, tx, parentRun, parentAgent, target, ref, secret, false)
+}
+
+func authorize(ctx context.Context, q DB, parentRun, parentAgent, target uuid.UUID, ref Reference, secret string, lock bool) error {
+	var bindingLock, agentLock string
+	if lock {
+		bindingLock, agentLock = " FOR SHARE OF b,a", " FOR SHARE OF a"
+	}
 	var owner uuid.UUID
 	err := q.QueryRow(ctx, `SELECT s.owner_user_id FROM run_mcp_binding_snapshots s
  JOIN agent_mcp_bindings b ON b.binding_id=s.binding_id AND b.agent_id=s.agent_id AND b.target_agent_id=s.target_agent_id AND b.digest=s.digest AND b.owner_user_id=s.owner_user_id
  JOIN agents a ON a.id=b.agent_id AND a.creator_id=b.owner_user_id
- WHERE s.run_id=$1 AND s.agent_id=$2 AND s.target_agent_id=$3 AND s.binding_id=$4 AND s.digest=$5 FOR SHARE OF b,a`, parentRun, parentAgent, target, ref.BindingID, ref.Digest).Scan(&owner)
+ WHERE s.run_id=$1 AND s.agent_id=$2 AND s.target_agent_id=$3 AND s.binding_id=$4 AND s.digest=$5`+bindingLock, parentRun, parentAgent, target, ref.BindingID, ref.Digest).Scan(&owner)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return denied()
 	}
 	if err != nil {
 		return err
 	}
-	t, err := Resolve(ctx, q, owner, target, secret)
+	t, err := resolve(ctx, q, owner, target, secret, agentLock)
 	if err != nil {
 		return err
 	}

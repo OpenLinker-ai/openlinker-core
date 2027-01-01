@@ -8,15 +8,17 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/OpenLinker-ai/openlinker-core/pkg/agentgrant"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/agentpresence"
 	db "github.com/OpenLinker-ai/openlinker-core/pkg/db/generated"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/notification"
 )
 
 const (
-	RunWaitingReasonOffline  = "offline"
-	RunWaitingReasonFull     = "full"
-	RunWaitingReasonDraining = "draining"
+	RunWaitingReasonMissingFeature = agentgrant.MissingFeature
+	RunWaitingReasonOffline        = "offline"
+	RunWaitingReasonFull           = "full"
+	RunWaitingReasonDraining       = "draining"
 
 	runWaitingReasonPayloadKey = agentpresence.WaitingReasonKey
 
@@ -63,7 +65,8 @@ func decideRunWaitingReason(facts runWaitingFacts) string {
 }
 
 var runWaitingReasonsNotifyingOwner = map[string]bool{
-	RunWaitingReasonOffline: true,
+	RunWaitingReasonOffline:        true,
+	RunWaitingReasonMissingFeature: true,
 }
 
 func (s *Service) agentPresenceEnabled() bool {
@@ -86,22 +89,52 @@ func recordRunWaitingNotification(ctx context.Context, queries *db.Queries, agen
 	if !runWaitingReasonsNotifyingOwner[reason] || agent.CreatorID == callerID {
 		return nil
 	}
-	return notification.Record(ctx, queries, notification.AgentRunWaiting(agent.CreatorID, agent.ID, reason))
+	occurrence := notification.AgentRunWaiting(agent.CreatorID, agent.ID, reason)
+	if reason == RunWaitingReasonMissingFeature {
+		occurrence.Payload["required_feature"] = agentgrant.Feature
+	}
+	return notification.Record(ctx, queries, occurrence)
 }
 
 func (s *Service) attachRunWaitingReason(ctx context.Context, runID uuid.UUID, resp *RunResponse) {
-	if resp == nil || !s.agentPresenceEnabled() || !isQueuedRuntimeMode(resp.AgentConnectionMode) {
+	if resp == nil || !(s.agentPresenceEnabled() || s.cfg.AgentSharingOn()) || !isQueuedRuntimeMode(resp.AgentConnectionMode) {
 		return
 	}
 	reason, err := s.queries.GetRunWaitingReason(ctx, runID)
 	if err != nil {
 		return
 	}
-	resp.WaitingReason = reason
+	if s.waitingReasonVisible(reason) {
+		resp.WaitingReason = reason
+	}
+}
+
+func (s *Service) waitingReasonVisible(reason string) bool {
+	if reason == RunWaitingReasonMissingFeature {
+		return s.cfg.AgentSharingOn()
+	}
+	return s.agentPresenceEnabled()
 }
 
 func (s *Service) runEventResponse(event db.RunEvent) RunEventResponse {
 	response := runEventToResponse(event)
-	agentpresence.HideWaitingReason(s.agentPresenceEnabled(), response.EventType, response.Payload)
+	reason, _ := response.Payload[runWaitingReasonPayloadKey].(string)
+	visible := s.waitingReasonVisible(reason)
+	agentpresence.HideWaitingReason(visible, response.EventType, response.Payload)
 	return response
+}
+
+func (s *Service) collaborationAvailability(ctx context.Context, id uuid.UUID) (bool, string, error) {
+	rows, err := s.queries.ListAgentConnectionSummaries(ctx, []uuid.UUID{id})
+	if err != nil {
+		return false, "", err
+	}
+	if len(rows) == 0 {
+		return false, RunWaitingReasonOffline, nil
+	}
+	state := agentgrant.ConnectionState(rows[0], true)
+	if state == agentpresence.StateAvailable {
+		return true, "", nil
+	}
+	return state != agentpresence.StateOffline, state, nil
 }

@@ -90,6 +90,21 @@ detail, events, completion, idempotent retry, cancel) against a local stub
 endpoint. It fails if any selected test fails or is skipped and writes its
 versions, commands and results to `COMPAT_OUTPUT_DIR`.
 
+There is one exception. A migration may advance the Runtime schema identity
+(`RuntimeSchemaVersion` in `pkg/runtime/cluster.go`). The previous release then
+answers `/readyz` with 503 and exactly the reasons `schema_contract_mismatch`
+and `member_not_ready`, and refuses controlled Node upgrades. It must leave the traffic pool during the cutover. Its ordinary
+Runs must still work. Such a change needs:
+
+- `scripts/baseline-compat/runtime-identity-<old>-to-<new>.txt`, which lists
+  every baseline test the new identity breaks. Exactly those tests must fail,
+  and each must pass once the baseline carries the new identity;
+- an upgrade procedure in `migrations/README.md`;
+- a note in the PR description that the cutover needs a controlled drain.
+
+Without an identity change the script accepts no failures and requires
+`/readyz` to be ready.
+
 ```bash
 COMPAT_ADMIN_DATABASE_URL=postgres://…/postgres \
 BASELINE_COMMIT=<commit of the release to stay compatible with> \

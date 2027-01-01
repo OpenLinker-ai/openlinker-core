@@ -1,19 +1,22 @@
 # Core Current-Schema Initialization
 
-`086_current_schema_init.up.sql` initializes the foundational Core schema and
-canonical seed data for a fresh database. The migration runner then applies
-`087_browser_agent_execution_profile.up.sql`,
-`088_browser_human_control.up.sql`, `089_user_jwt_token_version.up.sql`,
-`090_task_callback_owner_index.up.sql`,
-`091_browser_interaction_policy.up.sql`,
-`092_browser_observation_audit.up.sql`,
-`093_skill_packages.up.sql`, `094_cli_login.up.sql`, `095_runtime_node_upgrade.up.sql`,
-`096_skill_package_publication.up.sql` `097_resource_metadata.up.sql` `098_agent_mcp_bindings.up.sql` `099_runtime_node_upgrade_features.up.sql`, `100_runtime_mtls_transition.up.sql`, `101_runtime_signal_outbox_retention.up.sql`, `102_agent_mcp_transport.up.sql`, `103_workflow_admission_drain.up.sql`, `104_workflow_execution_attempts.up.sql`, `105_workflow_versions.up.sql`, `106_workflow_run_revision.up.sql` and `107_registry_catalog_sources.up.sql`. Supported exact clean predecessors are
-`106`, `105`, `104`, `103`, `102`, `101`, `100`, `099`, `098`, `097`, `096`, `095`, `094`, `093`, `092`, `091`, `088` and `086`; the current version is `107`.
-`086_current_schema_init_verify.sql` is the PostgreSQL 16 current-catalog and
-seed fingerprint used after the complete migration chain. Fresh and predecessor
-paths therefore execute the same `107` DDL and converge on one version `107`
-catalog fingerprint without an idempotent duplicate schema definition.
+Core 135 is the current schema, pinned as `CoreVersion` in
+`pkg/migrationinit/state.go`. A new database starts with
+`086_current_schema_init.up.sql` and applies every numbered forward migration
+through `135_runtime_delegation_execution.up.sql`. Supported clean
+predecessors are 086, 088 and each version from 091 through 134.
+Versions 087, 089 and 090 are intermediate steps only.
+`086_current_schema_init_verify.sql` checks the final Core-only catalog before
+Cloud is installed. Use the Core and Cloud migration commands to inspect an
+existing shared database.
+
+The ordered filenames and SHA-256 checksums of all forward SQL files are
+pinned in `pkg/migrationinit/source.go` and `pkg/migrationinit/next_catalog.go`.
+A pending upgrade checks the source
+before the driver can create bookkeeping. Live catalog fingerprints and seed
+contracts in `pkg/migrationinit/catalog.go` are checked before migration and
+again after it finishes. A clean target can be inspected and reconciled
+without reapplying SQL. Every new version needs a fresh PostgreSQL measurement.
 
 Migration `093` adds private skill packages, immutable versions, Agent bindings
 and per-Run references to pinned versions. Payloads are joined only for authenticated
@@ -31,9 +34,8 @@ constraints keep both declared and classified Browser Agents in Runtime mode;
 standard Sessions, publication and connection-mode changes therefore cannot
 race past the initial policy decision.
 
-The migration command accepts only a truly empty database, an exact clean
-supported predecessor (`106`, `105`, `104`, `103`, `102`, `101`, `100`, `099`, `098`, `097`, `096`, `095`, `094`, `093`, `092`, `091`, `088` or `086`), or the exact clean
-version `107` current schema.
+The migration command accepts an empty database, one of the supported clean
+predecessors or the exact current catalog.
 Exactness is enforced with catalog object counts and a SHA-256 fingerprint over
 table, column/default, constraint, index, trigger, and function definitions.
 Legacy, dirty, partial, or malformed databases are rejected before the
@@ -79,8 +81,7 @@ Migration `096` adds skill package `visibility` (default `private`), per-version
 `published_at`, and import provenance (`source_package_id`, `source_version_id`)
 without foreign keys, plus partial indexes. It adds no tables and changes no
 Runtime schema identity. It is forward-only: its down script fails because
-dropping the columns would silently unpublish packages, erase provenance and
-change catalog column ordinals covered by the fingerprint.
+dropping the columns would silently unpublish packages and erase provenance.
 
 The exact clean `095` predecessor keeps its measured shape: 84 tables, 691
 constraints, 290 indexes and 75 triggers, digest
@@ -190,9 +191,9 @@ Migration `102` adds `agents.mcp_transport` (`legacy_json` default,
 keep the single JSON-RPC POST and the existing credential routing. The down
 script refuses while any Agent uses a non-default transport or a header name,
 because dropping either column would silently change how that Agent is called.
-Re-adding the columns after a rollback assigns new attribute numbers, so the
-reapplied catalog does not match the measured `102` fingerprint and the
-preflight fails closed; the rollback is for disposable databases only.
+The fingerprint numbers live columns by their relative order, so reapplying
+`102` after an accepted rollback from an exact `102` database restores the
+measured `102` schema and passes the preflight.
 
 Migration `103` adds the `workflow_admission` singleton (`open` or `draining`)
 and `requested_by` / `requested_via` on `workflow_run_cancellations`. Existing
@@ -258,3 +259,228 @@ PostgreSQL 16 measured shape: 106 tables, 829 constraints, 339 indexes,
 `7c3480b9bb47b269d2f9281e27df1596746be6de8919b9f5194c0017ca654ca7`.
 The exact `108` predecessor retains 104/817/333/85 and digest
 `ec366f14eb5007a3b94e0ffffb6623c7e85a88ffce225b5a043583d8e6c91ca7`.
+
+## Collaboration 110 through 118
+
+Upgrade Core before installing or upgrading Cloud. Keep user traffic off the
+new features until every account writer, consumer and replica understands
+the active account epoch. Runtime and Core schema versions advance separately.
+Migration 110 activates Runtime schema 110, and 112 activates Runtime schema
+112 while retaining all earlier records. The current wire digest remains
+`4be9b2fe09eeedf0e37119075134064be88f93b301c502cdfa21a6cb978c6481`.
+
+### Measured PostgreSQL 16 catalogs
+
+The following counts exclude migration bookkeeping and Cloud relations.
+These measurements used PostgreSQL 16.15 on aarch64 Alpine Linux. Triggers
+exclude PostgreSQL internal triggers. The checks also require valid and ready
+indexes and ordinary trigger enablement.
+
+| Core | Change | Tables | Columns | Constraints | Indexes | Triggers | Functions | Runtime current / total | SHA-256 catalog digest |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |
+| 109 | Agent presence | 106 | 1207 | 829 | 339 | 86 | 80 | 100 / 13 | `7c3480b9bb47b269d2f9281e27df1596746be6de8919b9f5194c0017ca654ca7` |
+| 110 | Agent grants | 112 | 1257 | 877 | 357 | 95 | 87 | 110 / 14 | `c7a5b308496bb98f3dc6cd8626a0f9342ea8de028475570ca9536b0ab3862950` |
+| 111 | Work items and account epochs | 136 | 1498 | 1026 | 442 | 103 | 91 | 110 / 14 | `bb2a57638d0f15c4775acb2d1972a09c01117490b8ec59e766e15c9326365b1d` |
+| 112 | Interaction requests | 140 | 1540 | 1077 | 454 | 109 | 96 | 112 / 15 | `ff76447a0ecc35b3cc9e888f99dd1f3e7db9e60a4a91d1ce51a5c4b1d0db2975` |
+| 113 | Shared sessions | 147 | 1605 | 1151 | 483 | 126 | 109 | 112 / 15 | `52fd9ea74180563fafb777f4f4294330edda4bfbd2a89b208bf57d15b8e7fa64` |
+| 114 | Workflows | 157 | 1706 | 1230 | 521 | 145 | 119 | 112 / 15 | `f4bcf2cc138d961f2758415782646ee4216fe31bceb8baac26fd9979d79ccd81` |
+| 115 | Parts and assembly | 167 | 1794 | 1323 | 559 | 147 | 121 | 112 / 15 | `79912d6b4f15a1eb6732465ebd772d5cbc498746df3c5a2a0801918aebc162e1` |
+| 116 | Files | 172 | 1849 | 1383 | 576 | 155 | 127 | 112 / 15 | `f6991dc21401c9788a02e77383dd35cc8497ef0d5b6dd82e521b56e5b777a756` |
+| 117 | Plans and rosters | 186 | 1979 | 1494 | 624 | 156 | 128 | 112 / 15 | `aab67fe2ec8f4c5872062be1d9deb89c4d1b849972936840262c645b6346ec4b` |
+| 118 | Inbox and aggregate metrics | 198 | 2069 | 1586 | 651 | 159 | 130 | 112 / 15 | `a67e646fd77712b8dcf4bb3217b62b662976a70b4e08ed87b9ca9d0fe5202545` |
+
+## Collaboration 119 through 135
+
+This release adds governance and metrics at 119, artifacts and receipts at
+120–121, the desk, preferences and handovers at 122–124, tracking, regression
+and required checks at 125–127, collaboration snapshots, scoped sessions,
+proposal files and review annotations at 128–131, web logins and devices at
+132–133 and delegation authority and execution at 134–135. Each new relation is
+private to Core. The migrations add 90 tables to the 198-table Core 118
+catalog. Cloud continues to use the existing six references to users.
+Runtime schema 112 remains current with all 15 records intact.
+
+Use `pkg/migrationinit/next_catalog.go` for the exact per-version source names,
+forward and rollback SHA-256 hashes, added table names, object counts and
+catalog fingerprints. The target fingerprint is `CoreSchemaDigest` in
+`pkg/migrationinit/state.go`. The registered 118 fingerprint above remains an
+independent predecessor. The numbered SQL files from 110 through 118 are
+frozen in both directions. New SQL files alone cannot authorize an upgrade.
+An incomplete candidate directory fails the release gate.
+
+The migration inspector requires the control row and the exact ten policy
+keys from 119, the receipt control row for this deployment from 121, the
+preference policy from 123 and the source policy from 128.
+After initial installation all ten features are disabled. Subsequent inspections
+preserve operator choices. Inventory and recovery can call
+`migrationinit.InspectConn(ctx, tx.Conn())` and `ValidateCoreUp` in the same
+transaction. The caller owns the connection, isolation level and transaction
+outcome. A supported predecessor passes with `current=false`. A fresh database
+also returns false, so check the bookkeeping and version before reading any
+version-specific tables. A valid catalog does not certify business recovery.
+
+### Reproducing the measurements
+
+From the parent checkout, set `TEST_DATABASE_URL` to a disposable PostgreSQL 16
+instance with database creation privileges. Use loopback TCP or an owner-only
+Unix socket directory in the parent checkout's `.openlinker-dev` directory.
+The latter requires an explicit port and `sslmode=disable`. The tool stages the
+SQL in a temporary directory, creates its own random database, starts at the
+exact 118 catalog and applies each subsequent pair in order. It then runs the
+empty down chain back to 118, compares each earlier catalog again and checks
+the original SQL for changes. A prefix measurement only reports that prefix.
+
+```sh
+python3 -B scripts/measure-collaboration-migrations.py --through 119
+python3 -B scripts/measure-collaboration-migrations.py --patch
+```
+
+Only a complete chain through 135 can produce a registration patch. Review
+the proposed changes to the Go manifest, the target constants, the standalone
+Core verifier and the parent database ownership list before applying them
+from the parent checkout. The tool only prints the patch. After applying it
+run a separate measurement and the command-level acceptance suite.
+
+```sh
+python3 -B scripts/measure-collaboration-migrations.py --check
+sh scripts/validate-collaboration-migrations.sh
+```
+
+The check fails on any difference and prints the measured JSON on success.
+If a file changes while the tool is running, finish the change and measure
+again from the same clean predecessor. The report identifies the PostgreSQL
+build and lists each migration's two file hashes and catalog fingerprint.
+The acceptance directory includes `measured-catalogs.json`, the frozen input
+hashes and test logs. The tests preserve 118 account and inbox data, reject
+per-version definition drift and missing tables, and verify that occupied
+rollback attempts preserve the protected records. Always discard databases
+used for down tests. Production recovery remains forward-only.
+
+### Operational checks
+
+1. Run Core `api migrate check` on the intended database. A fresh or upgradeable
+   database also needs the complete forward SQL directory for `api migrate up`.
+   A dirty version, unsupported version, unexpected relation, changed definition,
+   invalid index, disabled trigger, missing singleton or wrong seed must be
+   investigated before another attempt.
+2. Run Core `api migrate up` and require a zero exit. The command validates
+   the catalog, mirrors availability alerts and reconciles accounts in batches
+   of 500. Account triggers already cover new writes during the backfill.
+   A successful reconciliation marks the account set ready. The initial
+   work mode remains `off` and both source switches and notices remain disabled.
+   Read-only `check` reports schema state and does not certify backfill progress.
+   Retry `up` after repairing an interrupted or inconsistent backfill. Do not
+   truncate accounts, tombstones or invalidations to force a restart.
+3. Verify Core `api migrate check` reports `current`. For shared deployments
+   run Cloud `api migrate up` and require both owners to report `current`.
+   Cloud uses its own 055 and 056 bookkeeping. The six existing Cloud foreign
+   keys still target Core `users`. Account insertion, rename and password
+   updates need no access to the new tables. Account suspension, recovery and
+   deletion retain the projection permissions introduced in 108. The restricted
+   role fixture grants `SELECT` and `UPDATE(singleton)` on
+   `registry_projection_settings`, plus `SELECT` on `skill_packages` and
+   `agents` in addition to account DML. No collaboration grant is needed.
+4. Use the normal controlled Runtime cutover. A fresh database remains in
+   `hard_maintenance` after migration. Check `/readyz` before routing traffic.
+   Old Core 109 may still answer `/healthz` while rejecting readiness with
+   `schema_contract_mismatch`. A live mixed cluster also reports
+   `member_contract_mismatch`. Retire old processes and verify only compatible
+   members remain. Cloud account endpoints can still be live on the previous
+   binary. An old migration command rejecting the new database does not prove
+   old API processes have stopped.
+
+Production migration is forward-only. The down files are for isolated
+fixtures. Recover production by restoring a reviewed consistent backup or
+by applying a new forward fix. Dropped and re-added columns can change the
+physical catalog and invalidate the pinned digest.
+
+## Collaboration migration acceptance matrix
+
+Run on disposable PostgreSQL 16 databases. Keep an isolated 109 build for
+compatibility checks. Do not point any destructive test at an existing service.
+
+| Input | Required outcome |
+| --- | --- |
+| Empty database, an exact 109 database, and each supported intermediate version | The real Core command applies every pending migration, validates the final catalog, preserves user, token grant, Agent, Run, pending signal and notification data, and leaves collaboration disabled on first installation. |
+| Version 108 or 109 | Keep the measured catalog and 13 Runtime schema records with 100 current. |
+| Version 110 or newer | Retain the historical Runtime records and check the expected current contract separately from the Core migration number. |
+| Repeated upgrade | The catalog, records, active account epochs and prior decisions stay unchanged. Repeating an interrupted backfill only fills missing rows. |
+| Missing migration, mislabeled version, dirty bookkeeping, changed definition with identical counts, missing constraint, disabled guard, invalid index, or incorrect seed | Fail before the migration driver mutates a predecessor. Reject drift on the target as well. Record the unchanged state and exit code. |
+| Interrupted concurrent index creation, orphaned function, changed file chunk storage, missing file quota or missing inbox state | Reject before writes even if the bookkeeping table and other counters are intact. Verify each guard with a disposable database. |
+| Missing publication or waiting-time relation, changed pilot generation default, or disabled metric cleanup | Reject before writes. The standalone verifier also requires pilot generation tracking and cleanup triggers. Cloud has no direct access to the metrics tables. |
+| Restricted shared account writer | Support signup, rename, password change and existing 108 account lifecycle writes without adding any collaboration privileges. Re-enabling an account never restores a retired epoch or a deleted identity. |
+| Existing compatible Cloud catalog | Check both owners and their six approved references to users. An empty Cloud installation must wait for the current Core. A wrong Cloud catalog or disabled guard cannot pass the Cloud preflight. |
+| Cloud bookkeeping with absent tables, partial tables or a legacy credentials relation | Reject the Core preflight before writing, regardless of whether the Core version is current. Cloud owns its exact version and catalog digest. |
+| Older migration binaries on a newer database | Refuse the unknown version without writing. Verify ordinary startup and account updates separately. |
+
+
+From the parent workspace, set `TEST_DATABASE_URL` to a loopback PostgreSQL 16
+test instance with database creation and test role management privileges, then
+run `sh scripts/validate-collaboration-migrations.sh`. The runner creates unique
+databases and removes them after each test. It archives the local pre-change
+root revision `7761c863f2e0c30f9b77a925e3fbac206a674f76` and its Core
+gitlink `e5066f9b27891885d21a768fe2af460f3e4a0214`. Migration binaries use the
+unmodified sources. For HTTP probes a Go build overlay changes only the bind
+address to `127.0.0.1`. The mixed-replica fixture explicitly switches its
+disposable Runtime control to normal. It keeps collaboration off. Test output,
+catalog evidence and revision details are written under
+`.openlinker-dev/v3/db/acceptance.*` in the parent workspace.
+
+## Disposable PostgreSQL lifecycle
+
+The parent workspace provides `scripts/collaboration-postgres.py`. The test
+must fail without Docker, with a remote daemon or with a missing local
+PostgreSQL 16 image. Never reuse a session identifier, an occupied database,
+a foreign container, a host-mounted volume or a public port. Reject unsafe
+names, changed ownership records, a wrong image, changed port mappings and
+stale sessions before operating on a container. Startup failures must remove
+the newly created container. Closing a session must destroy its in-memory
+databases and remove local connection details while retaining test evidence.
+Concurrent requests for different databases must retain every connection
+entry. Cleanup must wait for active migrations and validation to finish.
+If building a command or applying a migration fails, keep that database
+visible in the status report only. Do not publish its test connection.
+Cleanup must also remove settings from interrupted atomic writes.
+An interrupted migration or a skipped required case is a failed acceptance.
+
+Use a local Docker Unix socket with a cached `postgres:16-alpine` image,
+Python 3.9 or later, the repository's Go toolchain and cached build
+dependencies. The runner disables dependency downloads and image pulls.
+From the parent workspace run the complete migration suite in one session.
+
+```sh
+python3 -B scripts/collaboration-postgres.py run
+```
+
+For parallel module tests create a separate session. The session identifier
+is safe to record. Load the private connection file only in the test shell.
+
+```sh
+(
+  set -eu
+  script=scripts/collaboration-postgres.py
+  session=$(python3 -B "$script" start)
+  trap 'python3 -B "$script" stop "$session"' EXIT
+  python3 -B "$script" prepare "$session"
+  python3 -B "$script" status "$session"
+  set -a
+  . ".openlinker-dev/v3/db/$session/connection"
+  set +a
+  python3 -B "$script" validate "$session"
+)
+```
+
+`prepare` keeps `DB_MIGRATE` empty. It creates independent Core databases
+for main, grants, p2, p3, parts, files, flows, plans, inbox, reviews, ops,
+accept, web and wire, plus a shared Core and Cloud database for cloud.
+Each database uses the corresponding uppercase `DB_` variable. To add a
+database to an open session run `python3 -B scripts/collaboration-postgres.py
+create "$session" example shared`, then reload the connection file.
+The accepted profiles are `empty`, `core` and `shared`.
+
+Check the session directory under `.openlinker-dev/v3/db` for the container
+identity, migration log, inventory and validation log. The last log gives
+the exact acceptance directory. If the shell is interrupted before cleanup,
+use the recorded identifier with `python3 -B scripts/collaboration-postgres.py
+stop "$session"`. This command checks the container identity and removes the
+temporary credentials. A closed session cannot be reused.

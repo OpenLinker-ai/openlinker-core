@@ -132,96 +132,101 @@ func (c *RuntimeCancellationCoordinator) cancelOwnedRun(
 			return ErrRuntimeCancellationNotFound
 		}
 
-		if locked.Status != string(RuntimeRunRunning) ||
-			locked.DispatchState == string(RuntimeDispatchTerminal) ||
-			locked.DispatchState == string(RuntimeDispatchDeadLetter) {
-			if locked.Status != string(RuntimeRunCanceled) || locked.CancelRequestID == nil {
-				return ErrRuntimeCancellationRunEnded
-			}
-			cancellation, target, replayErr := lockStoredRuntimeCancellation(ctx, tx, locked)
-			if replayErr != nil {
-				return replayErr
-			}
-			run, getErr := tx.GetRunByID(ctx, runID)
-			if getErr != nil {
-				return getErr
-			}
-			_ = target
-			result = RuntimeCancellationResult{Run: run, Cancellation: cancellation, Replayed: true}
-			return nil
-		}
-		if locked.CancelRequestID != nil || locked.TerminalEventID != nil {
-			return ErrRuntimeCancellationRunEnded
-		}
-
-		var target *db.RunAttempt
-		if locked.ActiveAttemptID != nil {
-			attempt, attemptErr := tx.LockRunAttemptForResult(ctx, db.LockRunAttemptForResultParams{
-				RunID: locked.ID,
-				ID:    *locked.ActiveAttemptID,
-			})
-			if errors.Is(attemptErr, pgx.ErrNoRows) {
-				return newRuntimeLeaseError(RuntimeLeaseErrorStaleLease, attemptErr)
-			}
-			if attemptErr != nil {
-				return attemptErr
-			}
-			if !runtimeCancellationActiveAttemptMatches(locked, attempt) {
-				return newRuntimeLeaseError(RuntimeLeaseErrorStaleLease, nil)
-			}
-			target = &attempt
-		} else if locked.DispatchState != string(RuntimeDispatchPending) &&
-			locked.DispatchState != string(RuntimeDispatchRetryWait) {
-			return newRuntimeLeaseError(RuntimeLeaseErrorStaleLease, nil)
-		}
-
-		cancellationID := deterministicRuntimeCancellationID(runID)
-		var targetID *uuid.UUID
-		if target != nil {
-			id := target.ID
-			targetID = &id
-		}
-		cancellation, createErr := tx.CreateRunCancellation(ctx, db.CreateRunCancellationParams{
-			ID:              cancellationID,
-			RunID:           runID,
-			TargetAttemptID: targetID,
-			RequestedByType: "user",
-			RequestedByID:   requesterID,
-			Reason:          &reason,
-		})
-		if createErr != nil {
-			return createErr
-		}
-		if cancellation.ID != cancellationID || cancellation.RunID != runID ||
-			!optionalUUIDEqual(cancellation.TargetAttemptID, targetID) {
-			return errors.New("created runtime cancellation identity is inconsistent")
-		}
-		if target == nil {
-			cancellation, createErr = tx.AdvanceRuntimeRunCancellation(ctx, db.AdvanceRuntimeRunCancellationParams{
-				NextState:      string(RuntimeCancelStopped),
-				RunID:          runID,
-				CancellationID: cancellationID,
-				ExpectedState:  string(RuntimeCancelRequested),
-			})
-			if createErr != nil {
-				return createErr
-			}
-		} else if target.ExecutorType != "runtime" &&
-			target.ExecutorType != "core_http" && target.ExecutorType != "core_mcp" {
-			return errors.New("runtime cancellation target has unknown executor type")
-		}
-
-		run, persistErr := tx.PersistCancellationTerminal(ctx, locked, cancellation, target)
-		if persistErr != nil {
-			return persistErr
-		}
-		result = RuntimeCancellationResult{Run: run, Cancellation: cancellation}
-		return nil
+		return cancelLockedRun(ctx, tx, locked, requesterID, reason, &result)
 	})
 	if err != nil {
 		return RuntimeCancellationResult{}, err
 	}
 	return result, nil
+}
+
+func cancelLockedRun(ctx context.Context, tx runtimeCancellationTransaction, locked db.LockRunForResultFinalizationRow, requesterID uuid.UUID, reason string, result *RuntimeCancellationResult) error {
+	runID := locked.ID
+	if locked.Status != string(RuntimeRunRunning) ||
+		locked.DispatchState == string(RuntimeDispatchTerminal) ||
+		locked.DispatchState == string(RuntimeDispatchDeadLetter) {
+		if locked.Status != string(RuntimeRunCanceled) || locked.CancelRequestID == nil {
+			return ErrRuntimeCancellationRunEnded
+		}
+		cancellation, target, replayErr := lockStoredRuntimeCancellation(ctx, tx, locked)
+		if replayErr != nil {
+			return replayErr
+		}
+		run, getErr := tx.GetRunByID(ctx, runID)
+		if getErr != nil {
+			return getErr
+		}
+		_ = target
+		*result = RuntimeCancellationResult{Run: run, Cancellation: cancellation, Replayed: true}
+		return nil
+	}
+	if locked.CancelRequestID != nil || locked.TerminalEventID != nil {
+		return ErrRuntimeCancellationRunEnded
+	}
+
+	var target *db.RunAttempt
+	if locked.ActiveAttemptID != nil {
+		attempt, attemptErr := tx.LockRunAttemptForResult(ctx, db.LockRunAttemptForResultParams{
+			RunID: locked.ID,
+			ID:    *locked.ActiveAttemptID,
+		})
+		if errors.Is(attemptErr, pgx.ErrNoRows) {
+			return newRuntimeLeaseError(RuntimeLeaseErrorStaleLease, attemptErr)
+		}
+		if attemptErr != nil {
+			return attemptErr
+		}
+		if !runtimeCancellationActiveAttemptMatches(locked, attempt) {
+			return newRuntimeLeaseError(RuntimeLeaseErrorStaleLease, nil)
+		}
+		target = &attempt
+	} else if locked.DispatchState != string(RuntimeDispatchPending) &&
+		locked.DispatchState != string(RuntimeDispatchRetryWait) {
+		return newRuntimeLeaseError(RuntimeLeaseErrorStaleLease, nil)
+	}
+
+	cancellationID := deterministicRuntimeCancellationID(runID)
+	var targetID *uuid.UUID
+	if target != nil {
+		id := target.ID
+		targetID = &id
+	}
+	cancellation, createErr := tx.CreateRunCancellation(ctx, db.CreateRunCancellationParams{
+		ID:              cancellationID,
+		RunID:           runID,
+		TargetAttemptID: targetID,
+		RequestedByType: "user",
+		RequestedByID:   requesterID,
+		Reason:          &reason,
+	})
+	if createErr != nil {
+		return createErr
+	}
+	if cancellation.ID != cancellationID || cancellation.RunID != runID ||
+		!optionalUUIDEqual(cancellation.TargetAttemptID, targetID) {
+		return errors.New("created runtime cancellation identity is inconsistent")
+	}
+	if target == nil {
+		cancellation, createErr = tx.AdvanceRuntimeRunCancellation(ctx, db.AdvanceRuntimeRunCancellationParams{
+			NextState:      string(RuntimeCancelStopped),
+			RunID:          runID,
+			CancellationID: cancellationID,
+			ExpectedState:  string(RuntimeCancelRequested),
+		})
+		if createErr != nil {
+			return createErr
+		}
+	} else if target.ExecutorType != "runtime" &&
+		target.ExecutorType != "core_http" && target.ExecutorType != "core_mcp" {
+		return errors.New("runtime cancellation target has unknown executor type")
+	}
+
+	run, persistErr := tx.PersistCancellationTerminal(ctx, locked, cancellation, target)
+	if persistErr != nil {
+		return persistErr
+	}
+	*result = RuntimeCancellationResult{Run: run, Cancellation: cancellation}
+	return nil
 }
 
 // NextCommand returns one at-least-once durable cancellation command for the

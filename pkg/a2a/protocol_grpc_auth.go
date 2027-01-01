@@ -53,9 +53,12 @@ func (a *BearerGRPCAuthenticator) AuthenticateA2AGRPC(ctx context.Context) (*GRP
 		}
 		if principalVerifier, ok := a.verifier.(auth.PrincipalAPIKeyVerifier); ok {
 			principal, err := principalVerifier.VerifyPrincipal(ctx, token)
-			if err != nil {
+			if err != nil || principal == nil || principal.AuthMethod != auth.AuthMethodUserToken {
 				return nil, httpx.Unauthorized("User Token 无效或已撤销")
 			}
+			verified := *principal
+			verified.Source = auth.SourceGRPC
+			principal = &verified
 			return &GRPCAuthInfo{
 				UserID: principal.UserID, AuthMethod: auth.AuthMethodUserToken,
 				Scopes: principal.Permissions(), Principal: principal,
@@ -71,7 +74,7 @@ func (a *BearerGRPCAuthenticator) AuthenticateA2AGRPC(ctx context.Context) (*GRP
 				Permission: scope, ResourceType: grpcResourceType(scope), Constraints: json.RawMessage(`{}`),
 			})
 		}
-		principal := &auth.AuthPrincipal{UserID: uid, AuthMethod: auth.AuthMethodUserToken, Grants: grants}
+		principal := &auth.AuthPrincipal{UserID: uid, Source: auth.SourceGRPC, AuthMethod: auth.AuthMethodUserToken, Grants: grants}
 		return &GRPCAuthInfo{UserID: uid, AuthMethod: auth.AuthMethodUserToken, Scopes: scopes, Principal: principal}, nil
 	}
 	claims, err := auth.ParseTokenClaims(token, a.jwtSecret)
@@ -85,10 +88,10 @@ func (a *BearerGRPCAuthenticator) AuthenticateA2AGRPC(ctx context.Context) (*GRP
 	if a.users == nil {
 		return nil, httpx.Unauthorized("token 无效或已过期")
 	}
-	if err := a.users.EnsureJWTUserVersion(ctx, parsed, claims.TokenVersion); err != nil {
+	if err := auth.EnsureJWTSession(ctx, a.users, parsed, claims); err != nil {
 		return nil, err
 	}
-	principal := &auth.AuthPrincipal{UserID: parsed, AuthMethod: auth.AuthMethodJWT, Grants: []auth.Grant{}}
+	principal := &auth.AuthPrincipal{UserID: parsed, Source: auth.SourceGRPC, AuthMethod: auth.AuthMethodJWT, Grants: []auth.Grant{}, UserStatusVerified: true, JWTTokenVersion: &claims.TokenVersion}
 	return &GRPCAuthInfo{UserID: parsed, AuthMethod: auth.AuthMethodJWT, Principal: principal}, nil
 }
 

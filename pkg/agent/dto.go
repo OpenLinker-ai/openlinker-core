@@ -258,10 +258,13 @@ type AvailabilityCheckBatchResponse struct {
 }
 
 type UpdateOwnerSettingsRequest struct {
+	InvitationsEnabled *bool  `json:"invitations_enabled"`
+	RisksConfirmed     *bool  `json:"risks_confirmed"`
 	OfflineWaitSeconds *int32 `json:"offline_wait_seconds"`
 }
 
 type OwnerSettingsResponse struct {
+	InvitationsEnabled *bool  `json:"invitations_enabled,omitempty"`
 	AgentID            string `json:"agent_id"`
 	OfflineWaitSeconds *int32 `json:"offline_wait_seconds,omitempty"`
 }

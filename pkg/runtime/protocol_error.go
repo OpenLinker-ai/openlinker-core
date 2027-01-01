@@ -3,6 +3,7 @@ package runtime
 import (
 	"errors"
 	"net/http"
+	"time"
 	"unicode/utf8"
 )
 
@@ -27,6 +28,7 @@ const (
 	RuntimeErrorLeaseExpired           RuntimeErrorCode = "LEASE_EXPIRED"
 	RuntimeErrorLeaseIdentityMismatch  RuntimeErrorCode = "LEASE_IDENTITY_MISMATCH"
 	RuntimeErrorResultIDConflict       RuntimeErrorCode = "RESULT_ID_CONFLICT"
+	RuntimeErrorJoinPending            RuntimeErrorCode = "JOIN_PENDING"
 	RuntimeErrorEventIDConflict        RuntimeErrorCode = "EVENT_ID_CONFLICT"
 	RuntimeErrorNodeAtCapacity         RuntimeErrorCode = "NODE_AT_CAPACITY"
 	RuntimeErrorClientUpgradeRequired  RuntimeErrorCode = "RUNTIME_CLIENT_UPGRADE_REQUIRED"
@@ -44,6 +46,9 @@ const (
 )
 
 type RuntimeErrorBody struct {
+	ResultID             string               `json:"result_id,omitempty"`
+	RetryAfterMS         int64                `json:"retry_after_ms,omitempty"`
+	CheckBy              *time.Time           `json:"check_by,omitempty"`
 	Code                 RuntimeErrorCode     `json:"code" runtime:"required"`
 	Message              string               `json:"message" runtime:"required"`
 	Retryable            bool                 `json:"retryable,omitempty"`
@@ -244,6 +249,8 @@ func runtimeErrorDefaultMessage(code RuntimeErrorCode) string {
 		return "Runtime lease has expired"
 	case RuntimeErrorLeaseIdentityMismatch:
 		return "Runtime lease identity does not match"
+	case RuntimeErrorJoinPending:
+		return "join_pending"
 	case RuntimeErrorResultIDConflict:
 		return "Result identity conflicts with the stored result"
 	case RuntimeErrorEventIDConflict:
@@ -297,6 +304,7 @@ func validRuntimeErrorCode(code RuntimeErrorCode) bool {
 		RuntimeErrorLeaseExpired,
 		RuntimeErrorLeaseIdentityMismatch,
 		RuntimeErrorResultIDConflict,
+		RuntimeErrorJoinPending,
 		RuntimeErrorEventIDConflict,
 		RuntimeErrorNodeAtCapacity,
 		RuntimeErrorClientUpgradeRequired,

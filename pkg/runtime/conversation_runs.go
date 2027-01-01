@@ -65,7 +65,7 @@ func (s *Service) GetConversationRuns(
 	ctx context.Context,
 	userID, anchorRunID uuid.UUID,
 ) (*ConversationRunListResponse, error) {
-	anchorRun, err := s.queries.GetRunByID(ctx, anchorRunID)
+	anchorRun, err := s.queries.GetOrdinaryRunByID(ctx, anchorRunID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, httpx.NotFound("调用记录不存在")
 	}

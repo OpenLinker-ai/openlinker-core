@@ -1,19 +1,16 @@
 # Agent presence, waiting reasons and notifications
 
-Everything on this page is controlled by one deployment switch:
-
-```bash
-AGENT_PRESENCE_ENABLED=false   # default
-```
-
-While the switch is off, every existing response, Run event, deadline window
-and route is the same as before this feature existed. Migration `109` always
-creates the tables and the alert trigger, and turning the switch off never
-deletes stored settings or notifications.
+`AGENT_PRESENCE_ENABLED` defaults to `false`. It controls ordinary connection
+states, offline wait settings, offline notifications and ordinary Run waiting
+reasons. Migration `109` creates the tables and alert trigger. Turning the
+switch off preserves stored settings and notifications.
 
 `GET /.well-known/openlinker.json` reports the switch as
-`features.agent_presence`. A client that does not find the field must treat it
-as `false` and must not call the routes below.
+`features.agent_presence`. Treat a missing field as `false`. The notification
+and owner settings routes are available when presence is enabled or
+[Agent sharing](agent-sharing.md) is `on` or `drain`. Sharing independently
+controls its invitation settings, application notices, shared directory and
+the `missing_feature` reason for grant-based Runs.
 
 ## Connection state
 
@@ -64,16 +61,16 @@ GET /api/v1/creator/agents/:id/owner-settings
 PUT /api/v1/creator/agents/:id/owner-settings   {"offline_wait_seconds": 1800}
 ```
 
-Both use the credential rule of the existing update-Agent endpoint (web login,
-creator only). A request with an unknown field, an empty request or a value out
-of range is rejected and stores nothing.
+Only the Agent creator's Web session may read or change the offline wait.
+A sharing management Token has access only to the invitation settings.
+A request with an unknown field, an empty request or a value out of range is
+rejected and stores nothing.
 
-The setting is used only when all of these hold: the switch is on, the Agent is
-a Runtime Agent, the waiting reason is `offline`, and the Run was created by the
-asynchronous REST entry `POST /api/v1/runs`. Then the dispatch window is the
-owner's value and the run window is that value plus 50 minutes. Both deadlines
-are fixed at creation. A2A, MCP, Task, service orders and replay keep the
-10 minute and 60 minute windows.
+When presence is enabled, an offline Runtime Agent uses this setting for
+asynchronous `POST /api/v1/runs` calls and work session turns. The dispatch
+window is the owner's value and the Run window is that value plus 50 minutes.
+Both deadlines are fixed at creation. A2A, MCP, Task, service orders and
+replay keep the 10 minute and 60 minute windows.
 
 ## Notifications
 

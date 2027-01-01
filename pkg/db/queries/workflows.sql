@@ -239,6 +239,7 @@ SELECT id, workflow_id, user_id, status, input, output, error_message,
 FROM workflow_runs
 WHERE workflow_id = $1
   AND user_id = $7
+  AND NOT EXISTS (SELECT FROM workflow_private_runs p WHERE p.run_id=workflow_runs.id)
   AND (
       $2::text = ''
       OR id::text ILIKE '%' || $2 || '%'
@@ -280,6 +281,7 @@ SELECT COUNT(*)::int
 FROM workflow_runs
 WHERE workflow_id = $1
   AND user_id = $4
+  AND NOT EXISTS (SELECT FROM workflow_private_runs p WHERE p.run_id=workflow_runs.id)
   AND (
       $2::text = ''
       OR id::text ILIKE '%' || $2 || '%'

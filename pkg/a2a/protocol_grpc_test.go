@@ -90,6 +90,8 @@ func TestBearerGRPCAuthenticatorRejectsDisabledJWTUser(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, userID, info.UserID)
 	require.Equal(t, auth.AuthMethodJWT, info.AuthMethod)
+	require.Equal(t, auth.SourceGRPC, info.Principal.Source)
+	require.False(t, info.Principal.WebSession())
 }
 
 func TestBearerGRPCAuthenticatorRejectsRevokedJWTVersion(t *testing.T) {

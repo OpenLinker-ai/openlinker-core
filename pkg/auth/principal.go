@@ -2,6 +2,7 @@ package auth
 
 import (
 	"encoding/json"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
@@ -9,9 +10,15 @@ import (
 	"github.com/OpenLinker-ai/openlinker-core/pkg/httpx"
 )
 
+type PrincipalSource string
+
 const (
-	AuthMethodJWT       = "jwt"
-	AuthMethodUserToken = "user_token"
+	SourceWeb           PrincipalSource = "web"
+	SourceUserToken     PrincipalSource = "user_token"
+	SourceRuntimeProxy  PrincipalSource = "runtime_proxy"
+	SourceGRPC          PrincipalSource = "grpc"
+	AuthMethodJWT                       = "jwt"
+	AuthMethodUserToken                 = "user_token"
 )
 
 // Grant narrows a Core permission to one resource, or to all resources when
@@ -27,13 +34,23 @@ type Grant struct {
 // JWT sessions represent the first-party user and are not narrowed by token
 // grants; User Token requests always go through Allows.
 type AuthPrincipal struct {
-	UserID             uuid.UUID  `json:"user_id"`
-	AuthMethod         string     `json:"auth_method"`
-	TokenID            *uuid.UUID `json:"token_id,omitempty"`
-	IssuerInstanceID   string     `json:"issuer_instance_id,omitempty"`
-	Grants             []Grant    `json:"grants"`
-	UserStatusVerified bool       `json:"-"`
-	JWTTokenVersion    *int64     `json:"-"` // Verified JWT claim, never a User Token claim.
+	LoginRef            string              `json:"-"`
+	LoginGeneration     int64               `json:"-"`
+	LoginSite           string              `json:"-"`
+	LoginEnd            time.Time           `json:"-"`
+	Source              PrincipalSource     `json:"-"`
+	CollaborationGrants map[uuid.UUID]int64 `json:"-"`
+	UserID              uuid.UUID           `json:"user_id"`
+	AuthMethod          string              `json:"auth_method"`
+	TokenID             *uuid.UUID          `json:"token_id,omitempty"`
+	IssuerInstanceID    string              `json:"issuer_instance_id,omitempty"`
+	Grants              []Grant             `json:"grants"`
+	UserStatusVerified  bool                `json:"-"`
+	JWTTokenVersion     *int64              `json:"-"` // Verified JWT claim, never a User Token claim.
+}
+
+func (p *AuthPrincipal) WebSession() bool {
+	return p != nil && p.Source == SourceWeb && p.AuthMethod == AuthMethodJWT && p.TokenID == nil && p.UserID != uuid.Nil && p.UserStatusVerified && p.JWTTokenVersion != nil
 }
 
 func (p *AuthPrincipal) Permissions() []string {

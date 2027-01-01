@@ -2,6 +2,7 @@ package migrationinit
 
 import (
 	"context"
+	"errors"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	_ "github.com/golang-migrate/migrate/v4/source/file"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // Prove every supported predecessor against its own immutable fingerprint,
@@ -208,28 +210,80 @@ func migrateTestDatabaseToVersion(t *testing.T, databaseURL string, version uint
 	}
 }
 
+func migrationTestDatabaseName(id uuid.UUID) string {
+	return "openlinker_migration_" + strings.ReplaceAll(id.String(), "-", "")
+}
+
+func reserveMigrationTestDatabase(ctx context.Context, conn *pgx.Conn, id uuid.UUID) error {
+	name := migrationTestDatabaseName(id)
+	if _, err := conn.Exec(ctx, "SELECT pg_advisory_lock(hashtextextended($1,0))", name); err != nil {
+		return err
+	}
+	var exists bool
+	if err := conn.QueryRow(ctx, "SELECT EXISTS (SELECT FROM pg_database WHERE datname=$1)", name).Scan(&exists); err != nil {
+		return err
+	}
+	if exists {
+		return errors.New("migration test database name already occupied")
+	}
+	return nil
+}
+
+func removeMigrationTestDatabase(ctx context.Context, conn *pgx.Conn, id uuid.UUID) error {
+	name := migrationTestDatabaseName(id)
+	if _, err := conn.Exec(ctx, "SELECT pg_advisory_lock(hashtextextended($1,0))", name); err != nil {
+		return err
+	}
+	var owned bool
+	err := conn.QueryRow(ctx, "SELECT datdba=current_user::regrole FROM pg_database WHERE datname=$1", name).Scan(&owned)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !owned {
+		return errors.New("migration test database has a different owner")
+	}
+	if _, err := conn.Exec(ctx, "DROP DATABASE "+pgx.Identifier{name}.Sanitize()+" WITH (FORCE)"); err != nil {
+		return err
+	}
+	var remains bool
+	if err := conn.QueryRow(ctx, "SELECT EXISTS (SELECT FROM pg_database WHERE datname=$1)", name).Scan(&remains); err != nil {
+		return err
+	}
+	if remains {
+		return errors.New("migration test database still present after cleanup")
+	}
+	return nil
+}
+
 func createMigrationTestDatabase(t *testing.T, baseURL string) string {
 	t.Helper()
 	parsed, err := url.Parse(baseURL)
 	if err != nil {
 		t.Fatal(err)
 	}
-	databaseName := "openlinker_migration_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	id := uuid.New()
+	databaseName := migrationTestDatabaseName(id)
 	adminURL := *parsed
 	adminURL.Path = "/postgres"
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	admin, err := pgx.Connect(ctx, adminURL.String())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := admin.Exec(ctx, "CREATE DATABASE "+pgx.Identifier{databaseName}.Sanitize()); err != nil {
-		admin.Close(context.Background())
+	defer admin.Close(context.Background())
+	if err := reserveMigrationTestDatabase(ctx, admin, id); err != nil {
 		t.Fatal(err)
 	}
-	admin.Close(context.Background())
+	duplicate := false
 	t.Cleanup(func() {
-		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		if duplicate {
+			return
+		}
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 90*time.Second)
 		defer cleanupCancel()
 		cleanup, err := pgx.Connect(cleanupCtx, adminURL.String())
 		if err != nil {
@@ -237,10 +291,15 @@ func createMigrationTestDatabase(t *testing.T, baseURL string) string {
 			return
 		}
 		defer cleanup.Close(context.Background())
-		if _, err := cleanup.Exec(cleanupCtx, "DROP DATABASE "+pgx.Identifier{databaseName}.Sanitize()+" WITH (FORCE)"); err != nil {
+		if err := removeMigrationTestDatabase(cleanupCtx, cleanup, id); err != nil {
 			t.Errorf("drop migration database: %v", err)
 		}
 	})
+	if _, err := admin.Exec(ctx, "CREATE DATABASE "+pgx.Identifier{databaseName}.Sanitize()); err != nil {
+		var pgErr *pgconn.PgError
+		duplicate = errors.As(err, &pgErr) && pgErr.Code == "42P04"
+		t.Fatal(err)
+	}
 	parsed.Path = "/" + databaseName
 	return parsed.String()
 }

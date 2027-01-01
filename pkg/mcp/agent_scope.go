@@ -14,10 +14,12 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/labstack/echo/v4"
 
+	"github.com/OpenLinker-ai/openlinker-core/pkg/agentgrant"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/auth"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/httpx"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/inputschema"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/resourcemetadata"
+	"github.com/OpenLinker-ai/openlinker-core/pkg/runtime"
 )
 
 // Agent-scoped MCP: POST /api/v1/mcp/agents/:agentId serves the same JSON-RPC
@@ -48,7 +50,12 @@ type agentScopeResolver interface {
 
 // Directory reads Agent identities for scoped MCP endpoints and the public
 // mcp_server catalog. It never returns endpoint URLs or credentials.
-type Directory struct{ pool *pgxpool.Pool }
+type Directory struct {
+	pool        *pgxpool.Pool
+	sharingMode string
+}
+
+func (d *Directory) SetAgentSharingMode(mode string) { d.sharingMode = mode }
 
 func NewDirectory(pool *pgxpool.Pool) *Directory { return &Directory{pool: pool} }
 
@@ -61,6 +68,19 @@ func (d *Directory) ResolveAgent(ctx context.Context, userID, agentID uuid.UUID)
  (SELECT c.input_schema FROM agent_capabilities c WHERE c.agent_id=a.id ORDER BY c.version DESC,c.updated_at DESC LIMIT 1)
  FROM agents a WHERE a.id=$1 AND a.lifecycle_status='active' AND (a.visibility IN ('public','unlisted') OR a.creator_id=$2)`, agentID, userID).
 		Scan(&agent.Slug, &agent.Name, &agent.Description, &agent.Visibility, &schema)
+	if errors.Is(err, pgx.ErrNoRows) && agentgrant.Readable(d.sharingMode) {
+		var ref agentgrant.Reference
+		ref, err = agentgrant.ResolveForDirectory(ctx, d.pool, runtime.MCPCaller(ctx), userID, agentID)
+		if err == nil {
+			err = d.pool.QueryRow(ctx, `SELECT a.slug,a.name,a.description,a.visibility,
+                (SELECT c.input_schema FROM agent_capabilities c WHERE c.agent_id=a.id ORDER BY c.version DESC,c.updated_at DESC LIMIT 1)
+                FROM agents a JOIN collaboration_grants g ON g.resource_id=a.id AND g.owner_id=a.creator_id
+                JOIN agent_owner_settings s ON s.agent_id=a.id AND s.invitations_enabled
+                WHERE a.id=$1 AND a.visibility='private' AND a.lifecycle_status='active' AND NOT a.browser_execution_profile
+                AND g.id=$2 AND g.version=$3 AND g.grantee_id=$4 AND g.status='active'`, agentID, ref.ID, ref.Version, userID).
+				Scan(&agent.Slug, &agent.Name, &agent.Description, &agent.Visibility, &schema)
+		}
+	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, httpx.NotFound("Agent 不存在")
 	}
@@ -215,7 +235,7 @@ func (h *Handler) resolveScope(c echo.Context, agentID uuid.UUID) (*ScopedAgent,
 	if h.scopes == nil {
 		return nil, httpx.NotFound("Agent 不存在")
 	}
-	agent, err := h.scopes.ResolveAgent(c.Request().Context(), uid, agentID)
+	agent, err := h.scopes.ResolveAgent(runtime.WithMCPCaller(c.Request().Context(), auth.PrincipalFrom(c)), uid, agentID)
 	if err != nil {
 		return nil, err
 	}
@@ -320,4 +340,25 @@ func scopedTools(agent *ScopedAgent) []ToolDescriptor {
 		}
 	}
 	return tools
+}
+
+func (h *Handler) retryScope(c echo.Context, id uuid.UUID, rpc rpcRequest) *ScopedAgent {
+	dir, ok := h.scopes.(*Directory)
+	if !ok || !agentgrant.Readable(dir.sharingMode) || rpc.Method != "tools/call" || rpc.JSONRPC != "2.0" {
+		return nil
+	}
+	var call rpcToolCallParams
+	if json.Unmarshal(rpc.Params, &call) != nil || (call.Name != "run_agent" && call.Name != "start_agent_run") {
+		return nil
+	}
+	var req RunAgentRequest
+	scope := &ScopedAgent{ID: id}
+	if decodeToolArguments(call.Arguments, &req) != nil || bindScopedAgent(&req, scope) != nil {
+		return nil
+	}
+	hash, err := runtime.HashIdempotencyKey(req.IdempotencyKey)
+	if err != nil || !agentgrant.AllowsRetry(c.Request().Context(), dir.pool, auth.PrincipalFrom(c), id, hash[:], "mcp") {
+		return nil
+	}
+	return scope
 }

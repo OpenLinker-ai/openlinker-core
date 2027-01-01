@@ -49,6 +49,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		err = withDatabaseURL(args[1:], stderr, func(databaseURL string) error { return openCluster(ctx, databaseURL) })
 	case "database-version":
 		err = withDatabaseURL(args[1:], stderr, func(databaseURL string) error { return databaseVersion(ctx, databaseURL, stdout) })
+	case "check-suites":
+		err = checkSuitesCommand(args[1:], stdout, stderr)
+	case "readiness":
+		err = readinessCommand(ctx, args[1:], stdout, stderr)
 	case "ordinary-run":
 		err = ordinaryRunCommand(ctx, args[1:], stdout, stderr)
 	default:
@@ -66,7 +70,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 }
 
 func usage(w io.Writer) {
-	fmt.Fprintln(w, "usage: core-compat-probe <free-port|create-database|drop-database|open-cluster|database-version|ordinary-run> [flags]")
+	fmt.Fprintln(w, "usage: core-compat-probe <free-port|create-database|drop-database|open-cluster|database-version|check-suites|readiness|ordinary-run> [flags]")
 }
 
 func withDatabaseFlags(args []string, stderr io.Writer, do func(admin, name string) error) error {

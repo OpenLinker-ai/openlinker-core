@@ -162,12 +162,16 @@ func (h *CLILoginHandler) Start(c echo.Context) error {
 	if req.RedirectURI == "" && req.State != "" {
 		return cliError("INVALID_REQUEST")
 	}
-	if len(req.Scopes) == 0 || len(req.Scopes) > len(cliScopes) {
+	allowed := cliScopes
+	if h.svc.sharingEnabled() {
+		allowed = append(slices.Clone(cliScopes), "shared-agents:run")
+	}
+	if len(req.Scopes) == 0 || len(req.Scopes) > len(allowed) {
 		return cliError("INVALID_SCOPE")
 	}
 	seen := map[string]bool{}
 	for _, scope := range req.Scopes {
-		if !slices.Contains(cliScopes, scope) || seen[scope] {
+		if !slices.Contains(allowed, scope) || seen[scope] {
 			return cliError("INVALID_SCOPE")
 		}
 		seen[scope] = true
@@ -262,7 +266,14 @@ func (h *CLILoginHandler) Inspect(c echo.Context) error {
 	if !g.ExpiresAt.After(h.svc.now()) || g.Status != "pending" {
 		return cliError("INVALID_GRANT")
 	}
-	return c.JSON(200, map[string]any{"client_name": "OpenLinker CLI", "instance_url": h.frontend, "user_code": code[:4] + "-" + code[4:], "scopes": g.Scopes, "expires_at": g.ExpiresAt, "token_lifetime_days": 30, "redirect_uri": g.RedirectURI})
+	out := map[string]any{"client_name": "OpenLinker CLI", "instance_url": h.frontend, "user_code": code[:4] + "-" + code[4:], "scopes": g.Scopes, "expires_at": g.ExpiresAt, "token_lifetime_days": 30, "redirect_uri": g.RedirectURI}
+	if err = h.svc.presentCLI(ctx, tx, g, uid, out); err != nil {
+		return err
+	}
+	if err = tx.Commit(ctx); err != nil {
+		return httpx.Internal("CLI authorization unavailable")
+	}
+	return c.JSON(200, out)
 }
 
 func (h *CLILoginHandler) Decide(c echo.Context) error {
@@ -271,8 +282,9 @@ func (h *CLILoginHandler) Decide(c echo.Context) error {
 		return err
 	}
 	var req struct {
-		UserCode string `json:"user_code"`
-		Approve  *bool  `json:"approve"`
+		UserCode            string `json:"user_code"`
+		Approve             *bool  `json:"approve"`
+		CollaborationDigest string `json:"collaboration_digest"`
 	}
 	if err := cliDecode(c, &req); err != nil {
 		return err
@@ -301,6 +313,9 @@ func (h *CLILoginHandler) Decide(c echo.Context) error {
 	authCode := ""
 	var codeHash *string
 	if *req.Approve {
+		if err = h.svc.approveCLI(ctx, tx, g, uid, req.CollaborationDigest); err != nil {
+			return err
+		}
 		// Preflight improves consent UX; issuance still checks under the shared
 		// quota lock because other requests can create tokens after approval.
 		count, err := h.svc.queries.WithTx(tx).CountActiveUserTokensByUser(ctx, uid)
@@ -436,7 +451,11 @@ func (h *CLILoginHandler) Exchange(c echo.Context) error {
 		return err
 	}
 	expires := h.svc.now().Add(cliTokenTTL)
-	token, err := h.svc.createInTx(ctx, tx, *g.UserID, &CreateRequest{Name: "OpenLinker CLI", Scopes: g.Scopes, ExpiresAt: &expires})
+	frozen, err := h.svc.frozenCLI(ctx, tx, g)
+	if err != nil {
+		return err
+	}
+	token, err := h.svc.createInTx(ctx, tx, *g.UserID, &CreateRequest{Name: "OpenLinker CLI", Scopes: g.Scopes, ExpiresAt: &expires}, frozen)
 	if err != nil {
 		var response *httpx.HTTPError
 		if errors.As(err, &response) && response.Code == httpx.CodeConflict {

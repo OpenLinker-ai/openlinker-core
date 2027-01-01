@@ -144,15 +144,12 @@ INSERT INTO agent_availability_alerts (
 	insertAlert(unreadAlert, firstAgent, firstOwner, "availability_failed", nil, created.Add(6*time.Hour), created.Add(7*time.Hour))
 	insertAlert(recoveredAlert, secondAgent, secondOwner, "availability_recovered", nil, created.Add(time.Hour), created.Add(time.Hour))
 
-	migrateTestDatabaseToCurrent(t, databaseURL)
-	if CoreVersion != 109 {
-		t.Fatalf("CoreVersion = %d, want 109", CoreVersion)
-	}
+	migrateTestDatabaseToVersion(t, databaseURL, 109)
 	snapshot, err := Inspect(ctx, databaseURL)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if current, err := snapshot.ValidateCoreUp(); err != nil || !current {
+	if current, err := snapshot.ValidateCoreUp(); err != nil || current || snapshot.Core.Version != 109 {
 		t.Fatalf("populated upgrade failed fingerprint validation: current=%v err=%v", current, err)
 	}
 	if snapshot.CoreShape.RuntimeSchemas != 13 || snapshot.CoreShape.CurrentRuntime != 1 {
@@ -251,6 +248,7 @@ SET consecutive_failures = EXCLUDED.consecutive_failures, updated_at = NOW()`, f
 	if err := conn.QueryRow(ctx, `SELECT count(*) FROM notifications`).Scan(&total); err != nil || total != 2 {
 		t.Fatalf("the trigger mirrored %d alerts, want the 2 that were written: %v", total, err)
 	}
+	migrateTestDatabaseToCurrent(t, databaseURL)
 	snapshot, err = Inspect(ctx, databaseURL)
 	if err != nil {
 		t.Fatal(err)
@@ -273,14 +271,14 @@ func TestAgentPresenceMigrationRollbackAndReapply(t *testing.T) {
 		t.Skip("TEST_DATABASE_URL is required")
 	}
 	databaseURL := createMigrationTestDatabase(t, base)
-	migrateTestDatabaseToCurrent(t, databaseURL)
+	migrateTestDatabaseToVersion(t, databaseURL, 109)
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	snapshot, err := Inspect(ctx, databaseURL)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if noop, err := snapshot.ValidateCoreUp(); err != nil || !noop {
+	if noop, err := snapshot.ValidateCoreUp(); err != nil || noop || snapshot.Core.Version != 109 {
 		t.Fatalf("fresh 109 preflight: noop=%t err=%v", noop, err)
 	}
 

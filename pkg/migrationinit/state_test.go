@@ -102,7 +102,7 @@ func TestValidateCloudUp(t *testing.T) {
 	current := fresh
 	current.Cloud = MigrationTableState{Exists: true, Rows: 1, Version: CloudVersion}
 	current.CloudShape = currentCloudShape()
-	current.NonBookkeepingObjects = 113
+	current.NonBookkeepingObjects = current.CoreShape.Tables + current.CloudShape.Tables
 
 	tests := []struct {
 		name      string
@@ -156,15 +156,19 @@ func currentCoreSnapshot() Snapshot {
 	return Snapshot{
 		Core:                    MigrationTableState{Exists: true, Rows: 1, Version: CoreVersion},
 		CoreShape:               currentCoreShape(),
-		NonBookkeepingObjects:   106,
+		NonBookkeepingObjects:   currentCoreShape().Tables,
 		CallbackOwnerIndexValid: true,
 	}
 }
 
 func currentCoreShape() SchemaShape {
+	return CurrentCoreShape()
+}
+
+func presenceCoreShape() SchemaShape {
 	return SchemaShape{
-		Digest:            CoreSchemaDigest,
-		Tables:            106,
+		Digest: CoreCollaborationPredecessorDigest,
+		Tables: 106, Columns: 1207, GuardFunctions: 80,
 		Constraints:       829,
 		Indexes:           339,
 		Triggers:          86,
@@ -184,6 +188,7 @@ func currentCoreShape() SchemaShape {
 // only the published-signal retention index.
 func signalRetentionPredecessorCoreSnapshot() Snapshot {
 	s := currentCoreSnapshot()
+	s.CoreShape = presenceCoreShape()
 	s.Core.Version = CoreSignalRetentionPredecessorVersion
 	s.CoreShape.Digest = CoreSignalRetentionPredecessorDigest
 	s.CoreShape.Tables = 91
@@ -191,6 +196,8 @@ func signalRetentionPredecessorCoreSnapshot() Snapshot {
 	s.CoreShape.Indexes = 308
 	s.NonBookkeepingObjects = 91
 	s.CoreShape.Triggers = 80
+	s.CoreShape.Columns = 1052
+	s.CoreShape.GuardFunctions = 72
 	return s
 }
 
@@ -198,6 +205,7 @@ func signalRetentionPredecessorCoreSnapshot() Snapshot {
 // the two Agent MCP transport columns and their CHECK constraints.
 func mcpTransportPredecessorCoreSnapshot() Snapshot {
 	s := currentCoreSnapshot()
+	s.CoreShape = presenceCoreShape()
 	s.Core.Version = CoreMCPTransportPredecessorVersion
 	s.CoreShape.Digest = CoreMCPTransportPredecessorDigest
 	s.CoreShape.Tables = 91
@@ -205,6 +213,8 @@ func mcpTransportPredecessorCoreSnapshot() Snapshot {
 	s.CoreShape.Indexes = 309
 	s.NonBookkeepingObjects = 91
 	s.CoreShape.Triggers = 80
+	s.CoreShape.Columns = 1052
+	s.CoreShape.GuardFunctions = 72
 	return s
 }
 
@@ -212,6 +222,7 @@ func mcpTransportPredecessorCoreSnapshot() Snapshot {
 // only the run revision column.
 func workflowRevisionPredecessorCoreSnapshot() Snapshot {
 	s := currentCoreSnapshot()
+	s.CoreShape = presenceCoreShape()
 	s.Core.Version = CoreWorkflowRevisionPredecessorVersion
 	s.CoreShape.Digest = CoreWorkflowRevisionPredecessorDigest
 	s.CoreShape.Tables = 96
@@ -219,11 +230,14 @@ func workflowRevisionPredecessorCoreSnapshot() Snapshot {
 	s.CoreShape.Indexes = 322
 	s.NonBookkeepingObjects = 96
 	s.CoreShape.Triggers = 80
+	s.CoreShape.Columns = 1119
+	s.CoreShape.GuardFunctions = 72
 	return s
 }
 
 func agentPresencePredecessorCoreSnapshot() Snapshot {
 	s := currentCoreSnapshot()
+	s.CoreShape = presenceCoreShape()
 	s.Core.Version = CoreAgentPresencePredecessorVersion
 	s.CoreShape.Digest = CoreAgentPresencePredecessorDigest
 	s.CoreShape.Tables = 104
@@ -231,11 +245,14 @@ func agentPresencePredecessorCoreSnapshot() Snapshot {
 	s.CoreShape.Indexes = 333
 	s.CoreShape.Triggers = 85
 	s.NonBookkeepingObjects = 104
+	s.CoreShape.Columns = 1191
+	s.CoreShape.GuardFunctions = 79
 	return s
 }
 
 func registryProjectionPredecessorCoreSnapshot() Snapshot {
 	s := currentCoreSnapshot()
+	s.CoreShape = presenceCoreShape()
 	s.Core.Version = CoreRegistryProjectionPredecessorVersion
 	s.CoreShape.Digest = CoreRegistryProjectionPredecessorDigest
 	s.CoreShape.Tables = 97
@@ -243,11 +260,14 @@ func registryProjectionPredecessorCoreSnapshot() Snapshot {
 	s.CoreShape.Indexes = 324
 	s.CoreShape.Triggers = 80
 	s.NonBookkeepingObjects = 97
+	s.CoreShape.Columns = 1138
+	s.CoreShape.GuardFunctions = 72
 	return s
 }
 
 func catalogSourcesPredecessorCoreSnapshot() Snapshot {
 	s := currentCoreSnapshot()
+	s.CoreShape = presenceCoreShape()
 	s.Core.Version = CoreCatalogSourcesPredecessorVersion
 	s.CoreShape.Digest = CoreCatalogSourcesPredecessorDigest
 	s.CoreShape.Tables = 96
@@ -255,6 +275,8 @@ func catalogSourcesPredecessorCoreSnapshot() Snapshot {
 	s.CoreShape.Indexes = 322
 	s.NonBookkeepingObjects = 96
 	s.CoreShape.Triggers = 80
+	s.CoreShape.Columns = 1120
+	s.CoreShape.GuardFunctions = 72
 	return s
 }
 
@@ -262,6 +284,7 @@ func catalogSourcesPredecessorCoreSnapshot() Snapshot {
 // the workflow version tables and the version foreign keys.
 func workflowVersionsPredecessorCoreSnapshot() Snapshot {
 	s := currentCoreSnapshot()
+	s.CoreShape = presenceCoreShape()
 	s.Core.Version = CoreWorkflowVersionsPredecessorVersion
 	s.CoreShape.Digest = CoreWorkflowVersionsPredecessorDigest
 	s.CoreShape.Tables = 94
@@ -269,6 +292,8 @@ func workflowVersionsPredecessorCoreSnapshot() Snapshot {
 	s.CoreShape.Indexes = 316
 	s.NonBookkeepingObjects = 94
 	s.CoreShape.Triggers = 80
+	s.CoreShape.Columns = 1097
+	s.CoreShape.GuardFunctions = 72
 	return s
 }
 
@@ -276,6 +301,7 @@ func workflowVersionsPredecessorCoreSnapshot() Snapshot {
 // the workflow attempt, logical node and stop tables and columns.
 func workflowAttemptsPredecessorCoreSnapshot() Snapshot {
 	s := currentCoreSnapshot()
+	s.CoreShape = presenceCoreShape()
 	s.Core.Version = CoreWorkflowAttemptsPredecessorVersion
 	s.CoreShape.Digest = CoreWorkflowAttemptsPredecessorDigest
 	s.CoreShape.Tables = 92
@@ -283,6 +309,8 @@ func workflowAttemptsPredecessorCoreSnapshot() Snapshot {
 	s.CoreShape.Indexes = 310
 	s.NonBookkeepingObjects = 92
 	s.CoreShape.Triggers = 80
+	s.CoreShape.Columns = 1061
+	s.CoreShape.GuardFunctions = 72
 	return s
 }
 
@@ -290,6 +318,7 @@ func workflowAttemptsPredecessorCoreSnapshot() Snapshot {
 // the workflow_admission table and the cancellation request columns.
 func workflowAdmissionPredecessorCoreSnapshot() Snapshot {
 	s := currentCoreSnapshot()
+	s.CoreShape = presenceCoreShape()
 	s.Core.Version = CoreWorkflowAdmissionPredecessorVersion
 	s.CoreShape.Digest = CoreWorkflowAdmissionPredecessorDigest
 	s.CoreShape.Tables = 91
@@ -297,6 +326,8 @@ func workflowAdmissionPredecessorCoreSnapshot() Snapshot {
 	s.CoreShape.Indexes = 309
 	s.NonBookkeepingObjects = 91
 	s.CoreShape.Triggers = 80
+	s.CoreShape.Columns = 1054
+	s.CoreShape.GuardFunctions = 72
 	return s
 }
 
@@ -316,13 +347,15 @@ func withInvalidCoreIndexes(snapshot Snapshot, count int64) Snapshot {
 }
 
 func authenticationPredecessorCoreShape() SchemaShape {
-	shape := currentCoreShape()
+	shape := presenceCoreShape()
 	shape.Digest = CoreAuthenticationPredecessorDigest
 	shape.Tables = 88
 	shape.Constraints = 714
 	shape.Indexes = 303
 	shape.Triggers = 75
 	shape.RuntimeSchemas = 12
+	shape.Columns = 1043
+	shape.GuardFunctions = 68
 	return shape
 }
 
@@ -333,6 +366,8 @@ func publicationPredecessorCoreSnapshot() Snapshot {
 	shape.Tables = 84
 	shape.Constraints = 691
 	shape.Indexes = 290
+	shape.Columns = 1011
+	shape.GuardFunctions = 68
 	return Snapshot{
 		Core:                    MigrationTableState{Exists: true, Rows: 1, Version: CorePackagePublicationPredecessorVersion},
 		CoreShape:               shape,
@@ -355,8 +390,8 @@ func upgradeableCoreSnapshot() Snapshot {
 
 func upgradeableCoreShape() SchemaShape {
 	return SchemaShape{
-		Digest:            CoreUpgradeSchemaDigest,
-		Tables:            73,
+		Digest: CoreUpgradeSchemaDigest,
+		Tables: 73, Columns: 916, GuardFunctions: 65,
 		Constraints:       626,
 		Indexes:           267,
 		Triggers:          70,
@@ -386,8 +421,8 @@ func reviewedBridgeCoreSnapshot() Snapshot {
 
 func reviewedBridgeCoreShape() SchemaShape {
 	return SchemaShape{
-		Digest:            CoreReviewedBridgeSchemaDigest,
-		Tables:            72,
+		Digest: CoreReviewedBridgeSchemaDigest,
+		Tables: 72, Columns: 905, GuardFunctions: 65,
 		Constraints:       615,
 		Indexes:           265,
 		Triggers:          70,
@@ -417,8 +452,8 @@ func legacyBridgeCoreSnapshot() Snapshot {
 
 func legacyBridgeCoreShape() SchemaShape {
 	return SchemaShape{
-		Digest:            CoreLegacyBridgeSchemaDigest,
-		Tables:            69,
+		Digest: CoreLegacyBridgeSchemaDigest,
+		Tables: 69, Columns: 849, GuardFunctions: 65,
 		Constraints:       587,
 		Indexes:           259,
 		Triggers:          70,
@@ -468,7 +503,7 @@ func legacyBridgeCloudSnapshot(current Snapshot) Snapshot {
 }
 
 func currentCloudShape() SchemaShape {
-	return SchemaShape{Digest: CloudSchemaDigest, Tables: 7, Constraints: 72, Indexes: 30, Triggers: 5, GuardFunctions: 1}
+	return SchemaShape{Digest: CloudSchemaDigest, Tables: 7, Columns: 103, Constraints: 72, Indexes: 30, Triggers: 5, GuardFunctions: 1}
 }
 
 func withCoreState(snapshot Snapshot, state MigrationTableState) Snapshot {
@@ -523,6 +558,7 @@ func withUnclassifiedBrowserAgents(snapshot Snapshot, count int64) Snapshot {
 
 func metadataPredecessorCoreSnapshot() Snapshot {
 	s := currentCoreSnapshot()
+	s.CoreShape = presenceCoreShape()
 	s.CoreShape = authenticationPredecessorCoreShape()
 	s.Core.Version = CoreResourceMetadataPredecessorVersion
 	s.CoreShape.Digest = CoreResourceMetadataPredecessorDigest
@@ -531,16 +567,21 @@ func metadataPredecessorCoreSnapshot() Snapshot {
 	s.CoreShape.Constraints = 692
 	s.CoreShape.Indexes = 293
 	s.NonBookkeepingObjects = 84
+	s.CoreShape.Columns = 1015
+	s.CoreShape.GuardFunctions = 68
 	return s
 }
 
 func featureUpgradePredecessorCoreSnapshot() Snapshot {
 	s := currentCoreSnapshot()
+	s.CoreShape = presenceCoreShape()
 	s.CoreShape = authenticationPredecessorCoreShape()
 	s.NonBookkeepingObjects = 88
 	s.Core.Version = CoreFeatureUpgradePredecessorVersion
 	s.CoreShape.Digest = CoreFeatureUpgradePredecessorDigest
 	s.CoreShape.Constraints = 713
 	s.CoreShape.RuntimeSchemas = 11
+	s.CoreShape.Columns = 1041
+	s.CoreShape.GuardFunctions = 68
 	return s
 }

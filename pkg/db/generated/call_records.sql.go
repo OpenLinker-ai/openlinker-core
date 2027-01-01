@@ -113,6 +113,7 @@ WHERE (
     OR ($2 = 'received' AND a.creator_id = $1)
     OR ($2 = 'all' AND (r.user_id = $1 OR a.creator_id = $1))
 )
+AND NOT EXISTS (SELECT FROM workflow_private_children k WHERE k.run_id=r.id)
 AND (
     $3 = ''
     OR r.id::text ILIKE '%' || $3 || '%'
@@ -302,6 +303,7 @@ WHERE (
     OR ($2 = 'received' AND a.creator_id = $1)
     OR ($2 = 'all' AND (r.user_id = $1 OR a.creator_id = $1))
 )
+AND NOT EXISTS (SELECT FROM workflow_private_children k WHERE k.run_id=r.id)
 AND (
     $3 = ''
     OR r.id::text ILIKE '%' || $3 || '%'

@@ -62,7 +62,7 @@ func TestRuntimeControlledMTLSRejectsInvalidAuthorization(t *testing.T) {
 				require.NoError(t, err)
 			}
 			if scenario == "expired_operation" {
-				permit.DeadlineAt = time.Now().Add(300 * time.Millisecond)
+				require.NoError(t, pool.QueryRow(ctx, `SELECT clock_timestamp()+interval '300 milliseconds'`).Scan(&permit.DeadlineAt))
 			}
 			if scenario != "unbound" {
 				_, err = svc.UpgradeRuntimeNode(ctx, f.nodeID, actor, permit)
@@ -76,7 +76,7 @@ func TestRuntimeControlledMTLSRejectsInvalidAuthorization(t *testing.T) {
 			status := http.StatusConflict
 			switch scenario {
 			case "expired_operation":
-				time.Sleep(time.Until(permit.DeadlineAt) + 20*time.Millisecond)
+				waitForRuntimeDatabaseDeadline(t, pool, permit.DeadlineAt)
 			case "superseded_operation":
 				_, err = svc.UpgradeRuntimeNode(ctx, f.nodeID, actor, upgradeRequest("restart_after_drain", upgradeVersionA, upgradeVersionA, 1))
 				require.NoError(t, err)

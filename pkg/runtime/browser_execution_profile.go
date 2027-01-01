@@ -144,7 +144,11 @@ func (s *Service) inspectRuntimeAgentExecutionProfile(
 	if s == nil || s.pool == nil || agentID == uuid.Nil {
 		return runtimeAgentExecutionProfile{}, errors.New("Runtime Agent profile store is unavailable")
 	}
-	stored, err := db.New(s.pool).GetRuntimeAgentExecutionProfile(ctx, agentID)
+	queries := s.queries
+	if queries == nil {
+		queries = db.New(s.pool)
+	}
+	stored, err := queries.GetRuntimeAgentExecutionProfile(ctx, agentID)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return runtimeAgentExecutionProfile{}, nil

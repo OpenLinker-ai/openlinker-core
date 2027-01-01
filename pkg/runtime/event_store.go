@@ -108,6 +108,7 @@ type RuntimeAttemptIdentity struct {
 // EventStore never accepts a token or transport assertion in place of it.
 type RuntimeEventPrincipal struct {
 	AgentID                         uuid.UUID
+	NativeBinding                   string
 	RuntimeContractDigest           string
 	CredentialID                    *uuid.UUID
 	NodeID                          *uuid.UUID
@@ -176,10 +177,11 @@ var runtimeEventTypePattern = regexp.MustCompile(`^[a-z][a-z0-9_]*(\.[a-z][a-z0-
 // from a worker would let an untrusted executor forge lifecycle evidence (or
 // trip the terminal-event database invariant before Result finalization).
 var coreOwnedRuntimeEventTypes = map[string]struct{}{
-	"run.completed":  {},
-	"run.failed":     {},
-	"run.canceled":   {},
-	"run.stream.gap": {},
+	"run.interaction.waiting": {},
+	"run.completed":           {},
+	"run.failed":              {},
+	"run.canceled":            {},
+	"run.stream.gap":          {},
 }
 
 // RuntimeEventFingerprint computes the Core-owned payload fingerprint. The
@@ -231,6 +233,8 @@ func (s *EventStore) Append(
 	}
 
 	var ack RuntimeEventAck
+	var rejected error
+	_, malformed := request.Payload["visibility"].(invalidArtifactVisibility)
 	err = pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 		queries := db.New(tx)
 		lockedPrincipal, err := lockRuntimePrincipal(ctx, queries, principal)
@@ -260,10 +264,22 @@ func (s *EventStore) Append(
 		}
 		if found {
 			if !storedRuntimeEventMatches(stored, identity, request.ClientEventSeq, fingerprint) {
-				return newRuntimeEventError(RuntimeEventErrorIDConflict, nil)
+				rejected = newRuntimeEventError(RuntimeEventErrorIDConflict, nil)
+				if !runtimeIdentityMatchesAttempt(identity, stored.attempt) {
+					return rejected
+				}
+				if _, err := authorizeRuntimeAttemptPrincipal(ctx, queries, principal, identity, stored.attempt, true); err != nil {
+					return rejected
+				}
+				return correctArtifactEvent(ctx, tx, identity, stored.clientEventSeq, fingerprint, malformed)
 			}
 			if _, err := authorizeRuntimeAttemptPrincipal(ctx, queries, principal, identity, stored.attempt, true); err != nil {
 				return err
+			}
+			if malformed {
+				if err := correctArtifactEvent(ctx, tx, identity, stored.clientEventSeq, fingerprint, true); err != nil {
+					return err
+				}
 			}
 			ack = RuntimeEventAck{
 				ClientEventID:  request.ClientEventID,
@@ -278,7 +294,18 @@ func (s *EventStore) Append(
 		}
 
 		if run.status != "running" || run.dispatchState == "terminal" || run.dispatchState == "dead_letter" {
-			return newRuntimeEventError(RuntimeEventErrorRunAlreadyTerminal, nil)
+			rejected = newRuntimeEventError(RuntimeEventErrorRunAlreadyTerminal, nil)
+			if request.EventType != artifactDeltaType {
+				return rejected
+			}
+			attempt, err := getRuntimeEventAttempt(ctx, queries, identity.RunID, identity.AttemptID)
+			if err != nil || !runtimeIdentityMatchesAttempt(identity, attempt) {
+				return rejected
+			}
+			if _, err := authorizeRuntimeAttemptPrincipal(ctx, queries, principal, identity, attempt, true); err != nil {
+				return rejected
+			}
+			return correctArtifactEvent(ctx, tx, identity, request.ClientEventSeq, fingerprint, malformed)
 		}
 		if run.dispatchState != "executing" || run.activeAttemptID == nil || *run.activeAttemptID != identity.AttemptID {
 			return newRuntimeEventError(RuntimeEventErrorStaleLease, nil)
@@ -305,6 +332,12 @@ func (s *EventStore) Append(
 		if err != nil {
 			return err
 		}
+		if err = verifyBatchNativeExecution(ctx, tx, principal, identity, agentWorking); err != nil {
+			if errors.Is(err, errBatchDenied) {
+				return newRuntimeEventError(RuntimeEventErrorStaleLease, err)
+			}
+			return err
+		}
 		deadlinesValid := runtimeEventDeadlinesValid(run.databaseNow, run.runDeadlineAt, attempt.leaseExpiresAt, attempt.attemptDeadlineAt)
 		if authorization.resumed {
 			// A consumed spool-upload grant replaces the source Session lease
@@ -324,7 +357,8 @@ func (s *EventStore) Append(
 			ClientEventSeq: request.ClientEventSeq,
 		})
 		if err == nil {
-			return newRuntimeEventError(RuntimeEventErrorIDConflict, nil)
+			rejected = newRuntimeEventError(RuntimeEventErrorIDConflict, nil)
+			return correctArtifactEvent(ctx, tx, identity, request.ClientEventSeq, fingerprint, malformed)
 		}
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return err
@@ -333,6 +367,12 @@ func (s *EventStore) Append(
 		// Every writer uses the same Run-row -> advisory-lock order. The
 		// advisory lock keeps global sequence allocation compatible with system
 		// event writers while they are migrated to this shared store.
+		if err := verifyFreshEvidence(ctx, tx, principal, identity, freshExecuting); err != nil {
+			if !freshDenied(err) {
+				return err
+			}
+			return newRuntimeEventError(RuntimeEventErrorStaleLease, err)
+		}
 		if err := queries.LockRunEventSequence(ctx, identity.RunID); err != nil {
 			return err
 		}
@@ -361,6 +401,11 @@ func (s *EventStore) Append(
 			return err
 		}
 
+		if request.EventType == artifactDeltaType {
+			if err := recordArtifactEvent(ctx, tx, identity, request, inserted.ID); err != nil {
+				return err
+			}
+		}
 		if err := mcpbinding.RecordReceipt(ctx, tx, identity.RunID, principal.AgentID, request.EventType, payload); err != nil && !errors.Is(err, mcpbinding.ErrInvalidReceipt) {
 			return err
 		}
@@ -399,7 +444,7 @@ func (s *EventStore) Append(
 	if err != nil {
 		return RuntimeEventAck{}, err
 	}
-	return ack, nil
+	return ack, rejected
 }
 
 // AppendEvent is a naming-compatible wrapper for callers that make the event

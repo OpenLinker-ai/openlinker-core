@@ -34,9 +34,11 @@ import (
 	"golang.org/x/time/rate"
 
 	"github.com/OpenLinker-ai/openlinker-core/pkg/agent"
+	"github.com/OpenLinker-ai/openlinker-core/pkg/agentgrant"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/alertmirror"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/attachment"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/auth"
+	"github.com/OpenLinker-ai/openlinker-core/pkg/collaboration"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/config"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/coreapi"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/db"
@@ -49,6 +51,8 @@ import (
 	"github.com/OpenLinker-ai/openlinker-core/pkg/ratelimit"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/runtime"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/runtimepki"
+	"github.com/OpenLinker-ai/openlinker-core/pkg/webtransport"
+	"github.com/OpenLinker-ai/openlinker-core/pkg/workauthority"
 )
 
 const maxRequestBodySize = "8M"
@@ -130,6 +134,14 @@ func main() {
 	}
 	defer pool.Close()
 	log.Info().Msg("database connected")
+	if !runtimeAttachOnly {
+		if err := agentgrant.CheckDrain(rootCtx, pool, cfg.AgentSharingMode); err != nil {
+			log.Fatal().Err(err).Msg("agent sharing has unfinished runs")
+		}
+		if err := collaboration.NewHandler(pool, cfg, nil).Prepare(rootCtx); err != nil {
+			log.Fatal().Err(err).Msg("initialize collaboration authority failed")
+		}
+	}
 	var runtimePKI *runtimepki.Manager
 	if cfg.RuntimeMTLSListenerEnabled() && cfg.RuntimePKIMode == "auto" {
 		runtimePKI, err = runtimepki.NewManager(rootCtx, pool, cfg)
@@ -217,9 +229,11 @@ func main() {
 	}
 	registerHealthRoutes(e, cfg, pool, readiness)
 	opts := coreapi.Options{
-		CoreInstanceID:   coreInstanceID,
-		RuntimeSignalBus: runtimeSignalBus,
-		RuntimePKI:       runtimePKI,
+		ManagedCollaboration: true,
+		WorkPrepared:         !runtimeAttachOnly,
+		CoreInstanceID:       coreInstanceID,
+		RuntimeSignalBus:     runtimeSignalBus,
+		RuntimePKI:           runtimePKI,
 	}
 	if !runtimeAttachOnly {
 		if redisClient != nil {
@@ -288,6 +302,9 @@ func main() {
 	cancel()
 
 	shutdownPlan := newCoreShutdownPlan(srv, runtimeAttachOnly, cluster.Close)
+	if services != nil && services.Collaboration != nil {
+		shutdownPlan.RetireCollaboration = services.Collaboration.Retire
+	}
 	if services != nil && services.RuntimeController != nil {
 		shutdownPlan.ShutdownRuntimeController = services.RuntimeController.Shutdown
 	}
@@ -322,16 +339,20 @@ func requestLogger() echo.MiddlewareFunc {
 			}
 			req := c.Request()
 			res := c.Response()
+			path, rid, private := webtransport.LogRoute(c, attachment.LogPath(req.URL.Path))
 			ev := log.Info()
 			if err != nil {
-				ev = log.Warn().Err(err)
+				ev = log.Warn()
+				if !private {
+					ev = ev.Err(err)
+				}
 			}
 			ev.Str("method", req.Method).
-				Str("path", attachment.LogPath(req.URL.Path)).
+				Str("path", path).
 				Int("status", res.Status).
 				Int64("size", res.Size).
 				Dur("dur", time.Since(start)).
-				Str("rid", res.Header().Get(echo.HeaderXRequestID)).
+				Str("rid", rid).
 				Msg("http")
 			return nil
 		}
@@ -401,23 +422,17 @@ func newEcho(cfg *config.Config, stores ...emw.RateLimiterStore) *echo.Echo {
 	// client, so clients behind an unlisted proxy share one bucket.
 	trustedProxies, _ := cfg.CLIAuthProxyRanges()
 	e.IPExtractor = httpx.TrustedProxyIPExtractor(trustedProxies)
+	e.Use(webtransport.Protect)
 	e.Use(runtimeListenerIsolationForConfig(cfg))
-	e.Use(emw.Recover())
 	e.Use(emw.RequestID())
-	e.Use(emw.BodyLimitWithConfig(emw.BodyLimitConfig{
-		Limit: maxRequestBodySize,
-		// Attachment uploads bound themselves to 30 MB while reading.
-		Skipper: func(c echo.Context) bool {
-			return c.Request().Method == http.MethodPost && c.Request().URL.Path == attachment.RoutePath
-		},
-	}))
-	e.Use(emw.CORSWithConfig(emw.CORSConfig{
+	e.Use(webtransport.CORS(emw.CORSConfig{
 		AllowOrigins:     allowedCORSOrigins(cfg),
 		AllowCredentials: true,
 		AllowHeaders: []string{
 			echo.HeaderContentType,
 			echo.HeaderAuthorization,
 			"Idempotency-Key",
+			"X-Collaboration-Schema",
 			"Prefer",
 			"If-Match",
 			"Last-Event-ID",
@@ -426,6 +441,12 @@ func newEcho(cfg *config.Config, stores ...emw.RateLimiterStore) *echo.Echo {
 			echo.HeaderLocation,
 			"Idempotency-Replayed",
 			"Preference-Applied",
+		},
+	}, cfg.WorkLoginAllowedOrigins))
+	e.Use(emw.BodyLimitWithConfig(emw.BodyLimitConfig{
+		Limit: maxRequestBodySize,
+		Skipper: func(c echo.Context) bool {
+			return c.Request().Method == http.MethodPost && c.Request().URL.Path == attachment.RoutePath
 		},
 	}))
 	if cfg.IsProduction() {
@@ -722,6 +743,9 @@ func buildLLMClient(cfg *config.Config) llm.Client {
 // runMigrate validates or initializes the exact current schema in MIGRATIONS_DIR.
 func runMigrate(args []string) {
 	code := runMigrateCommandWith(args, os.Getenv, migrationinit.Inspect, func(sourceURL, databaseURL string) (migrator, error) {
+		if err := migrationinit.ValidateCoreSource(sourceURL); err != nil {
+			return nil, err
+		}
 		return migratecmd.New(sourceURL, databaseURL)
 	}, completeAlertNotificationMirror, os.Stdout, os.Stderr)
 	if code != 0 {
@@ -738,6 +762,11 @@ func completeAlertNotificationMirror(ctx context.Context, databaseURL string) (i
 	}
 	defer func() { _ = conn.Close(context.Background()) }()
 	result, err := alertmirror.Backfill(ctx, conn, alertmirror.Options{})
+	if err == nil {
+		if syncErr := workauthority.BackfillAccounts(ctx, conn); syncErr != nil {
+			return 0, fmt.Errorf("work account backfill: %w", syncErr)
+		}
+	}
 	return result.Inserted, err
 }
 

@@ -164,32 +164,9 @@ run_database_test() {
 
 (
   cd "$repository_root"
-  for migration_file in \
-    086_current_schema_init.up.sql \
-    087_browser_agent_execution_profile.up.sql \
-    088_browser_human_control.up.sql \
-    089_user_jwt_token_version.up.sql \
-    090_task_callback_owner_index.up.sql \
-    091_browser_interaction_policy.up.sql \
-    092_browser_observation_audit.up.sql \
-    093_skill_packages.up.sql \
-    094_cli_login.up.sql \
-    095_runtime_node_upgrade.up.sql \
-    096_skill_package_publication.up.sql \
-    097_resource_metadata.up.sql \
-    098_agent_mcp_bindings.up.sql \
-    099_runtime_node_upgrade_features.up.sql \
-    100_runtime_mtls_transition.up.sql \
-    101_runtime_signal_outbox_retention.up.sql \
-    102_agent_mcp_transport.up.sql \
-    103_workflow_admission_drain.up.sql \
-    104_workflow_execution_attempts.up.sql \
-    105_workflow_versions.up.sql \
-    106_workflow_run_revision.up.sql \
-    107_registry_catalog_sources.up.sql \
-    108_registry_projection.up.sql \
-    109_agent_presence_notifications.up.sql; do
-    apply_schema_file "$repository_root/migrations/$migration_file"
+  run_database_test "$normal_go_cache" ./pkg/migrationinit TestCollaborationMigrationSourceRequiresTheWholeChain
+  for migration_file in "$repository_root"/migrations/[0-9][0-9][0-9]_*.up.sql; do
+    apply_schema_file "$migration_file"
   done
   apply_schema_file "$repository_root/migrations/086_current_schema_init_verify.sql"
 

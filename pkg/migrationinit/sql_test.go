@@ -1,6 +1,7 @@
 package migrationinit
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -54,6 +55,15 @@ func TestCoreMigrationDirectoryContainsCurrentInitializerAndSupportedForwardMigr
 		"093_skill_packages.up.sql":                    true,
 		"094_cli_login.up.sql":                         true,
 		"094_cli_login.down.sql":                       true,
+	}
+	for version := int64(110); version <= CoreVersion; version++ {
+		source, ok := coreMigrationSources[version]
+		if !ok {
+			t.Fatalf("migration %d is missing from the manifest", version)
+		}
+		for _, direction := range []string{"up", "down"} {
+			want[fmt.Sprintf("%03d_%s.%s.sql", version, source.Name, direction)] = true
+		}
 	}
 	if len(paths) != len(want) {
 		t.Fatalf("migration SQL files = %v, want only current initializer and verifier", paths)
@@ -280,15 +290,37 @@ func TestCoreFoundationalInitializerContainsPredecessorContracts(t *testing.T) {
 func TestCoreInitializerVerifierCoversCatalogAndSeedState(t *testing.T) {
 	verify := readInitializer(t, "../../migrations/086_current_schema_init_verify.sql")
 	for _, fragment := range []string{
-		"public_tables <> 106",
-		"public_constraints <> 829",
-		"public_indexes <> 339",
-		"public_triggers <> 86",
-		"public_functions <> 80",
+		fmt.Sprintf("public_tables <> %d", CurrentCoreShape().Tables),
+		fmt.Sprintf("public_columns <> %d", CurrentCoreShape().Columns),
+		fmt.Sprintf("public_constraints <> %d", CurrentCoreShape().Constraints),
+		fmt.Sprintf("public_indexes <> %d", CurrentCoreShape().Indexes),
+		fmt.Sprintf("public_triggers <> %d", CurrentCoreShape().Triggers),
+		fmt.Sprintf("public_functions <> %d", CurrentCoreShape().GuardFunctions),
 		"NOT IN ('schema_migrations', 'schema_migrations_cloud')",
 		"Core initializer built-in skills are incomplete",
 		"Core Runtime schema contract initialization is inconsistent",
-		"count(*) FROM runtime_schema_contracts) <> 13",
+		"count(*) FROM runtime_schema_contracts) <> 15",
+		"112_interaction_requests",
+		"110_agent_collaboration",
+		"public.work_mode",
+		"public.work_accounts",
+		"public.work_sessions",
+		"public.work_flows",
+		"work_private_effect",
+		"work_private_webhook",
+		"work_private_delivery",
+		"public.work_parts",
+		"public.work_file_limits",
+		"public.work_file_chunks",
+		"public.work_plans",
+		"public.work_inbox_state",
+		"public.work_metric_publications",
+		"public.work_metric_waits",
+		"pilot_generation",
+		"work_metric_pilot_list",
+		"work_metric_pilot_exception",
+		"work_metric_clear",
+		"tgenabled",
 		"Core Runtime wire contract initialization is inconsistent",
 		"idx_runtime_node_certificates_retention",
 		"idx_runtime_sessions_credential_lifecycle",

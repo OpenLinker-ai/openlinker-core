@@ -33,7 +33,30 @@ type OpenLinkerManifest struct {
 }
 
 type ManifestFeatures struct {
-	AgentPresence bool `json:"agent_presence"`
+	AgentPresence  bool              `json:"agent_presence"`
+	AgentSharing   string            `json:"agent_sharing,omitempty"`
+	WorkItems      string            `json:"work_items,omitempty"`
+	WorkNotices    bool              `json:"work_notices_v1,omitempty"`
+	WorkSources    bool              `json:"work_sources_v1,omitempty"`
+	WorkP1Sources  bool              `json:"work_p1_sources_v1,omitempty"`
+	WorkExtensions map[string]string `json:"work_extensions_v1,omitempty"`
+}
+
+func manifestFeatures(cfg *config.Config) ManifestFeatures {
+	f := ManifestFeatures{AgentPresence: cfg.AgentPresenceOn()}
+	if cfg.AgentSharingOn() {
+		f.AgentSharing = cfg.AgentSharingMode
+	}
+	if cfg.WorkItemsOn() {
+		f.WorkItems = cfg.WorkItemsMode
+		f.WorkNotices = cfg.WorkNoticesEnabled
+		f.WorkSources = cfg.WorkSourcesEnabled && cfg.WorkItemsMode == "on"
+		f.WorkP1Sources = f.WorkSources && cfg.WorkP1SourcesEnabled && cfg.AgentSharingMode == "on"
+		f.WorkExtensions = cfg.WorkFeatureModes()
+	} else if mode := cfg.WorkExtension("interactions"); mode != "disabled" {
+		f.WorkExtensions = map[string]string{"interactions": mode}
+	}
+	return f
 }
 
 type ManifestBaseURLs struct {
@@ -252,9 +275,7 @@ func NewManifestWithRuntimeTransportPolicy(
 			ProductionA2A: "platform_parent_child_runs",
 			Builder:       "dag_async_agent_workflow_api",
 		},
-		Features: ManifestFeatures{
-			AgentPresence: cfg.AgentPresenceOn(),
-		},
+		Features: manifestFeatures(cfg),
 		Runtime: ManifestRuntime{
 			Enabled:                  runtimeEnabled,
 			MTLSRequired:             cfg.RuntimeMTLSEnabled,

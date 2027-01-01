@@ -102,6 +102,38 @@ func TestWorkflowConcurrentUpdatesNumberVersionsOnce(t *testing.T) {
 	require.Len(t, versions.Items, 2)
 }
 
+func TestWorkflowUpdateThatWaitedForAnotherSaveReportsTheVersionConflict(t *testing.T) {
+	f := okAgentFixture(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	gate, err := f.pool.Begin(ctx)
+	require.NoError(t, err)
+	defer func() { _ = gate.Rollback(context.Background()) }()
+	_, err = gate.Exec(ctx, `SELECT 1 FROM workflows WHERE id = $1 FOR UPDATE`, f.workflowID)
+	require.NoError(t, err)
+	var blocker int32
+	require.NoError(t, gate.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&blocker))
+
+	saves := make([]chan error, 2)
+	for i, message := range []string{"the first save waits for the workflow", "the second save waits behind the first"} {
+		saves[i] = make(chan error, 1)
+		go func(done chan<- error) {
+			_, saveErr := f.svc.UpdateWorkflow(ctx, f.ownerID, f.workflowID, 1, renamedDefinition(f, "renamed"))
+			done <- saveErr
+		}(saves[i])
+		blocker = backendBlockedBy(ctx, t, f, blocker, message)
+	}
+	require.NoError(t, gate.Commit(ctx))
+
+	require.NoError(t, <-saves[0])
+	err = <-saves[1]
+	requireWorkflowErrorCode(t, err, http.StatusConflict, "WORKFLOW_VERSION_CONFLICT")
+	var httpErr *httpx.HTTPError
+	require.ErrorAs(t, err, &httpErr)
+	require.Equal(t, map[string]any{"current_version": int32(2)}, httpErr.Details)
+}
+
 // A queued run executes the version current when it was created, even after
 // the workflow is edited; Retry executes the source run's version.
 func TestWorkflowRunsExecuteTheirPinnedVersion(t *testing.T) {

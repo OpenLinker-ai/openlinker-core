@@ -447,6 +447,30 @@ WHERE r.id = sqlc.arg(run_id)
           )
       )
       OR (
+          sqlc.arg(status) = 'timeout'
+          AND sqlc.arg(dispatch_state) = 'terminal'
+          AND sqlc.arg(error_code) = 'SESSION_ATTEMPT_EXPIRED'
+          AND sqlc.narg(attempt_id)::uuid IS NOT NULL
+          AND EXISTS (
+              SELECT 1
+              FROM run_attempts a
+              WHERE a.run_id = r.id
+                AND a.id = sqlc.narg(attempt_id)
+                AND a.executor_type = 'runtime'
+                AND a.lease_id = r.lease_id
+                AND a.fencing_token = r.fencing_token
+                AND a.error_code = sqlc.arg(error_code)
+                AND a.finished_at IS NOT NULL
+                AND a.result_id IS NULL
+                AND (
+                    (a.outcome = 'offer_expired' AND r.dispatch_state = 'offered'
+                     AND a.accepted_at IS NULL AND a.offer_expires_at <= a.finished_at)
+                    OR (a.outcome = 'lease_expired' AND r.dispatch_state = 'executing'
+                        AND a.accepted_at IS NOT NULL AND LEAST(a.lease_expires_at, a.attempt_deadline_at) <= a.finished_at)
+                )
+          )
+      )
+      OR (
           sqlc.arg(status) = 'failed'
           AND sqlc.arg(dispatch_state) = 'terminal'
           AND sqlc.arg(error_code) = 'ENDPOINT_RESULT_UNKNOWN'

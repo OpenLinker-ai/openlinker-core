@@ -17,8 +17,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/OpenLinker-ai/openlinker-core/pkg/agentgrant"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/browserpolicy"
 	db "github.com/OpenLinker-ai/openlinker-core/pkg/db/generated"
+	"github.com/OpenLinker-ai/openlinker-core/pkg/interaction"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/skillpackage"
 )
 
@@ -116,10 +118,12 @@ func newRuntimeLeaseError(code RuntimeLeaseErrorCode, cause error) error {
 // rejection, renewal, and disconnect cleanup. PostgreSQL is the only clock and
 // linearization point; no state decision in this service uses process time.
 type RuntimeLeaseService struct {
-	repository     runtimeLeaseRepository
-	coreInstanceID uuid.UUID
-	issuer         RuntimeInvocationCapabilityIssuer
-	config         RuntimeLeaseConfig
+	batchDeployment string
+	interactions    *interaction.Service
+	repository      runtimeLeaseRepository
+	coreInstanceID  uuid.UUID
+	issuer          RuntimeInvocationCapabilityIssuer
+	config          RuntimeLeaseConfig
 }
 
 func NewRuntimeLeaseService(
@@ -168,6 +172,18 @@ func (s *RuntimeLeaseService) ClaimOffer(
 		return nil, newRuntimeLeaseError(RuntimeLeaseErrorValidationFailed, nil)
 	}
 
+	var omitted []uuid.UUID
+	for {
+		assigned, err := s.claimEligibleOffer(ctx, principal, omitted)
+		var blocked *freshBlockedOffer
+		if !errors.As(err, &blocked) || slices.Contains(omitted, blocked.run) {
+			return assigned, err
+		}
+		omitted = append(omitted, blocked.run)
+	}
+}
+
+func (s *RuntimeLeaseService) claimEligibleOffer(ctx context.Context, principal RuntimeSessionPrincipal, omitted []uuid.UUID) (*RunAssignedPayload, error) {
 	var assigned *RunAssignedPayload
 	err := s.repository.WithTransaction(ctx, func(tx runtimeLeaseTransaction) error {
 		// hard_maintenance is a persistent dispatch fence. Draining still
@@ -176,7 +192,8 @@ func (s *RuntimeLeaseService) ClaimOffer(
 		if gateErr := tx.RequireRuntimeClusterOperation(ctx, RuntimeClusterClaim); gateErr != nil {
 			return gateErr
 		}
-		if _, err := s.lockPrincipal(ctx, tx, principal); err != nil {
+		locked, err := s.lockPrincipal(ctx, tx, principal)
+		if err != nil {
 			return err
 		}
 
@@ -186,6 +203,18 @@ func (s *RuntimeLeaseService) ClaimOffer(
 			if existing.DatabaseNow.Before(existing.OfferExpiresAt) {
 				payload, buildErr := s.assignmentFromExisting(principal, existing)
 				if buildErr != nil {
+					return buildErr
+				}
+				if buildErr = s.attachInteraction(ctx, tx, principal, &payload, false); buildErr != nil {
+					return buildErr
+				}
+				if buildErr = s.attachBatch(ctx, tx, principal, &payload); buildErr != nil {
+					return buildErr
+				}
+				if buildErr = attachFreshSession(ctx, tx, principal, &payload); buildErr != nil {
+					if freshDenied(buildErr) {
+						return s.finishAndReleaseOffer(ctx, tx, principal, offerEvidenceFromExisting(existing), "offer_rejected", "SESSION_AUTHORITY_REVOKED")
+					}
 					return buildErr
 				}
 				assigned = &payload
@@ -218,10 +247,18 @@ func (s *RuntimeLeaseService) ClaimOffer(
 			}
 		}
 
-		candidate, err := tx.LockNextClaimableRuntimeRunForAgent(
-			ctx,
-			runtimeClaimCandidateParams(principal.AgentID, principal.Features),
-		)
+		claim := runtimeClaimCandidateParams(principal.AgentID, principal.Features)
+		if err = filterNativeBatchClaim(ctx, tx, principal, locked, &claim); err != nil {
+			return err
+		}
+		if !s.interactions.Enabled() {
+			claim.InteractionFeatures = nil
+		}
+		if err = freshClaimFilter(ctx, tx, principal, &claim); err != nil {
+			return err
+		}
+		claim.FreshExcludedRuns = append(claim.FreshExcludedRuns, omitted...)
+		candidate, err := tx.LockNextClaimableRuntimeRunForAgent(ctx, claim)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
@@ -289,6 +326,21 @@ func (s *RuntimeLeaseService) ClaimOffer(
 		if err != nil {
 			return err
 		}
+		if err = s.attachInteraction(ctx, tx, principal, &payload, true); err != nil {
+			return err
+		}
+		if err = s.attachBatch(ctx, tx, principal, &payload); err != nil {
+			if IsRuntimeLeaseError(err, RuntimeLeaseErrorStaleLease) {
+				return &freshBlockedOffer{run: attempt.RunID}
+			}
+			return err
+		}
+		if err = attachFreshSession(ctx, tx, principal, &payload); err != nil {
+			if freshDenied(err) || freshTemporary(err) {
+				return &freshBlockedOffer{run: attempt.RunID}
+			}
+			return err
+		}
 		assigned = &payload
 		return nil
 	})
@@ -324,6 +376,9 @@ func runtimeClaimCandidateParams(
 		FullBrowserInteraction:  runtimeSessionUsesFullBrowserInteraction(features),
 		SkillPackageProviders:   skillpackage.CompatibleProviders(features),
 		MCPBindings:             slices.Contains(features, mcpbinding.Feature),
+		CollabCallers:           slices.Contains(features, agentgrant.Feature),
+		InteractionFeatures:     interactionFeatures(features),
+		DelegationRoles:         batchRoles(features),
 	}
 }
 
@@ -332,19 +387,38 @@ func runtimeClaimCandidateParams(
 // class, which is also the class of the legacy Agent-wide dispatch channel.
 func runtimeDispatchEligibilityClass(features []string) string {
 	params := runtimeClaimCandidateParams(uuid.Nil, features)
+	binding, isolated := NativeIsolationBinding(features)
+	fresh := isolated && slices.Contains(features, "fresh_session.v1")
 	if !params.BrowserExecutionProfile && !params.FullBrowserInteraction &&
-		len(params.SkillPackageProviders) == 0 && !params.MCPBindings {
+		len(params.SkillPackageProviders) == 0 && !params.MCPBindings && !params.CollabCallers && len(params.InteractionFeatures) == 0 &&
+		len(params.DelegationRoles) == 0 && !fresh {
 		return ""
 	}
 	providers := slices.Clone(params.SkillPackageProviders)
 	slices.Sort(providers)
-	return fmt.Sprintf(
+	class := fmt.Sprintf(
 		"browser=%t;full=%t;mcp=%t;skills=%s",
 		params.BrowserExecutionProfile,
 		params.FullBrowserInteraction,
 		params.MCPBindings,
 		strings.Join(providers, ","),
 	)
+	if params.CollabCallers {
+		class += ";collab=true"
+	}
+	if len(params.InteractionFeatures) != 0 {
+		class += ";interactions=" + strings.Join(params.InteractionFeatures, ",")
+	}
+	if len(params.DelegationRoles) != 0 {
+		class += ";delegation=" + strings.Join(params.DelegationRoles, ",")
+	}
+	if fresh {
+		class += fmt.Sprintf(";fresh=true;readonly=%t", slices.Contains(features, "readonly_input.v1"))
+	}
+	if fresh || slices.Contains(params.DelegationRoles, "child") {
+		class += ";native=" + binding
+	}
+	return class
 }
 
 func (s *RuntimeLeaseService) AckAssignment(
@@ -382,6 +456,12 @@ func (s *RuntimeLeaseService) AckAssignment(
 				!runOwnsAttempt(run, request.AttemptIdentity, principal.CredentialID) {
 				return newRuntimeLeaseError(RuntimeLeaseErrorStaleLease, nil)
 			}
+			if err := s.verifyBatchLease(ctx, tx, principal, request.AttemptIdentity, false); err != nil {
+				return err
+			}
+			if err := verifyFreshLease(ctx, tx, principal, request.AttemptIdentity, freshExecuting); err != nil {
+				return err
+			}
 			confirmed = confirmedPayload(request.AttemptIdentity, attempt)
 			return nil
 		}
@@ -418,6 +498,12 @@ func (s *RuntimeLeaseService) AckAssignment(
 		if mirrored.ID != request.AttemptIdentity.RunID || mirrored.DispatchState != string(RuntimeDispatchExecuting) ||
 			mirrored.AttemptCount != *accepted.AttemptNo {
 			return newRuntimeLeaseError(RuntimeLeaseErrorStaleLease, nil)
+		}
+		if err := s.verifyBatchLease(ctx, tx, principal, request.AttemptIdentity, true); err != nil {
+			return err
+		}
+		if err := verifyFreshLease(ctx, tx, principal, request.AttemptIdentity, freshAccepting); err != nil {
+			return err
 		}
 		confirmed = confirmedPayload(request.AttemptIdentity, accepted)
 		return nil
@@ -476,10 +562,16 @@ func (s *RuntimeLeaseService) RejectAssignment(
 		if err = s.finishAndReleaseOffer(ctx, tx, principal, evidence, "offer_rejected", string(request.ReasonCode)); err != nil {
 			return err
 		}
+		state := RuntimeDispatchPending
+		if store, ok := tx.(*postgresRuntimeLeaseTransaction); ok {
+			if err = store.tx.QueryRow(ctx, "SELECT dispatch_state FROM runs WHERE id=$1", evidence.RunID).Scan(&state); err != nil {
+				return err
+			}
+		}
 		rejected = RunAssignmentRejectedPayload{
 			AttemptIdentity: request.AttemptIdentity,
 			Outcome:         RuntimeOfferRejected,
-			DispatchState:   RuntimeDispatchPending,
+			DispatchState:   state,
 		}
 		return nil
 	})
@@ -524,6 +616,12 @@ func (s *RuntimeLeaseService) RenewLease(
 			return newRuntimeLeaseError(RuntimeLeaseErrorLeaseExpired, nil)
 		}
 
+		if err := s.verifyBatchLease(ctx, tx, principal, request.AttemptIdentity, false); err != nil {
+			return err
+		}
+		if err := verifyFreshLease(ctx, tx, principal, request.AttemptIdentity, freshExecuting); err != nil {
+			return err
+		}
 		updated, err := tx.RenewRuntimeRunAttempt(ctx, renewAttemptParams(principal, s.coreInstanceID, s.config.LeaseTTL, request.AttemptIdentity))
 		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
@@ -966,6 +1064,12 @@ func (s *RuntimeLeaseService) finishAndReleaseOffer(
 		}
 		return err
 	}
+	if store, ok := tx.(*postgresRuntimeLeaseTransaction); ok {
+		closed, err := finishFreshOffer(ctx, store.tx, evidence, reasonCode)
+		if err != nil || closed {
+			return err
+		}
+	}
 	payload, err := CanonicalizeRFC8785(map[string]any{"run_id": evidence.RunID.String()})
 	if err != nil {
 		return err
@@ -1119,6 +1223,7 @@ func consumeRuntimeExecutionProfile(
 }
 
 type runtimeRunAuthorityWire struct {
+	DelegationRole                     string   `json:"delegation_role,omitempty"`
 	PrincipalScopeID                   string   `json:"principal_scope_id"`
 	Source                             string   `json:"source"`
 	ExecutionProfile                   string   `json:"execution_profile"`
@@ -1327,6 +1432,9 @@ func (t *postgresRuntimeLeaseTransaction) ReleaseRuntimeNodeSlot(ctx context.Con
 	return t.queries.ReleaseRuntimeNodeSlot(ctx, id)
 }
 func (t *postgresRuntimeLeaseTransaction) CreateRuntimeRunOffer(ctx context.Context, params db.CreateRuntimeRunOfferParams) (db.RunAttempt, error) {
+	if err := stageCollaborationClaim(ctx, t.tx, params.AttemptID); err != nil {
+		return db.RunAttempt{}, err
+	}
 	return t.queries.CreateRuntimeRunOffer(ctx, params)
 }
 func (t *postgresRuntimeLeaseTransaction) MirrorRuntimeRunOffer(ctx context.Context, params db.MirrorRuntimeRunOfferParams) (db.MirrorRuntimeRunOfferRow, error) {

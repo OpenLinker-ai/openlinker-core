@@ -377,12 +377,12 @@ func (s *Service) executeWorkflowRun(
 			// the next executor or, at their deadline, by the reconciler.
 			detached.Store(true)
 			cancelDrives()
-			return s.GetWorkflowRun(context.WithoutCancel(ctx), run.UserID, run.ID)
+			return s.readWorkflowRun(context.WithoutCancel(ctx), run.UserID, run.ID, true)
 		default:
 			// Canceled or finished elsewhere.
 			abortCalls()
 			wg.Wait()
-			return s.GetWorkflowRun(context.WithoutCancel(ctx), run.UserID, run.ID)
+			return s.readWorkflowRun(context.WithoutCancel(ctx), run.UserID, run.ID, true)
 		}
 		busy := make(map[string]bool, len(active)+len(cooling))
 		for key := range active {
@@ -427,7 +427,7 @@ func (s *Service) executeWorkflowRun(
 			// Hand the new stop requests to the stop reconciler right away
 			// rather than waiting for the next worker tick.
 			s.reconcileWorkflowRunStops(context.WithoutCancel(ctx), run.ID)
-			resp, err := s.GetWorkflowRun(context.WithoutCancel(ctx), run.UserID, run.ID)
+			resp, err := s.readWorkflowRun(context.WithoutCancel(ctx), run.UserID, run.ID, true)
 			if err != nil {
 				return nil, err
 			}
@@ -531,7 +531,7 @@ func (s *Service) completeWorkflowRun(
 		if err := s.failWorkflowRunAtomic(context.WithoutCancel(ctx), run.ID, failure); err != nil {
 			return nil, s.executorStopped(ctx, err)
 		}
-		resp, err := s.GetWorkflowRun(context.WithoutCancel(ctx), run.UserID, run.ID)
+		resp, err := s.readWorkflowRun(context.WithoutCancel(ctx), run.UserID, run.ID, true)
 		if err != nil {
 			return nil, err
 		}
@@ -543,14 +543,14 @@ func (s *Service) completeWorkflowRun(
 		return err
 	}); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return s.GetWorkflowRun(ctx, run.UserID, run.ID)
+			return s.readWorkflowRun(ctx, run.UserID, run.ID, true)
 		}
 		if errors.Is(err, errWorkflowRunLeaseLost) {
 			return nil, err
 		}
 		return nil, httpx.Internal("更新 workflow_run 失败")
 	}
-	return s.GetWorkflowRun(ctx, run.UserID, run.ID)
+	return s.readWorkflowRun(ctx, run.UserID, run.ID, true)
 }
 
 // loadWorkflowRunSemantics reads the run's version semantics and, for v2,
@@ -719,8 +719,15 @@ func (s *Service) driveWorkflowAttempt(
 		}
 		return
 	}
+	callDeadline, err := s.localDeadline(ctx, deadline)
+	if err != nil {
+		if ctx.Err() == nil {
+			log.Warn().Err(err).Str("workflow_run_id", run.ID.String()).Str("node_key", node.NodeKey).Msg("workflow: read database clock")
+		}
+		return
+	}
 	if childID == uuid.Nil {
-		childCallCtx, cancelChildCall := context.WithDeadline(callCtx, deadline)
+		childCallCtx, cancelChildCall := context.WithDeadline(callCtx, callDeadline)
 		resp, runErr := launcher.RunWorkflowChild(childCallCtx, run.UserID, runRequest, "api", fence)
 		cancelChildCall()
 		if runErr != nil {
@@ -747,7 +754,7 @@ func (s *Service) driveWorkflowAttempt(
 	if ctx.Err() != nil || errors.Is(attachErr, errWorkflowRunLeaseLost) {
 		return
 	}
-	waitCtx, cancelWait := context.WithDeadline(ctx, deadline)
+	waitCtx, cancelWait := context.WithDeadline(ctx, callDeadline)
 	_, _ = s.waitForRuntimeRunCompletion(waitCtx, run.UserID, childID)
 	cancelWait()
 	for ctx.Err() == nil {
@@ -763,6 +770,14 @@ func (s *Service) driveWorkflowAttempt(
 		case <-timer.C:
 		}
 	}
+}
+
+func (s *Service) localDeadline(ctx context.Context, deadline time.Time) (time.Time, error) {
+	var databaseNow time.Time
+	if err := s.pool.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&databaseNow); err != nil {
+		return time.Time{}, err
+	}
+	return time.Now().Add(deadline.Sub(databaseNow)), nil
 }
 
 func (s *Service) failAttemptLocalLogged(ctx context.Context, runID uuid.UUID, node db.WorkflowNode, attempt int32, message string) {

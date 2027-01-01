@@ -16,7 +16,11 @@ const jwtIssuer = "openlinker"
 //	iat / exp 由 RegisteredClaims 提供
 type Claims struct {
 	jwt.RegisteredClaims
-	TokenVersion int64 `json:"token_version"`
+	TokenVersion    int64  `json:"token_version"`
+	LoginRef        string `json:"login_ref,omitempty"`
+	LoginGeneration int64  `json:"login_generation,omitempty"`
+	LoginSite       string `json:"login_site,omitempty"`
+	LoginEnd        int64  `json:"login_end,omitempty"`
 }
 
 // GenerateToken 用 HS256 签发 JWT。
@@ -40,6 +44,10 @@ func GenerateTokenWithVersion(userID, secret string, ttl time.Duration, tokenVer
 		},
 		TokenVersion: tokenVersion,
 	}
+	return signClaims(claims, secret)
+}
+
+func signClaims(claims Claims, secret string) (string, error) {
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
 	signed, err := token.SignedString([]byte(secret))
 	if err != nil {
@@ -68,6 +76,9 @@ func ParseTokenClaims(tokenStr, secret string) (*Claims, error) {
 	}
 	if claims.TokenVersion < 0 {
 		return nil, errors.New("jwt token version must be non-negative")
+	}
+	if !claims.validLogin() {
+		return nil, errors.New("invalid web login")
 	}
 	return claims, nil
 

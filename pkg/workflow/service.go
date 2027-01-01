@@ -89,7 +89,11 @@ func normalizeRunStatus(status string) string {
 }
 
 func NewService(pool *pgxpool.Pool, runtimeSvc *runtime.Service) *Service {
-	return &Service{queries: db.New(pool), pool: pool, runtime: runtimeSvc, instanceID: uuid.New()}
+	svc := &Service{queries: db.New(pool), pool: pool, instanceID: uuid.New()}
+	if runtimeSvc != nil {
+		svc.runtime = runtime.WorkflowExecutor{Service: runtimeSvc}
+	}
+	return svc
 }
 
 // SetWorkerObserver installs payload-free test instrumentation only.
@@ -1136,6 +1140,10 @@ func (s *Service) waitForRuntimeRunCompletionByPollingUntil(
 }
 
 func (s *Service) GetWorkflowRun(ctx context.Context, userID, workflowRunID uuid.UUID) (*WorkflowRunResponse, error) {
+	return s.readWorkflowRun(ctx, userID, workflowRunID, false)
+}
+
+func (s *Service) readWorkflowRun(ctx context.Context, userID, workflowRunID uuid.UUID, executor bool) (*WorkflowRunResponse, error) {
 	if s.pool == nil {
 		run, err := s.getWorkflowRunForOwner(ctx, userID, workflowRunID)
 		if err != nil {
@@ -1154,7 +1162,11 @@ func (s *Service) GetWorkflowRun(ctx context.Context, userID, workflowRunID uuid
 	var resp *WorkflowRunResponse
 	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		q := s.queries.WithTx(tx)
-		run, err := q.GetWorkflowRunByID(ctx, workflowRunID)
+		read := q.GetOrdinaryWorkflowRunByID
+		if executor {
+			read = q.GetWorkflowRunByID
+		}
+		run, err := read(ctx, workflowRunID)
 		if errors.Is(err, pgx.ErrNoRows) || (err == nil && run.UserID != userID) {
 			return httpx.NotFound("workflow_run 不存在")
 		}
@@ -1334,7 +1346,7 @@ func decorateWorkflowRunChildEvidence(ctx context.Context, q db.DBTX, items []Wo
 }
 
 func (s *Service) getWorkflowRunForOwner(ctx context.Context, userID, workflowRunID uuid.UUID) (db.WorkflowRun, error) {
-	run, err := s.queries.GetWorkflowRunByID(ctx, workflowRunID)
+	run, err := s.queries.GetOrdinaryWorkflowRunByID(ctx, workflowRunID)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return db.WorkflowRun{}, httpx.NotFound("workflow_run 不存在")

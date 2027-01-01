@@ -32,7 +32,11 @@ type engineFixture struct {
 // the 1-based call number.
 func newEngineFixture(t *testing.T, handler func(call int64, w http.ResponseWriter, r *http.Request)) *engineFixture {
 	t.Helper()
-	pool := setupWorkflowTestDB(t)
+	return newEngineFixtureOn(t, setupWorkflowTestDB(t), handler)
+}
+
+func newEngineFixtureOn(t *testing.T, pool *pgxpool.Pool, handler func(call int64, w http.ResponseWriter, r *http.Request)) *engineFixture {
+	t.Helper()
 	resetWorkflowAdmission(t, pool)
 	var calls atomic.Int64
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -145,6 +149,41 @@ func TestWorkflowNodeTimeoutIsTerminalAndStopsTheChild(t *testing.T) {
 	var attempts int
 	require.NoError(t, f.pool.QueryRow(ctx, `SELECT count(*) FROM workflow_run_steps WHERE workflow_run_id = $1`, runID).Scan(&attempts))
 	require.Equal(t, 1, attempts, "a timeout is never retried")
+}
+
+func TestWorkflowNodeTimeoutFollowsTheDatabaseClock(t *testing.T) {
+	f := newEngineFixtureOn(t, laggingClockPool(t, 700*time.Millisecond), func(_ int64, w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-time.After(4 * time.Second):
+		}
+	})
+	f.svc.SetWorkflowNodeTimeout(1500 * time.Millisecond)
+	ctx := context.Background()
+
+	_, err := f.svc.RunWorkflow(ctx, f.ownerID, f.workflowID, &workflow.RunWorkflowRequest{})
+	require.Error(t, err)
+
+	var runID uuid.UUID
+	require.NoError(t, f.pool.QueryRow(ctx, `SELECT id FROM workflow_runs WHERE workflow_id = $1`, f.workflowID).Scan(&runID))
+	run, err := f.svc.GetWorkflowRun(ctx, f.ownerID, runID)
+	require.NoError(t, err)
+	require.Len(t, run.Steps, 1)
+	require.Equal(t, "timeout", run.Steps[0].Status)
+	reason, _ := readStepStop(t, f.pool, runID)
+	require.Equal(t, "node_timeout", reason)
+}
+
+func TestWorkflowNodeKeepsItsWholeTimeoutWhenTheDatabaseClockLags(t *testing.T) {
+	f := newEngineFixtureOn(t, laggingClockPool(t, 1500*time.Millisecond), func(_ int64, w http.ResponseWriter, _ *http.Request) {
+		time.Sleep(time.Second)
+		writeAgentOutput(w, map[string]interface{}{"ok": true})
+	})
+	f.svc.SetWorkflowNodeTimeout(2 * time.Second)
+
+	resp, err := f.svc.RunWorkflow(context.Background(), f.ownerID, f.workflowID, &workflow.RunWorkflowRequest{})
+	require.NoError(t, err)
+	require.Equal(t, "success", resp.Status)
 }
 
 // A natural failure is retried as a new attempt with its own launch and

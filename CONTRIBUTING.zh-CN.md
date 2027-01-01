@@ -66,6 +66,7 @@ make runtime-loadtest
 - forward 和 rollback migration 要一起提交。
 - migration 应可重复本地测试。
 - 破坏性或耗时迁移要在 PR 描述中说明。
+- 迁移后，上一个版本必须仍能在新 schema 上工作，由 `scripts/test-baseline-core-compat.sh` 检查。唯一例外是推进 Runtime schema 身份的迁移：旧版本的 `/readyz` 会返回 503，原因恰好是 `schema_contract_mismatch` 和 `member_not_ready`，受控 Node 升级不可用，但普通 Run 必须仍可用。此时须提供 `scripts/baseline-compat/runtime-identity-<旧>-to-<新>.txt` 逐个列出受影响的测试，在 `migrations/README.md` 写明升级步骤，并在 PR 描述中说明需要受控切换。
 
 ## 安全
 

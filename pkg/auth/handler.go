@@ -97,7 +97,7 @@ func (h *Handler) Register(api *echo.Group) {
 // profile mutation, and OAuth flows must remain unavailable in this mode.
 func (h *Handler) RegisterRuntimeAttachOnly(api *echo.Group) {
 	auth := api.Group("/auth")
-	auth.POST("/login", h.PostLogin)
+	auth.POST("/login", func(c echo.Context) error { return h.postLogin(c, c.Request().Context()) })
 }
 
 // RegisterProtected 注册需要 JWT 的端点。
@@ -107,6 +107,9 @@ func (h *Handler) RegisterRuntimeAttachOnly(api *echo.Group) {
 //	POST  /me/password
 //	POST  /auth/refresh
 func (h *Handler) RegisterProtected(api *echo.Group, jwtMiddleware echo.MiddlewareFunc) {
+	if svc, ok := h.svc.(*Service); ok && h.cfg != nil {
+		svc.RegisterLoginControls(api, jwtMiddleware, h.cfg.FrontendURL, h.cfg.WorkLoginAllowedOrigins)
+	}
 	api.POST("/auth/refresh", h.PostRefresh, jwtMiddleware)
 	api.GET("/me", h.GetMe, jwtMiddleware)
 	api.PATCH("/me", h.PatchMe, jwtMiddleware)
@@ -122,7 +125,7 @@ func (h *Handler) PostRegister(c echo.Context) error {
 	if err := h.validator.Struct(&req); err != nil {
 		return httpx.Unprocessable(err.Error())
 	}
-	resp, err := h.svc.Register(c.Request().Context(), &req)
+	resp, err := h.svc.Register(h.loginContext(c), &req)
 	if err != nil {
 		return err
 	}
@@ -131,6 +134,17 @@ func (h *Handler) PostRegister(c echo.Context) error {
 
 // PostLogin 邮箱登录。
 func (h *Handler) PostLogin(c echo.Context) error {
+	return h.postLogin(c, h.loginContext(c))
+}
+
+func (h *Handler) loginContext(c echo.Context) context.Context {
+	if h.cfg == nil {
+		return c.Request().Context()
+	}
+	return WebRequestContext(c, h.cfg.FrontendURL, h.cfg.WorkLoginAllowedOrigins)
+}
+
+func (h *Handler) postLogin(c echo.Context, ctx context.Context) error {
 	var req LoginRequest
 	if err := c.Bind(&req); err != nil {
 		return httpx.BadRequest("请求体格式错误")
@@ -138,7 +152,7 @@ func (h *Handler) PostLogin(c echo.Context) error {
 	if err := h.validator.Struct(&req); err != nil {
 		return httpx.Unprocessable(err.Error())
 	}
-	resp, err := h.svc.Login(c.Request().Context(), &req)
+	resp, err := h.svc.Login(ctx, &req)
 	if err != nil {
 		return err
 	}
@@ -151,7 +165,7 @@ func (h *Handler) PostRefresh(c echo.Context) error {
 	if err != nil {
 		return err
 	}
-	resp, err := h.svc.RefreshToken(c.Request().Context(), userID)
+	resp, err := h.svc.RefreshToken(WebRefreshContext(c), userID)
 	if err != nil {
 		return err
 	}
@@ -243,7 +257,8 @@ func (h *Handler) oauthCallback(c echo.Context, provider string, configured bool
 		return h.redirectAuthError(c, provider, "登录失败", redirectState)
 	}
 
-	code, err := h.svc.IssueOAuthCode(c.Request().Context(), resp)
+	ctx := WebLoginContext(c.Request().Context(), redirectState.frontendOrigin, h.cfg.FrontendURL, h.cfg.WorkLoginAllowedOrigins)
+	code, err := h.svc.IssueOAuthCode(ctx, resp)
 	if err != nil {
 		return err
 	}
@@ -260,7 +275,7 @@ func (h *Handler) PostOAuthExchange(c echo.Context) error {
 	if err := h.validator.Struct(&req); err != nil {
 		return httpx.Unprocessable(err.Error())
 	}
-	resp, err := h.svc.ExchangeOAuthCode(c.Request().Context(), req.Code)
+	resp, err := h.svc.ExchangeOAuthCode(h.loginContext(c), req.Code)
 	if err != nil {
 		return err
 	}

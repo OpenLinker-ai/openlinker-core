@@ -26,8 +26,8 @@ func TestRuntimeSchemaChecksumMatchesCurrentContractTuple(t *testing.T) {
 	}
 }
 
-func TestRuntimeSchemaIdentityTracksControlledNodeUpgradeMigration(t *testing.T) {
-	if RuntimeSchemaVersion != 100 || RuntimeSchemaMigrationName != "100_runtime_mtls_transition" {
+func TestRuntimeSchemaIdentityTracksInteractionRequestsMigration(t *testing.T) {
+	if RuntimeSchemaVersion != 112 || RuntimeSchemaMigrationName != "112_interaction_requests" {
 		t.Fatalf("runtime schema identity = %d:%s", RuntimeSchemaVersion, RuntimeSchemaMigrationName)
 	}
 }

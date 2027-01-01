@@ -65,6 +65,12 @@ func HybridAuthMiddlewareWithUserStatus(jwtSecret string, verifier ApiKeyVerifie
 					}
 					principal = &AuthPrincipal{UserID: uid, AuthMethod: AuthMethodUserToken, Grants: grants}
 				}
+				if principal == nil || principal.AuthMethod != AuthMethodUserToken {
+					return httpx.Unauthorized("认证失败")
+				}
+				verified := *principal
+				verified.Source = SourceUserToken
+				principal = &verified
 			} else {
 				claims, err := ParseTokenClaims(token, jwtSecret)
 				if err != nil {
@@ -74,10 +80,10 @@ func HybridAuthMiddlewareWithUserStatus(jwtSecret string, verifier ApiKeyVerifie
 				if err != nil {
 					return httpx.Unauthorized("token 无效")
 				}
-				if err := users.EnsureJWTUserVersion(c.Request().Context(), parsed, claims.TokenVersion); err != nil {
+				principal, err = verifiedWebPrincipal(c, users, parsed, claims)
+				if err != nil {
 					return err
 				}
-				principal = &AuthPrincipal{UserID: parsed, AuthMethod: AuthMethodJWT, Grants: []Grant{}, UserStatusVerified: true, JWTTokenVersion: &claims.TokenVersion}
 			}
 			if principal == nil {
 				return httpx.Unauthorized("认证失败")

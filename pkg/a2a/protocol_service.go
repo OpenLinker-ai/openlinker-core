@@ -57,7 +57,7 @@ func (s *Service) SendProtocolMessage(ctx context.Context, userID uuid.UUID, slu
 	if params == nil {
 		return nil, httpx.BadRequest("请求体不能为空")
 	}
-	agent, err := s.resolveProtocolAgent(ctx, userID, slug)
+	agent, err := s.resolveProtocolAgent(ctx, userID, slug, params.Message.MessageID)
 	if err != nil {
 		return nil, err
 	}
@@ -102,7 +102,7 @@ func (s *Service) StartProtocolMessage(ctx context.Context, userID uuid.UUID, sl
 	if params == nil {
 		return nil, httpx.BadRequest("请求体不能为空")
 	}
-	agent, err := s.resolveProtocolAgent(ctx, userID, slug)
+	agent, err := s.resolveProtocolAgent(ctx, userID, slug, params.Message.MessageID)
 	if err != nil {
 		return nil, err
 	}
@@ -130,7 +130,7 @@ func (s *Service) StartProtocolMessage(ctx context.Context, userID uuid.UUID, sl
 	return applyProtocolContinuation(taskFromRun(resp, params.Message.ContextID, nil, nil), continuation), nil
 }
 
-func (s *Service) resolveProtocolAgent(ctx context.Context, userID uuid.UUID, slug string) (db.Agent, error) {
+func (s *Service) resolveProtocolAgent(ctx context.Context, userID uuid.UUID, slug, key string) (db.Agent, error) {
 	if target, fromRuntimeProxy := agentRuntimeProxyTargetFromContext(ctx); fromRuntimeProxy {
 		if target.ID == uuid.Nil || target.CreatorID != userID || target.Slug != slug || target.LifecycleStatus != "active" {
 			return db.Agent{}, httpx.Internal("Runtime A2A 代理目标身份无效")
@@ -140,7 +140,14 @@ func (s *Service) resolveProtocolAgent(ctx context.Context, userID uuid.UUID, sl
 		// for a private active Agent without making that Agent publicly discoverable.
 		return target, nil
 	}
+	return s.lookupProtocolAgent(ctx, userID, slug, key)
+}
+
+func (s *Service) lookupProtocolAgent(ctx context.Context, userID uuid.UUID, slug, key string) (db.Agent, error) {
 	agentRecord, err := s.queries.GetAgentBySlug(ctx, slug)
+	if errors.Is(err, pgx.ErrNoRows) && s.runtime != nil {
+		agentRecord.Agent, err = s.runtime.PrivateA2AAgent(ctx, userID, slug, key)
+	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		return db.Agent{}, httpx.NotFound("Agent 不存在")
 	}
@@ -488,19 +495,15 @@ func (s *Service) GetProtocolTask(ctx context.Context, userID uuid.UUID, slug, t
 		}
 	}
 
-	agent, err := s.queries.GetAgentBySlug(ctx, slug)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, httpx.NotFound("Agent 不存在")
-	}
+	agent, err := s.lookupProtocolAgent(ctx, userID, slug, "")
 	if err != nil {
-		log.Error().Err(err).Str("slug", slug).Msg("a2a.GetProtocolTask: GetAgentBySlug")
-		return nil, httpx.Internal("查询 Agent 失败")
+		return nil, err
 	}
 	runID, err := s.resolveProtocolTaskRunID(ctx, userID, agent.ID, taskID)
 	if err != nil {
 		return nil, err
 	}
-	runRow, err := s.queries.GetRunByID(ctx, runID)
+	runRow, err := s.queries.GetOrdinaryRunByID(ctx, runID)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && (runRow.UserID != userID || runRow.AgentID != agent.ID)) {
 		return nil, a2aTaskNotFound("任务不存在")
 	}
@@ -546,13 +549,9 @@ func (s *Service) ListProtocolTasks(ctx context.Context, userID uuid.UUID, slug 
 	if params == nil {
 		params = &A2ATaskListParams{}
 	}
-	agent, err := s.queries.GetAgentBySlug(ctx, slug)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, httpx.NotFound("Agent 不存在")
-	}
+	agent, err := s.lookupProtocolAgent(ctx, userID, slug, "")
 	if err != nil {
-		log.Error().Err(err).Str("slug", slug).Msg("a2a.ListProtocolTasks: GetAgentBySlug")
-		return nil, httpx.Internal("查询 Agent 失败")
+		return nil, err
 	}
 
 	pageSize, err := normalizeA2AListTasksPageSize(params.PageSize)
@@ -722,19 +721,15 @@ func (s *Service) ensureProtocolRun(ctx context.Context, userID uuid.UUID, slug,
 }
 
 func (s *Service) ensureProtocolRunContext(ctx context.Context, userID uuid.UUID, slug, taskID string) (uuid.UUID, string, error) {
-	agent, err := s.queries.GetAgentBySlug(ctx, strings.TrimSpace(slug))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return uuid.Nil, "", httpx.NotFound("Agent 不存在")
-	}
+	agent, err := s.lookupProtocolAgent(ctx, userID, strings.TrimSpace(slug), "")
 	if err != nil {
-		log.Error().Err(err).Str("slug", slug).Msg("a2a.ensureProtocolRun: GetAgentBySlug")
-		return uuid.Nil, "", httpx.Internal("查询 Agent 失败")
+		return uuid.Nil, "", err
 	}
 	runID, err := s.resolveProtocolTaskRunID(ctx, userID, agent.ID, taskID)
 	if err != nil {
 		return uuid.Nil, "", err
 	}
-	runRow, err := s.queries.GetRunByID(ctx, runID)
+	runRow, err := s.queries.GetOrdinaryRunByID(ctx, runID)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && (runRow.UserID != userID || runRow.AgentID != agent.ID)) {
 		return uuid.Nil, "", a2aTaskNotFound("任务不存在")
 	}

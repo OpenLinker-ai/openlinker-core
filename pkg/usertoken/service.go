@@ -27,36 +27,40 @@ const (
 var ErrInvalidToken = errors.New("invalid user token")
 
 var permissionResourceTypes = map[string]string{
-	"skill-packages:read":   "skill_package",
-	"skill-packages:import": "skill_package",
-	"skill-bindings:read":   "agent",
-	"skill-bindings:manage": "agent",
-	"agents:read":           "agent",
-	"agents:run":            "agent",
-	"agents:create":         "agent",
-	"runs:read":             "run",
-	"runs:cancel":           "run",
-	"tasks:read":            "task",
-	"tasks:create":          "task",
-	"tasks:run":             "task",
-	"workflows:read":        "workflow",
-	"workflows:manage":      "workflow",
-	"workflows:run":         "workflow",
-	"agent-tokens:read":     "agent",
-	"agent-tokens:issue":    "agent",
-	"agent-tokens:revoke":   "agent",
+	"shared-agents:run":          "agent",
+	"agent-collaborators:manage": "agent",
+	"skill-packages:read":        "skill_package",
+	"skill-packages:import":      "skill_package",
+	"skill-bindings:read":        "agent",
+	"skill-bindings:manage":      "agent",
+	"agents:read":                "agent",
+	"agents:run":                 "agent",
+	"agents:create":              "agent",
+	"runs:read":                  "run",
+	"runs:cancel":                "run",
+	"tasks:read":                 "task",
+	"tasks:create":               "task",
+	"tasks:run":                  "task",
+	"workflows:read":             "workflow",
+	"workflows:manage":           "workflow",
+	"workflows:run":              "workflow",
+	"agent-tokens:read":          "agent",
+	"agent-tokens:issue":         "agent",
+	"agent-tokens:revoke":        "agent",
 }
 
 var resourceScopedPermissions = map[string]bool{
-	"skill-bindings:read":   true,
-	"skill-bindings:manage": true,
-	"agents:run":            true,
-	"workflows:read":        true,
-	"workflows:manage":      true,
-	"workflows:run":         true,
-	"agent-tokens:read":     true,
-	"agent-tokens:issue":    true,
-	"agent-tokens:revoke":   true,
+	"shared-agents:run":          true,
+	"agent-collaborators:manage": true,
+	"skill-bindings:read":        true,
+	"skill-bindings:manage":      true,
+	"agents:run":                 true,
+	"workflows:read":             true,
+	"workflows:manage":           true,
+	"workflows:run":              true,
+	"agent-tokens:read":          true,
+	"agent-tokens:issue":         true,
+	"agent-tokens:revoke":        true,
 }
 
 var allowedListSorts = map[string]bool{
@@ -64,9 +68,10 @@ var allowedListSorts = map[string]bool{
 }
 
 type Service struct {
-	pool    *pgxpool.Pool
-	queries *db.Queries
-	now     func() time.Time
+	sharingMode string
+	pool        *pgxpool.Pool
+	queries     *db.Queries
+	now         func() time.Time
 }
 
 func NewService(pool *pgxpool.Pool) *Service {
@@ -79,7 +84,11 @@ func (s *Service) Create(ctx context.Context, userID uuid.UUID, req *CreateReque
 		return nil, httpx.Internal("数据库事务失败")
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	resp, err := s.createInTx(ctx, tx, userID, req)
+	snapshots, err := s.snapshots(ctx, tx, userID)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := s.createInTx(ctx, tx, userID, req, snapshots)
 	if err != nil {
 		return nil, err
 	}
@@ -91,7 +100,7 @@ func (s *Service) Create(ctx context.Context, userID uuid.UUID, req *CreateReque
 
 // createInTx keeps CLI grant consumption and normal User Token issuance atomic.
 // All issuers share the same grants, ownership, and per-user quota checks.
-func (s *Service) createInTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, req *CreateRequest) (*TokenResponse, error) {
+func (s *Service) createInTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, req *CreateRequest, snapshots []collaborationSnapshot) (*TokenResponse, error) {
 	transactional := *s
 	transactional.queries = s.queries.WithTx(tx)
 	s = &transactional
@@ -106,7 +115,14 @@ func (s *Service) createInTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, r
 	if err != nil {
 		return nil, err
 	}
-	if err := s.validateGrantOwnership(ctx, userID, grants); err != nil {
+	if !s.sharingEnabled() {
+		for _, grant := range grants {
+			if grant.Permission == "shared-agents:run" || grant.Permission == "agent-collaborators:manage" {
+				return nil, httpx.Unprocessable("此站点未启用共享 Agent")
+			}
+		}
+	}
+	if err := s.validateGrantOwnership(ctx, tx, userID, grants); err != nil {
 		return nil, err
 	}
 	if req.ExpiresAt != nil && !req.ExpiresAt.After(s.now()) {
@@ -149,6 +165,9 @@ func (s *Service) createInTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, r
 	if err != nil {
 		log.Error().Err(err).Str("token_id", token.ID.String()).Msg("usertoken.Create: grants")
 		return nil, httpx.Internal("保存 User Token 权限失败")
+	}
+	if err = saveSnapshots(ctx, tx, token.ID, userID, snapshots); err != nil {
+		return nil, err
 	}
 	resp := tokenResponse(token, createdGrants, issuer)
 	resp.PlaintextToken = plaintext
@@ -272,7 +291,7 @@ func (s *Service) Update(ctx context.Context, userID, tokenID uuid.UUID, req *Up
 	if grantsChanged && !isGrantShrink(dbGrantsToAuth(current), next) {
 		return nil, expansionConflict("TOKEN_PERMISSION_EXPANSION")
 	}
-	if err := s.validateGrantOwnership(ctx, userID, next); err != nil {
+	if err := s.validateGrantOwnership(ctx, tx, userID, next); err != nil {
 		return nil, err
 	}
 	expiresAt := token.ExpiresAt
@@ -368,9 +387,14 @@ func (s *Service) VerifyPrincipal(ctx context.Context, plaintext string) (*auth.
 	if err := s.queries.TouchUserToken(ctx, matched.ID); err != nil {
 		return nil, ErrInvalidToken
 	}
+	snapshots, err := s.verifiedSnapshots(ctx, matched.ID)
+	if err != nil {
+		return nil, ErrInvalidToken
+	}
 	tokenID := matched.ID
 	return &auth.AuthPrincipal{
 		UserID: matched.UserID, AuthMethod: auth.AuthMethodUserToken,
+		Source: auth.SourceUserToken, CollaborationGrants: snapshots,
 		TokenID: &tokenID, IssuerInstanceID: issuer, Grants: dbGrantsToAuth(grants),
 		UserStatusVerified: true,
 	}, nil
@@ -402,15 +426,22 @@ func (s *Service) issuer(ctx context.Context) (string, error) {
 	return issuer, nil
 }
 
-func (s *Service) validateGrantOwnership(ctx context.Context, userID uuid.UUID, grants []auth.Grant) error {
+func (s *Service) validateGrantOwnership(ctx context.Context, tx pgx.Tx, userID uuid.UUID, grants []auth.Grant) error {
+	queries := s.queries.WithTx(tx)
 	for _, grant := range grants {
 		if grant.ResourceID == nil {
 			continue
 		}
 		switch grant.ResourceType {
 		case "agent":
+			if grant.Permission == "shared-agents:run" {
+				if err := s.validateSharedAgent(ctx, tx, userID, *grant.ResourceID); err != nil {
+					return err
+				}
+				continue
+			}
 			if grant.Permission == "agents:run" {
-				target, err := s.queries.GetAgentByID(ctx, *grant.ResourceID)
+				target, err := queries.GetAgentByID(ctx, *grant.ResourceID)
 				if errors.Is(err, pgx.ErrNoRows) {
 					return httpx.Unprocessable("resource_id 对应的 Agent 不存在")
 				}
@@ -422,14 +453,14 @@ func (s *Service) validateGrantOwnership(ctx context.Context, userID uuid.UUID, 
 				}
 				continue
 			}
-			if _, err := s.queries.GetAgentByIDForOwner(ctx, db.GetAgentByIDForOwnerParams{ID: *grant.ResourceID, CreatorID: userID}); err != nil {
+			if _, err := queries.GetAgentByIDForOwner(ctx, db.GetAgentByIDForOwnerParams{ID: *grant.ResourceID, CreatorID: userID}); err != nil {
 				if errors.Is(err, pgx.ErrNoRows) {
 					return httpx.Unprocessable("resource_id 不是当前用户拥有的 Agent")
 				}
 				return httpx.Internal("校验 Agent 权限范围失败")
 			}
 		case "workflow":
-			workflow, err := s.queries.GetWorkflowByID(ctx, *grant.ResourceID)
+			workflow, err := queries.GetWorkflowByID(ctx, *grant.ResourceID)
 			if err != nil || workflow.UserID != userID {
 				if errors.Is(err, pgx.ErrNoRows) || err == nil {
 					return httpx.Unprocessable("resource_id 不是当前用户拥有的 Workflow")

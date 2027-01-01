@@ -150,7 +150,7 @@ func NewService(pool *pgxpool.Pool, cfg ...*config.Config) *Service {
 	if len(cfg) > 0 && cfg[0] != nil {
 		allowLocalHTTP = cfg[0].AllowLocalHTTPEndpoints
 	}
-	queries := db.New(pool)
+	queries := db.OrdinaryRunQueries{Queries: db.New(pool)}
 	s := &Service{
 		queries:        queries,
 		effectQueries:  queries,

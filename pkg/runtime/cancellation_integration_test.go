@@ -197,7 +197,7 @@ func TestRuntimeCancellationDeadlineReaperStopsDeliveryAndReleasesAtomically(t *
 	require.Equal(t, cancellationState, runCancelState)
 }
 
-func TestRuntimeCancellationDeadlineReaperPreservesNegativeTerminalEvidenceAndReleasesOnce(t *testing.T) {
+func TestRuntimeCancellationDeadlineReaperPreservesNegativeTerminalEvidenceAndReleasesOncePostgres(t *testing.T) {
 	for _, testCase := range []struct {
 		name      string
 		state     runtime.RuntimeCancelState
