@@ -13,7 +13,7 @@ type WorkflowExecutor struct {
 	*Service
 }
 
-func (w WorkflowExecutor) GetRun(ctx context.Context, userID, runID uuid.UUID) (*RunResponse, error) {
+func (w WorkflowExecutor) GetRunUnprojected(ctx context.Context, userID, runID uuid.UUID) (*RunResponse, error) {
 	return w.runDetails(ctx, userID, runID, true)
 }
 

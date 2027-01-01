@@ -45,6 +45,7 @@ type RuntimeWorkbenchRuntime struct {
 	ActiveSessionCount    int32            `json:"active_session_count"`
 	ReadySessionCount     int32            `json:"ready_session_count"`
 	WorkerFeatures        []string         `json:"worker_features"`
+	SessionIsolation      string           `json:"session_isolation"`
 	DrainingSessionCount  int32            `json:"draining_session_count"`
 	TotalCapacity         int32            `json:"total_capacity"`
 	TotalInflight         int32            `json:"total_inflight"`

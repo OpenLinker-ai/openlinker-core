@@ -116,8 +116,13 @@ func (h *Handler) UpdateAgentModeration(c echo.Context) error {
 }
 
 func (h *Handler) ListTasks(c echo.Context) error {
+	viewerID, err := currentUserID(c)
+	if err != nil {
+		return err
+	}
 	resp, err := h.svc.ListTasks(
 		c.Request().Context(),
+		viewerID,
 		c.QueryParam("q"),
 		c.QueryParam("status"),
 		queryInt(c, "limit", defaultLimit),

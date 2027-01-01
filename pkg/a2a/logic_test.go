@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -21,6 +22,7 @@ import (
 	"github.com/OpenLinker-ai/openlinker-core/pkg/agent"
 	db "github.com/OpenLinker-ai/openlinker-core/pkg/db/generated"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/httpx"
+	"github.com/OpenLinker-ai/openlinker-core/pkg/runoutput"
 	runtimepkg "github.com/OpenLinker-ai/openlinker-core/pkg/runtime"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/webhook"
 )
@@ -842,7 +844,7 @@ func TestA2ARunTaskArtifactAndEventMapping(t *testing.T) {
 		StartedAt:    eventAt,
 		FinishedAt:   &finishedAt,
 		Source:       "api",
-	}, true, nil, nil)
+	}, true, nil, nil, runtimepkg.RunProjection{})
 	if dbTask.ContextID != "ctx-db" || dbTask.Status.Timestamp != "2026-06-20T02:01:00Z" || len(dbTask.Artifacts) == 0 {
 		t.Fatalf("taskFromDBRun = %#v", dbTask)
 	}
@@ -947,12 +949,20 @@ func TestA2ARuntimeWorkbenchAndPushHelpers(t *testing.T) {
 			t.Fatalf("missing diagnostic %q in %#v", want, diagnostics)
 		}
 	}
-	diagnostics = runtimeWorkbenchDiagnostics(
-		db.Agent{LifecycleStatus: "active", ConnectionMode: "runtime"},
-		runtimeWorkbenchSnapshot{activeSessionCount: 1, readySessionCount: 1}, nil,
-	)
-	if len(diagnostics) != 1 || diagnostics[0].Code != "runtime_ready" {
-		t.Fatalf("ready diagnostics = %#v", diagnostics)
+	for _, scenario := range []struct {
+		snapshot runtimeWorkbenchSnapshot
+		codes    []string
+	}{
+		{runtimeWorkbenchSnapshot{activeSessionCount: 1, readySessionCount: 1, isolatedSessionCount: 1}, []string{"runtime_ready"}},
+		{runtimeWorkbenchSnapshot{activeSessionCount: 1, readySessionCount: 1}, []string{"runtime_ready", "runtime_isolation_not_reported"}},
+		{runtimeWorkbenchSnapshot{activeSessionCount: 2, readySessionCount: 2, isolatedSessionCount: 1}, []string{"runtime_ready", "runtime_isolation_not_reported"}},
+		{runtimeWorkbenchSnapshot{activeSessionCount: 1}, []string{"runtime_sessions_draining", "runtime_isolation_not_reported"}},
+		{runtimeWorkbenchSnapshot{}, []string{"runtime_session_offline"}},
+	} {
+		diagnostics = runtimeWorkbenchDiagnostics(db.Agent{LifecycleStatus: "active", ConnectionMode: "runtime"}, scenario.snapshot, nil)
+		if codes := diagnosticCodes(diagnostics); !slices.Equal(codes, scenario.codes) {
+			t.Fatalf("diagnostics for %+v = %v, want %v", scenario.snapshot, codes, scenario.codes)
+		}
 	}
 
 	if refs := skillRefs(nil, nil); refs == nil || len(refs) != 0 {
@@ -2596,4 +2606,16 @@ func containsString(items []string, want string) bool {
 		}
 	}
 	return false
+}
+
+func TestTasksWithAHiddenContextKeepSeparateConversations(t *testing.T) {
+	projection := runtimepkg.RunProjection{
+		Input: runoutput.ForNonCreator().WithRedactedValuesOf(map[string]any{"headers": map[string]any{"X-Api-Key": "private-context"}}).ValuesOnly(),
+	}
+	for _, contextID := range []string{"private-context", "ctx-private-context"} {
+		run := db.Run{ID: uuid.New(), Status: "success", Input: []byte(`{"contextId":"` + contextID + `"}`)}
+		require.Equal(t, run.ID.String(), taskFromDBRun(run, false, nil, nil, projection).ContextID)
+	}
+	run := db.Run{ID: uuid.New(), Status: "success", Input: []byte(`{"contextId":"ctx-open"}`)}
+	require.Equal(t, "ctx-open", taskFromDBRun(run, false, nil, nil, projection).ContextID)
 }

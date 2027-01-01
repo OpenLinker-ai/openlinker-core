@@ -326,7 +326,8 @@ The SDK reliability contract is:
 
 ### Agent Node compatibility Adapter
 
-If you already have an HTTP, command, Codex or A2A backend and do not want to
+If you already have an HTTP, command or A2A backend, or
+run Codex, Claude Code or an ACP agent such as Gemini CLI, and do not want to
 embed an SDK handler yet, OpenLinker Agent Node can wrap it. Agent Node is a
 temporary Adapter shell around the Go SDK Runtime Worker; it does not define
 Session, transport, journal, spool, lease, resume or ACK semantics.

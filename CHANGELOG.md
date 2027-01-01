@@ -7,6 +7,113 @@ runtime protocol, and migration contract are declared stable.
 
 ## Unreleased
 
+### Changed
+
+- Run reads now filter Agent output for anyone who is not the Agent's creator.
+  Echoing Agents could hand callers the endpoint token Core sends upstream
+  (`X-OpenLinker-Token`), plus source IPs, credential headers and internal
+  identity. `POST /run`, `POST /runs`, `GET /runs/:id`, `/events`, `/stream`,
+  `/messages`, `/artifacts`, the MCP run tools, A2A task reads, `/workflow-runs`,
+  task callbacks and run deliveries all apply the same rules from
+  `pkg/runoutput`, and non-creators no longer see `endpoint_host` on
+  `run.started`. Filtered items carry `output_redacted: true`; event ids and
+  sequence numbers do not change. Stored Runs are not rewritten, creators still
+  read the original, and workflow nodes still receive the original output.
+  Non-creators lose `headers.Set-Cookie`-style fields and IP-valued `origin`
+  from diagnostic Agents, with no way to recover them.
+- The same filter now covers three more reads. `POST
+  /api/v1/agent-runtime/delegated-runs/read` filters a child Run when the caller
+  Agent and the child Agent have different creators; the response shape does not
+  change and carries no marker, because every SDK rejects unknown fields there.
+  `completion_summary` on task and admin task reads is re-derived from the filtered
+  Run output and carries `completion_summary_redacted` when the summary itself
+  changed. Proxy Run reads and
+  `POST /proxy/remote-runs` filter `output`, `output_summary`, error fields and
+  artifact title, content and file metadata, and carry `output_redacted`.
+  An error from a remote Registry is filtered the same way.
+- `POST /proxy/runs` returns 409 when another requester already used the same
+  `idempotency_key` on the listing. It used to return that requester's Run.
+- Task search and admin task search match `completion_summary` only when the Agent
+  that completed the task belongs to the caller. Search by query, id, status and
+  Agent is unchanged.
+- A filtered delegated output that would exceed the response limit is replaced by
+  `{"output_redacted":true}`.
+- Values removed from another creator's Workflow step are also masked where a
+  later step renamed or repeated them: step inputs, the Workflow result, the
+  child Run's input, output, events, messages and artifacts, and synchronous
+  Workflow errors. The viewer's own steps keep their original output, and the
+  caller's own Run input is returned unchanged. Artifact file names and links,
+  `next_action` and error codes mask known credentials.
+- Deliveries and task callbacks queued by an earlier version are filtered
+  before each send. Stored rows are not rewritten.
+- Workflow Run history search matches output and error text only when every step
+  Agent belongs to the caller, so a query can no longer probe hidden values.
+  Search by input, id, status, node and Agent is unchanged. Comparing two
+  Workflow Runs reports changes in the filtered content.
+- A value removed anywhere in a Run is masked everywhere in that Run: result,
+  error, events, messages, artifacts, deliveries and task callbacks. Once the Run
+  has finished, a value split across message or artifact deltas is masked too;
+  the deltas still join to the filtered text. A piece that becomes empty is
+  delivered as an empty piece, not as a status sentence. Another creator's output or
+  messages that reach the viewer's own step through the conversation history are
+  masked in that step's output.
+- Artifact chunks whose content was filtered no longer carry the digests and
+  checksum status of the original content.
+- The administrator dead-letter list filters error text for the administrator who reads it.
+- Error text, error codes and artifact titles, ids, names, links and media types
+  stored at their length limit lose their cut-off tail, which could hold part of a
+  credential. Agent output of the same length is not affected.
+- Unparseable JSON text that carries a platform value or a source IP is hidden as a whole.
+  Prose, logs and object dumps are masked in place instead: the endpoint token
+  header, internal identity keys and source IPs everywhere, and generic
+  credential headers inside a quoted `"headers":` value. Code samples, SQL, type
+  declarations and field lists that only mention these names are left alone.
+- Each Workflow step is filtered against the other creators' steps that finished
+  before it started, so later steps do not hide the viewer's earlier output.
+- A2A task lists no longer match `contextId` against the input of Workflow child
+  Runs or their replays. Matching by Run id and by recorded context is unchanged. When the
+  recorded context itself is hidden, the task reports its Run id as its context,
+  so different conversations never share one id. Task callbacks do the same.
+- A delivery or task callback whose filtering cannot be decided counts as a
+  failed attempt and is not sent, so it still ends as `failed` after the last try.
+  A task callback is stored even when the check used up the request's time.
+  Callback envelopes keep their protocol fields, and A2A callbacks carry
+  `metadata.openlinker_output_redacted` when their content was filtered.
+
+### Workflow timeouts and concurrent saves
+
+- A Workflow node now gets its whole timeout when the database clock and the
+  Core clock differ. The deadline is written with the database clock, but Core
+  stopped the call when its own clock reached it. With a database clock behind
+  Core, the node was cut short and recorded as `failed` instead of `timeout`;
+  with a database clock ahead of Core, the call ran past its deadline.
+- Saving a Workflow while another save of the same version is being committed
+  now returns `409 WORKFLOW_VERSION_CONFLICT` with the current version. It
+  could return `404`.
+
+### Order isolation status
+
+- Agent Node reports the optional Runtime feature `session_isolation.v1` while
+  it keeps the conversations of different callers apart. Core derives a status
+  from the live Runtime Sessions of an Agent and returns it as
+  `session_isolation` in the owner Agent response, the Runtime workbench, the
+  public Agent detail and the External Execution target validation:
+  `reported` (every live Session reports the feature), `not_reported`,
+  `unknown` (no Node is online) or `not_applicable` (`direct_http` and
+  `mcp_server`). A Workflow is `reported` only when every Agent it uses is.
+  The workbench explains `not_reported` with the diagnostic
+  `runtime_isolation_not_reported`. The feature comes from the seller's Node
+  and Core does not verify it. No migration. A registered Node still cannot
+  change its feature list without a controlled upgrade or a new registration.
+  "Live" follows the rules that already exist: the Agent responses and the
+  target validation read the stored Session state that dispatch uses, the
+  workbench also requires a recent heartbeat. After a Node disappears without
+  a goodbye the workbench therefore shows `unknown` before the other responses
+  do, normally by about a minute. The others follow when the Session is closed,
+  which takes longer while the lease service fails or work piles up. The
+  availability and the isolation in one response come from two queries with the
+  same conditions, not from one snapshot.
+
 ### Agent presence and notifications
 
 - `AGENT_PRESENCE_ENABLED` (default `false`) turns on four things: a

@@ -111,7 +111,11 @@ func flowView(c *command, i *item, f *flowRecord, access, detail bool) (M, error
 					return nil, err
 				}
 				if flowValidateInput(output) {
-					view["output"] = output
+					shown, err := workflow.ProjectWorkStageOutput(c.ctx, c.tx, uuid.MustParse(c.actor), uuid.MustParse(s.Run), output)
+					if err != nil {
+						return nil, err
+					}
+					view["output"] = shown
 				}
 			}
 		}

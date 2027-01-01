@@ -431,6 +431,10 @@ func (h *Handler) ReplayRun(c echo.Context) error {
 }
 
 func (h *Handler) ListRuntimeDeadLetters(c echo.Context) error {
+	viewerID, err := userIDFromCtx(c)
+	if err != nil {
+		return err
+	}
 	limit, err := parseOptionalInt32(c.QueryParam("limit"))
 	if err != nil || limit < 0 {
 		return httpx.BadRequest("limit 不是合法非负整数")
@@ -440,12 +444,12 @@ func (h *Handler) ListRuntimeDeadLetters(c echo.Context) error {
 		return httpx.BadRequest("offset 不是合法非负整数")
 	}
 	lister, ok := h.svc.(interface {
-		ListRuntimeDeadLetters(context.Context, int32, int32) (*RuntimeDeadLetterListResponse, error)
+		ListRuntimeDeadLetters(context.Context, uuid.UUID, int32, int32) (*RuntimeDeadLetterListResponse, error)
 	})
 	if !ok {
 		return httpx.ServiceUnavailable("Runtime 死信查询能力不可用")
 	}
-	resp, err := lister.ListRuntimeDeadLetters(c.Request().Context(), limit, offset)
+	resp, err := lister.ListRuntimeDeadLetters(c.Request().Context(), viewerID, limit, offset)
 	if err != nil {
 		return err
 	}

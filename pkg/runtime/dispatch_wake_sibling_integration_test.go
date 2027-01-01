@@ -34,7 +34,7 @@ func TestRuntimeDispatchWakeReachesIdleSiblingOfFullSession(t *testing.T) {
 	h.start(t, true)
 
 	fullSession := h.connect(t, full, 1, false)
-	held := h.createRun(t, nil)
+	held := h.createRun(t)
 	require.Equal(t, held, fullSession.next(t), "the first Session accepts and holds its only slot")
 	// Let the attachment probe, the held claim and its post-ACK continuation
 	// finish so later Runs only reach the full Session through the Agent hint.
@@ -47,7 +47,7 @@ func TestRuntimeDispatchWakeReachesIdleSiblingOfFullSession(t *testing.T) {
 	h.leases.waitQuiet(t, before+1)
 
 	for i := 0; i < 6; i++ {
-		runID := h.createRun(t, nil)
+		runID := h.createRun(t)
 		require.Equal(t, runID, idleSession.next(t), "run %d must reach the idle sibling", i)
 	}
 	fullSession.requireNone(t)
@@ -60,9 +60,8 @@ func TestRuntimeDispatchWakeReachesEligibleSiblingAcrossFeatureClasses(t *testin
 	standard := h.addNode(t, runtime.RuntimeRequiredFeatures())
 	mcpFeatures := append(runtime.RuntimeRequiredFeatures(), mcpbinding.Feature)
 	mcp := h.addNode(t, mcpFeatures)
-	// Signals are published by hand so each Run's MCP snapshot exists before
-	// any Session can learn about it.
-	h.start(t, false)
+	h.bindMCPTool(t)
+	h.start(t, true)
 
 	standardSession := h.connect(t, standard, 4, true)
 	mcpSession := h.connect(t, mcp, 4, true)
@@ -70,16 +69,7 @@ func TestRuntimeDispatchWakeReachesEligibleSiblingAcrossFeatureClasses(t *testin
 	h.leases.waitClaims(t, mcpSession.sessionID, 1)
 
 	for i := 0; i < 6; i++ {
-		runID := h.createRun(t, func(runID uuid.UUID) {
-			digest := fmt.Sprintf("%x", sha256.Sum256([]byte(runID.String())))
-			_, err := h.pool.Exec(h.ctx, `
-INSERT INTO run_mcp_binding_snapshots
-    (run_id, binding_id, agent_id, target_agent_id, owner_user_id, digest, tool)
-VALUES ($1, $2, $3, $4, $5, $6, '{}'::jsonb)`,
-				runID, uuid.New(), h.agentID, uuid.New(), h.ownerID, digest)
-			require.NoError(t, err)
-		})
-		h.publishSignals(t)
+		runID := h.createRun(t)
 		require.Equal(t, runID, mcpSession.next(t), "MCP run %d must reach the MCP-capable Session", i)
 	}
 	standardSession.requireNone(t)
@@ -93,7 +83,7 @@ func TestRuntimeDispatchWakeAttachClaimsBacklogWithoutReconciler(t *testing.T) {
 	node := h.addNode(t, runtime.RuntimeRequiredFeatures())
 	// No outbox publication: the backlog's run.available signal stays pending.
 	h.start(t, false)
-	backlog := []uuid.UUID{h.createRun(t, nil), h.createRun(t, nil)}
+	backlog := []uuid.UUID{h.createRun(t), h.createRun(t)}
 
 	session := h.connect(t, node, 4, true)
 	got := []uuid.UUID{session.next(t), session.next(t)}
@@ -221,25 +211,28 @@ func (h *dispatchSiblingHarness) start(t *testing.T, continuousOutbox bool) {
 	})
 }
 
-func (h *dispatchSiblingHarness) publishSignals(t *testing.T) {
+func (h *dispatchSiblingHarness) bindMCPTool(t *testing.T) {
 	t.Helper()
-	_, err := runtime.NewRuntimeSignalOutboxWorker(db.New(h.pool), h.bus).
-		ProcessOnce(h.ctx, runtime.RuntimeSignalOutboxWorkerConfig{})
+	target := insertAgent(t, h.pool, h.ownerID, "https://mcp.example.com", 0, "approved")
+	_, err := h.pool.Exec(h.ctx, `UPDATE agents SET connection_mode='mcp_server',mcp_tool_name='lookup' WHERE id=$1`, target)
+	require.NoError(t, err)
+	tool, err := mcpbinding.Resolve(h.ctx, h.pool, h.ownerID, target, newTestConfig().EffectiveRuntimeMasterSecret())
+	require.NoError(t, err)
+	encoded, err := json.Marshal(tool)
+	require.NoError(t, err)
+	_, err = h.pool.Exec(h.ctx, `INSERT INTO agent_mcp_bindings(agent_id,target_agent_id,owner_user_id,digest,tool) VALUES($1,$2,$3,$4,$5)`,
+		h.agentID, target, h.ownerID, tool.Digest, encoded)
 	require.NoError(t, err)
 }
 
-func (h *dispatchSiblingHarness) createRun(t *testing.T, beforeSignal func(uuid.UUID)) uuid.UUID {
+func (h *dispatchSiblingHarness) createRun(t *testing.T) uuid.UUID {
 	t.Helper()
 	run, err := h.service.StartRun(h.ctx, h.ownerID, &runtime.RunRequest{
 		AgentID: h.agentID.String(), Input: map[string]any{"text": "dispatch sibling"},
 		IdempotencyKey: uuid.NewString(),
 	}, "api")
 	require.NoError(t, err)
-	runID := uuid.MustParse(run.RunID)
-	if beforeSignal != nil {
-		beforeSignal(runID)
-	}
-	return runID
+	return uuid.MustParse(run.RunID)
 }
 
 // connect attaches one Worker Session. A completing Worker ACKs and finishes

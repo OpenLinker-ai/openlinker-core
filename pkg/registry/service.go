@@ -26,6 +26,7 @@ import (
 	db "github.com/OpenLinker-ai/openlinker-core/pkg/db/generated"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/endpointurl"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/httpx"
+	"github.com/OpenLinker-ai/openlinker-core/pkg/runoutput"
 )
 
 const (
@@ -692,8 +693,11 @@ func (s *Service) CreateProxyRun(ctx context.Context, requestingUserID uuid.UUID
 		log.Error().Err(err).Str("registry_listing_id", registryListingID.String()).Msg("registry.CreateProxyRun")
 		return nil, httpx.Internal("创建 Proxy Run 失败")
 	}
-	resp := proxyRunToResponse(run)
-	return &resp, nil
+	if run.RequestingUserID != requestingUserID {
+		return nil, httpx.Conflict("idempotency_key 已被使用")
+	}
+	// 幂等重放会返回已完成的 Run。
+	return s.projectProxyRunForRequester(ctx, requestingUserID, proxyRunToResponse(run))
 }
 
 func (s *Service) CreateRemoteProxyRun(ctx context.Context, requestingUserID uuid.UUID, req *CreateRemoteProxyRunRequest) (*RemoteProxyRunResponse, error) {
@@ -749,8 +753,11 @@ func (s *Service) CreateRemoteProxyRun(ctx context.Context, requestingUserID uui
 	if err != nil {
 		return nil, httpx.ServiceUnavailable("读取远端 Registry 响应失败")
 	}
+	// 远端 Agent 的创建者和令牌这里都不知道，除本次使用的凭据外只能靠规则。
+	remoteProjection := runoutput.ForNonCreator(token)
 	if httpResp.StatusCode < 200 || httpResp.StatusCode >= 300 {
-		msg := strings.TrimSpace(string(respBody))
+		body := strings.TrimSpace(string(respBody))
+		msg, _ := remoteProjection.WithOwnOutput(map[string]any{"text": body}).Text(body)
 		if len(msg) > 300 {
 			msg = msg[:300]
 		}
@@ -771,7 +778,7 @@ func (s *Service) CreateRemoteProxyRun(ctx context.Context, requestingUserID uui
 		RemoteAPIBaseURL: remoteRoot,
 		RegistryPeerID:   registryPeerID,
 		RouteMode:        routeMode,
-		RemoteRun:        remoteRun,
+		RemoteRun:        projectProxyRun(remoteProjection, remoteRun),
 	}, nil
 }
 
@@ -875,8 +882,7 @@ func (s *Service) GetProxyRun(ctx context.Context, requestingUserID, runID uuid.
 		log.Error().Err(err).Str("run_id", runID.String()).Msg("registry.GetProxyRun")
 		return nil, httpx.Internal("查询 Proxy Run 失败")
 	}
-	resp := proxyRunToResponse(run)
-	return &resp, nil
+	return s.projectProxyRunForRequester(ctx, requestingUserID, proxyRunToResponse(run))
 }
 
 func (s *Service) ClaimProxyRun(ctx context.Context, plaintextSecret string) (*ProxyRunResponse, error) {
@@ -909,7 +915,7 @@ func (s *Service) CompleteProxyRun(ctx context.Context, plaintextSecret string, 
 	if err != nil {
 		return nil, httpx.BadRequest("output 必须是合法 JSON 对象")
 	}
-	outputSummary, err := optionalText(req.OutputSummary, 1000, "output_summary")
+	outputSummary, err := optionalText(req.OutputSummary, maxOutputSummaryLength, "output_summary")
 	if err != nil {
 		return nil, err
 	}
@@ -1002,15 +1008,6 @@ func (s *Service) CompleteProxyRun(ctx context.Context, plaintextSecret string, 
 }
 
 func (s *Service) ListProxyRunArtifacts(ctx context.Context, requestingUserID, runID uuid.UUID) ([]ProxyRunArtifactResponse, error) {
-	if _, err := s.q.GetProxyRunForRequester(ctx, db.GetProxyRunForRequesterParams{
-		ID:               runID,
-		RequestingUserID: requestingUserID,
-	}); errors.Is(err, pgx.ErrNoRows) {
-		return nil, httpx.NotFound("Proxy Run 不存在")
-	} else if err != nil {
-		log.Error().Err(err).Str("run_id", runID.String()).Msg("registry.ListProxyRunArtifacts: run")
-		return nil, httpx.Internal("查询 Proxy Run 失败")
-	}
 	rows, err := s.q.ListProxyRunArtifactsForRequester(ctx, db.ListProxyRunArtifactsForRequesterParams{
 		ProxyRunID:       runID,
 		RequestingUserID: requestingUserID,
@@ -1019,11 +1016,26 @@ func (s *Service) ListProxyRunArtifacts(ctx context.Context, requestingUserID, r
 		log.Error().Err(err).Str("run_id", runID.String()).Msg("registry.ListProxyRunArtifacts")
 		return nil, httpx.Internal("查询 Proxy Run 产物失败")
 	}
+	run, err := s.q.GetProxyRunForRequester(ctx, db.GetProxyRunForRequesterParams{
+		ID:               runID,
+		RequestingUserID: requestingUserID,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, httpx.NotFound("Proxy Run 不存在")
+	}
+	if err != nil {
+		log.Error().Err(err).Str("run_id", runID.String()).Msg("registry.ListProxyRunArtifacts: run")
+		return nil, httpx.Internal("查询 Proxy Run 失败")
+	}
+	projection, err := s.proxyRunProjection(ctx, requestingUserID, run.LocalAgentID.String())
+	if err != nil {
+		return nil, err
+	}
 	items := make([]ProxyRunArtifactResponse, 0, len(rows))
 	for _, row := range rows {
 		items = append(items, proxyRunArtifactToResponse(row))
 	}
-	return items, nil
+	return projectProxyRunArtifacts(projection, run.Output, items, stringPtrValue(run.OutputSummary), stringPtrValue(run.ErrorMessage)), nil
 }
 
 func (s *Service) DownloadProxyRunArtifact(ctx context.Context, requestingUserID, runID, artifactID uuid.UUID) (*ProxyRunArtifactDownload, error) {
@@ -1102,6 +1114,23 @@ func (s *Service) DownloadProxyRunArtifact(ctx context.Context, requestingUserID
 	if artifact.FileName != nil && strings.TrimSpace(*artifact.FileName) != "" {
 		fileName = strings.TrimSpace(*artifact.FileName)
 	}
+	run, err := s.q.GetProxyRunForRequester(ctx, db.GetProxyRunForRequesterParams{ID: runID, RequestingUserID: requestingUserID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, httpx.NotFound("Proxy Run 不存在")
+	}
+	if err != nil {
+		log.Error().Err(err).Str("run_id", runID.String()).Msg("registry.DownloadProxyRunArtifact: run")
+		return nil, httpx.Internal("查询 Proxy Run 失败")
+	}
+	projection, err := s.proxyRunProjection(ctx, requestingUserID, run.LocalAgentID.String())
+	if err != nil {
+		return nil, err
+	}
+	storedFileName, storedContentType := fileName, contentType
+	fileName, _ = projection.Token(fileName)
+	contentType, _ = projection.Token(contentType)
+	fileName = projection.HideCutTail(fileName, storedFileName, maxArtifactFileNameLength)
+	contentType = projection.HideCutTail(contentType, storedContentType, maxArtifactMimeTypeLength)
 	return &ProxyRunArtifactDownload{
 		ArtifactID:  artifact.ID.String(),
 		FileName:    fileName,
@@ -1547,7 +1576,7 @@ func extractProxyRunArtifacts(rawOutput []byte, payloadPolicy string) []proxyRun
 		if !ok {
 			continue
 		}
-		sourceID := normalizeArtifactText(firstString(m, "source_artifact_id", "sourceArtifactID", "artifact_id", "artifactId", "id"), 160)
+		sourceID := normalizeArtifactText(firstString(m, "source_artifact_id", "sourceArtifactID", "artifact_id", "artifactId", "id"), maxArtifactSourceIDLength)
 		if sourceID == "" {
 			sourceID = "artifact-" + strconv.Itoa(i+1)
 		}
@@ -1555,11 +1584,11 @@ func extractProxyRunArtifacts(rawOutput []byte, payloadPolicy string) []proxyRun
 			sourceID = sourceID + "-" + uuid.NewString()[:8]
 		}
 		seen[sourceID]++
-		title := normalizeArtifactText(firstString(m, "title", "name", "filename", "file_name", "fileName"), 300)
+		title := normalizeArtifactText(firstString(m, "title", "name", "filename", "file_name", "fileName"), maxArtifactTitleLength)
 		if title == "" {
 			title = "Artifact " + strconv.Itoa(i+1)
 		}
-		artifactType := normalizeArtifactText(firstString(m, "artifact_type", "artifactType", "type", "kind"), 80)
+		artifactType := normalizeArtifactText(firstString(m, "artifact_type", "artifactType", "type", "kind"), maxArtifactTypeLength)
 		if artifactType == "" {
 			artifactType = "data"
 		}
@@ -1615,9 +1644,9 @@ type artifactFileMetadata struct {
 
 func artifactFileMetadataFromMap(raw map[string]interface{}) artifactFileMetadata {
 	meta := artifactFileMetadata{
-		MimeType:   normalizeArtifactText(firstString(raw, "mime_type", "mimeType", "media_type", "mediaType", "content_type", "contentType"), 200),
-		FileURI:    normalizeArtifactText(firstString(raw, "file_uri", "fileUri", "uri", "url"), 2000),
-		FileName:   normalizeArtifactText(firstString(raw, "file_name", "fileName", "filename", "name"), 500),
+		MimeType:   normalizeArtifactText(firstString(raw, "mime_type", "mimeType", "media_type", "mediaType", "content_type", "contentType"), maxArtifactMimeTypeLength),
+		FileURI:    normalizeArtifactText(firstString(raw, "file_uri", "fileUri", "uri", "url"), maxArtifactFileURILength),
+		FileName:   normalizeArtifactText(firstString(raw, "file_name", "fileName", "filename", "name"), maxArtifactFileNameLength),
 		FileSHA256: normalizeSHA256(firstString(raw, "file_sha256", "fileSha256", "sha256", "checksum")),
 	}
 	if size, ok := firstInt64(raw, "file_size_bytes", "fileSizeBytes", "size_bytes", "sizeBytes", "size"); ok {
@@ -1686,6 +1715,16 @@ func firstInt64(raw map[string]interface{}, keys ...string) (int64, bool) {
 	}
 	return 0, false
 }
+
+const (
+	maxOutputSummaryLength    = 1000
+	maxArtifactSourceIDLength = 160
+	maxArtifactTitleLength    = 300
+	maxArtifactTypeLength     = 80
+	maxArtifactMimeTypeLength = 200
+	maxArtifactFileURILength  = 2000
+	maxArtifactFileNameLength = 500
+)
 
 func normalizeArtifactText(value string, max int) string {
 	value = strings.TrimSpace(value)

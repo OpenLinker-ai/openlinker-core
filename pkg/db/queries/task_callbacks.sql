@@ -129,7 +129,8 @@ SELECT d.id, d.subscription_id, d.run_event_id, d.payload, d.status,
        d.response_status, d.response_body, d.error_message,
        d.attempt_count, d.next_retry_at, d.delivered_at, d.created_at, d.updated_at,
        d.effect_outbox_id,
-       s.target_url, s.secret, s.auth_scheme, s.auth_credentials, e.event_type
+       s.target_url, s.secret, s.auth_scheme, s.auth_credentials, e.event_type,
+       s.owner_user_id, s.run_id
 FROM task_callback_deliveries d
 JOIN task_callback_subscriptions s ON s.id = d.subscription_id
 JOIN run_events e ON e.id = d.run_event_id

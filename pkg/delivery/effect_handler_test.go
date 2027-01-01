@@ -134,6 +134,7 @@ func TestResetDefaultDeliveryEffectRejectsFailedZeroRowReset(t *testing.T) {
 }
 
 type fakeDeliveryEffectQueries struct {
+	agentErr     error
 	run          db.Run
 	agent        db.Agent
 	target       db.DeliveryTarget
@@ -151,10 +152,21 @@ func (q *fakeDeliveryEffectQueries) GetRunByID(context.Context, uuid.UUID) (db.R
 }
 
 func (q *fakeDeliveryEffectQueries) GetAgentByID(context.Context, uuid.UUID) (db.Agent, error) {
+	if q.agentErr != nil {
+		return db.Agent{}, q.agentErr
+	}
 	if q.agent.ID == uuid.Nil {
 		return db.Agent{}, pgx.ErrNoRows
 	}
 	return q.agent, nil
+}
+
+func (q *fakeDeliveryEffectQueries) ListForeignWorkflowSources(context.Context, db.ListForeignWorkflowSourcesParams) ([]db.ListForeignWorkflowSourcesRow, error) {
+	return nil, nil
+}
+
+func (q *fakeDeliveryEffectQueries) ListRunProjectionRecords(context.Context, uuid.UUID) ([]db.ListRunProjectionRecordsRow, error) {
+	return nil, nil
 }
 
 func (q *fakeDeliveryEffectQueries) GetDeliveryTargetByID(context.Context, uuid.UUID) (db.DeliveryTarget, error) {

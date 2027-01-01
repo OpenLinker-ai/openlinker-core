@@ -75,7 +75,17 @@ func applyBatchResult(ctx context.Context, tx pgx.Tx, run runtimeResultRun, atte
 			if !ok || strings.TrimSpace(summary) == "" || utf8.RuneCountInString(summary) > 16000 || strings.ContainsRune(summary, 0) {
 				batchFail(request, "child_invalid_result")
 			} else {
-				request.Output = map[string]any{"summary": summary}
+				agent, err := db.New(tx).GetAgentByID(ctx, run.agentID)
+				if err != nil {
+					return err
+				}
+				projection := delegatedRunProjection(&a.operator, &agent.CreatorID, agent.EndpointAuthHeader)
+				summary, _ = projection.WithOwnOutput(request.Output).Text(summary)
+				if utf8.RuneCountInString(summary) > 16000 {
+					batchFail(request, "child_invalid_result")
+				} else {
+					request.Output = map[string]any{"summary": summary}
+				}
 			}
 		} else if request.Error != nil {
 			code := "child_failed"

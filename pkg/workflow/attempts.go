@@ -327,7 +327,7 @@ func (s *Service) failAttemptLocal(ctx context.Context, runID, nodeID uuid.UUID,
 			    updated_at = clock_timestamp()
 			WHERE workflow_run_id = $1 AND workflow_node_id = $2 AND attempt = $3
 			  AND status = 'running'
-		`, runID, nodeID, attempt, truncate(message, 1000))
+		`, runID, nodeID, attempt, truncate(message, maxStoredErrorBytes))
 		if err != nil {
 			return err
 		}
@@ -439,7 +439,7 @@ func (s *Service) settleFromRuntimeTx(ctx context.Context, tx pgx.Tx, runID, nod
 						SET status = 'failed', run_id = $2, error_message = $3,
 						    finished_at = clock_timestamp(), updated_at = clock_timestamp()
 						WHERE id = $1
-					`, stepID, *childID, truncate(msg, 1000)); err != nil {
+					`, stepID, *childID, truncate(msg, maxStoredErrorBytes)); err != nil {
 						return err
 					}
 					result = attemptFailed

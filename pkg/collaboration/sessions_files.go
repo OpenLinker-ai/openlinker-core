@@ -1,6 +1,7 @@
 package collaboration
 
 import (
+	"encoding/json"
 	"io"
 	"mime"
 	"net/http"
@@ -10,6 +11,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/OpenLinker-ai/openlinker-core/pkg/attachment"
+	db "github.com/OpenLinker-ai/openlinker-core/pkg/db/generated"
+	"github.com/OpenLinker-ai/openlinker-core/pkg/runtime"
 )
 
 type sessionTurn struct {
@@ -18,6 +21,7 @@ type sessionTurn struct {
 	Finished        *time.Time
 	Input, Output   M
 	Restricted      bool
+	Projection      runtime.RunProjection
 }
 
 func sessionLoadTurn(c *command, s *sessionRecord, tid string) (*sessionTurn, error) {
@@ -30,10 +34,25 @@ func sessionLoadTurn(c *command, s *sessionRecord, tid string) (*sessionTurn, er
 			return nil, err
 		}
 	}
+	var raw []byte
 	err := c.tx.QueryRow(c.ctx, `SELECT r.id::text,r.status,r.started_at,r.finished_at,
 		CASE WHEN NOT $6 AND jsonb_typeof(r.input)='object' THEN r.input END,
-		CASE WHEN NOT $6 AND jsonb_typeof(r.output)='object' THEN r.output END`+sessionTurnFrom+" AND t.id=$5", s.ID, s.Owner, s.Agent, s.Root, tid, t.Restricted).Scan(&t.Run, &t.Status, &t.Started, &t.Finished, &t.Input, &t.Output)
-	return t, err
+		CASE WHEN NOT $6 AND jsonb_typeof(r.output)='object' THEN r.output END`+sessionTurnFrom+" AND t.id=$5", s.ID, s.Owner, s.Agent, s.Root, tid, t.Restricted).Scan(&t.Run, &t.Status, &t.Started, &t.Finished, &t.Input, &raw)
+	if err != nil || t.Restricted {
+		return t, err
+	}
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &t.Output); err != nil {
+			return nil, err
+		}
+	}
+	t.Projection, err = runtime.RunRecordProjection(c.ctx, db.New(c.tx), uuid.MustParse(c.actor), db.Run{
+		ID: uuid.MustParse(t.Run), AgentID: uuid.MustParse(s.Agent), Status: t.Status, Output: raw,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return t, nil
 }
 
 type sessionFile struct {
@@ -63,7 +82,7 @@ func (t *sessionTurn) project(c *command, s *sessionRecord) (M, error) {
 	activity := []M{}
 	var err error
 	if !t.Restricted {
-		activity, err = sessionActivity(c, t.Run)
+		activity, err = t.sessionActivity(c)
 		if err != nil {
 			return nil, err
 		}
@@ -76,8 +95,10 @@ func (t *sessionTurn) project(c *command, s *sessionRecord) (M, error) {
 	for _, f := range files {
 		names = append(names, M{"file_id": f.ID, "kind": f.Kind, "name": f.Name})
 	}
+	input, _ := t.Projection.Input.Object(t.Input)
+	output, _ := t.Projection.Output.Object(t.Output)
 	return M{"turn_id": t.ID, "status": t.Status, "created_at": t.Started.UTC(), "finished_at": t.Finished,
-		"input": sessionPublicText(t.Input), "output": sessionPublicText(t.Output), "activity": activity, "files": names}, nil
+		"input": sessionPublicText(input), "output": sessionPublicText(output), "activity": activity, "files": names}, nil
 }
 
 func sessionDownload(c *command) error {

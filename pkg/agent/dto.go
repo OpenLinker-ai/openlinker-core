@@ -98,6 +98,7 @@ type AgentResponse struct {
 	MCPTransport           string        `json:"mcp_transport,omitempty"`
 	EndpointAuthHeaderName *string       `json:"endpoint_auth_header_name,omitempty"`
 	Availability           *Availability `json:"availability,omitempty"`
+	SessionIsolation       string        `json:"session_isolation,omitempty"`
 	Readiness              *Readiness    `json:"readiness,omitempty"`
 	CreatedAt              string        `json:"created_at"`
 	CertifiedAt            *string       `json:"certified_at,omitempty"`

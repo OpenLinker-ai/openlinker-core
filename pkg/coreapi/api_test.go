@@ -20,6 +20,7 @@ import (
 	"github.com/OpenLinker-ai/openlinker-core/pkg/config"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/externalexecution"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/httpx"
+	"github.com/OpenLinker-ai/openlinker-core/pkg/workflow"
 )
 
 func TestConfigureGothSetsSessionStoreAndProviders(t *testing.T) {
@@ -62,6 +63,20 @@ func TestConfigureGothSetsSessionStoreAndProviders(t *testing.T) {
 	}
 	if provider, err := goth.GetProvider("github"); err != nil || provider.Name() != "github" {
 		t.Fatalf("github provider = %v, %v", provider, err)
+	}
+}
+
+func TestExternalWorkflowTargetKeepsEveryField(t *testing.T) {
+	got := externalWorkflowTarget(&workflow.ExternalExecutionTargetValidation{
+		TargetName: "Workflow", Executable: true, UnavailableReason: "reason",
+		ContractHash: "hash", TargetVersionID: "version", SessionIsolation: "reported",
+	})
+	want := externalexecution.WorkflowTargetValidation{
+		TargetName: "Workflow", Executable: true, UnavailableReason: "reason",
+		ContractHash: "hash", TargetVersionID: "version", SessionIsolation: "reported",
+	}
+	if *got != want {
+		t.Fatalf("externalWorkflowTarget() = %#v, want %#v", *got, want)
 	}
 }
 

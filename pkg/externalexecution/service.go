@@ -34,8 +34,8 @@ type runtimeService interface {
 	LookupRunByCreationIdentity(context.Context, uuid.UUID, []byte, []byte) (*runtime.RunResponse, bool, error)
 	StartRun(context.Context, uuid.UUID, *runtime.RunRequest, string) (*runtime.RunResponse, error)
 	StartExternalRun(context.Context, uuid.UUID, *runtime.RunRequest, string, runtime.ExternalExecutionLaunchFence) (*runtime.RunResponse, error)
-	GetRun(context.Context, uuid.UUID, uuid.UUID) (*runtime.RunResponse, error)
-	ListRunArtifacts(context.Context, uuid.UUID, uuid.UUID) ([]runtime.RunArtifactResponse, error)
+	GetRunUnprojected(context.Context, uuid.UUID, uuid.UUID) (*runtime.RunResponse, error)
+	ListRunArtifactsUnprojected(context.Context, uuid.UUID, uuid.UUID) ([]runtime.RunArtifactResponse, error)
 	CancelRun(context.Context, uuid.UUID, uuid.UUID) (*runtime.RunResponse, error)
 	GetRunCancellationEvidence(context.Context, uuid.UUID, uuid.UUID) (runtime.RunCancellationEvidence, error)
 }
@@ -46,6 +46,7 @@ type WorkflowTargetValidation struct {
 	UnavailableReason string
 	ContractHash      string
 	TargetVersionID   string
+	SessionIsolation  string
 }
 
 // versionedWorkflowTargets validates a specific workflow definition version.
@@ -179,6 +180,7 @@ func (s *Service) validateTarget(ctx context.Context, targetOwnerID uuid.UUID, t
 		}
 		resp.Executable = true
 		resp.ContractHash = contractHash
+		resp.SessionIsolation = target.SessionIsolation
 		return resp, nil
 	case TargetTypeWorkflow:
 		var target *WorkflowTargetValidation
@@ -200,6 +202,9 @@ func (s *Service) validateTarget(ctx context.Context, targetOwnerID uuid.UUID, t
 		resp.ContractHash = target.ContractHash
 		if resp.Executable && !executioncontract.Valid(resp.ContractHash) {
 			return nil, httpx.Internal("Workflow 返回了无效 execution contract")
+		}
+		if resp.Executable {
+			resp.SessionIsolation = target.SessionIsolation
 		}
 		return resp, nil
 	default:
@@ -980,7 +985,7 @@ func (s *Service) executionStatus(ctx context.Context, record ExecutionRecord, w
 	resp.ExecutionID = record.ExecutionID.String()
 	switch *record.ExecutionKind {
 	case "run":
-		run, err := s.runtime.GetRun(ctx, record.ActorUserID, *record.ExecutionID)
+		run, err := s.runtime.GetRunUnprojected(ctx, record.ActorUserID, *record.ExecutionID)
 		if err != nil {
 			return nil, err
 		}
@@ -993,7 +998,7 @@ func (s *Service) executionStatus(ctx context.Context, record ExecutionRecord, w
 		if resp.Status == "failed" {
 			resp.FailureCategory = runFailureCategory(run.Status, run.ErrorCode)
 		}
-		artifacts, err := s.runtime.ListRunArtifacts(ctx, record.ActorUserID, *record.ExecutionID)
+		artifacts, err := s.runtime.ListRunArtifactsUnprojected(ctx, record.ActorUserID, *record.ExecutionID)
 		if err != nil {
 			return nil, err
 		}
@@ -1037,7 +1042,7 @@ func (s *Service) executionStatus(ctx context.Context, record ExecutionRecord, w
 			if err != nil || childID == uuid.Nil {
 				continue
 			}
-			artifacts, err := s.runtime.ListRunArtifacts(ctx, record.ActorUserID, childID)
+			artifacts, err := s.runtime.ListRunArtifactsUnprojected(ctx, record.ActorUserID, childID)
 			if err != nil {
 				return nil, err
 			}

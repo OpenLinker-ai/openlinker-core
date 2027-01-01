@@ -106,6 +106,7 @@ type AgentDetailResponse struct {
 	MCPToolName         *string             `json:"mcp_tool_name,omitempty"`
 	ConnectionState     string              `json:"connection_state,omitempty"`
 	Availability        Availability        `json:"availability"`
+	SessionIsolation    string              `json:"session_isolation"`
 	Readiness           Readiness           `json:"readiness"`
 	VerifiedSkillCount  int32               `json:"verified_skill_count"`
 	LatestBenchmarkID   *string             `json:"latest_benchmark_batch_id,omitempty"`

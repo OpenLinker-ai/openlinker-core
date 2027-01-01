@@ -194,7 +194,7 @@ func (s *Service) workflowFailureCategory(ctx context.Context, actorUserID uuid.
 		if err != nil || childID == uuid.Nil {
 			continue
 		}
-		child, err := s.runtime.GetRun(ctx, actorUserID, childID)
+		child, err := s.runtime.GetRunUnprojected(ctx, actorUserID, childID)
 		if err != nil {
 			var httpErr *httpx.HTTPError
 			if errors.As(err, &httpErr) && httpErr.Status < 500 {

@@ -36,6 +36,8 @@ func (t *sessionTurn) artifactFiles(c *command, s *sessionRecord) ([]sessionFile
 	}
 	files := make([]sessionFile, 0, len(items))
 	for _, item := range items {
+		item.Body, _ = t.Projection.Output.Text(item.Body)
+		item.Name = t.Projection.ArtifactTitle(item.Name)
 		if item.Body == "" || !sessionTextSafe(item.Body) {
 			continue
 		}
@@ -114,7 +116,7 @@ func sessionArtifactStatus(c *command) (M, error) {
 		if err = rows.Scan(&id, &name, &state, &reason); err != nil {
 			return nil, err
 		}
-		items = append(items, M{"item_ref": id, "name": sessionArtifactName(name), "state": state, "reason": reason, "private_path": "/api/v1/runs/" + t.Run + "/artifacts"})
+		items = append(items, M{"item_ref": id, "name": sessionArtifactName(t.Projection.ArtifactTitle(name)), "state": state, "reason": reason, "private_path": "/api/v1/runs/" + t.Run + "/artifacts"})
 	}
 	return M{"items": items}, rows.Err()
 }

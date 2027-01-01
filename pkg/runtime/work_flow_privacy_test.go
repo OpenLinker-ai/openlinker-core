@@ -35,7 +35,7 @@ func TestWorkFlowOrdinaryReadRoundTripsAndErrors(t *testing.T) {
 				wantStatus, lists int
 				wantMessage       string
 			}{
-				{"success", owner, nil, nil, 0, 1, ""},
+				{"success", owner, nil, nil, 0, 3, ""},
 				{"foreign", other, nil, nil, http.StatusNotFound, 0, "调用记录不存在"},
 				{"missing_or_private", runtimeFakeRow{err: pgx.ErrNoRows}, nil, nil, http.StatusNotFound, 0, "调用记录不存在"},
 				{"lookup_error", runtimeFakeRow{err: storeErr}, nil, nil, http.StatusInternalServerError, 0, "查询调用记录失败"},
@@ -45,16 +45,23 @@ func TestWorkFlowOrdinaryReadRoundTripsAndErrors(t *testing.T) {
 				t.Run(tc.name, func(t *testing.T) {
 					rows := &runtimeFakeRows{err: tc.rowsErr}
 					store := &runtimeFakeDBTX{rows: []runtimeFakeRow{tc.run}, queryErr: tc.queryErr, queryRows: []pgx.Rows{rows}}
+					expectedRows := [][]any{{runID}}
+					if tc.wantStatus == 0 {
+						store.rows = append(store.rows, owner, runtimeFakeRow{err: pgx.ErrNoRows})
+						store.queryRows = append(store.queryRows, &runtimeFakeRows{}, &runtimeFakeRows{})
+						expectedRows = append(expectedRows, []any{runID}, []any{agentID})
+					}
 					err := read.call(&Service{queries: db.New(store)})
 					if tc.wantStatus == 0 {
 						require.NoError(t, err)
+						require.Equal(t, [][]any{{runID, userID}, {runID}}, store.queryArgs[1:])
 					} else {
 						var failure *httpx.HTTPError
 						require.ErrorAs(t, err, &failure)
 						require.Equal(t, tc.wantStatus, failure.Status)
 						require.Equal(t, tc.wantMessage, failure.Message)
 					}
-					require.Equal(t, [][]any{{runID}}, store.queryRowArgs)
+					require.Equal(t, expectedRows, store.queryRowArgs)
 					require.Equal(t, tc.lists, store.queryCalls)
 					if tc.lists > 0 {
 						args := []any{runID}

@@ -217,12 +217,12 @@ func sessionTurns(c *command, s *sessionRecord, recent bool) (M, error) {
 	return page, nil
 }
 
-func sessionActivity(c *command, run string) ([]M, error) {
-	rows, err := c.tx.Query(c.ctx, `SELECT event_type,CASE WHEN event_type='run.message.delta'
+func (t *sessionTurn) sessionActivity(c *command) ([]M, error) {
+	rows, err := c.tx.Query(c.ctx, `SELECT sequence,event_type,CASE WHEN event_type='run.message.delta'
 		THEN jsonb_strip_nulls(jsonb_build_object('text',payload->'text','role',payload->'role')) ELSE '{}'::jsonb END
 		FROM run_events WHERE run_id=$1 AND event_type IN ('run.message.delta','run.progress.changed','run.status.changed','run.tool.delta',
 			'run.child.created','run.child.completed','run.interaction.requested','run.interaction.answered','run.interaction.delivered','run.interaction.closed')
-		ORDER BY sequence`, run)
+		ORDER BY sequence`, t.Run)
 	if err != nil {
 		return nil, err
 	}
@@ -232,9 +232,11 @@ func sessionActivity(c *command, run string) ([]M, error) {
 	for rows.Next() {
 		var kind string
 		var payload M
-		if err = rows.Scan(&kind, &payload); err != nil {
+		var sequence int32
+		if err = rows.Scan(&sequence, &kind, &payload); err != nil {
 			return nil, err
 		}
+		payload, _ = t.Projection.Event(sequence, kind, payload)
 		event := sessionPublicEvent(kind, payload)
 		if event == nil {
 			continue

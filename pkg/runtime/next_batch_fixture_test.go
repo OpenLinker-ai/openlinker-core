@@ -140,7 +140,7 @@ func (f *batchFixture) workerFor(agent presenceAgent) *batchWorker {
 	require.NoError(f.t, err)
 	w.token = token
 	f.exec(`INSERT INTO agent_tokens(id,agent_id,creator_user_id,name,prefix,token_hash,scopes,status,redeemed_at)
-VALUES ($1,$2,$3,'next-batch',$4,$5,ARRAY['agent:pull','agent:call'],'active_runtime',clock_timestamp())`, w.credential, w.agent.id, f.actor, prefix, credential.FastTokenHash(token))
+VALUES ($1,$2,$3,'next-batch',$4,$5,ARRAY['agent:pull','agent:call'],'active_runtime',clock_timestamp())`, w.credential, w.agent.id, w.agent.creatorID, prefix, credential.FastTokenHash(token))
 	return w
 }
 

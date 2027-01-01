@@ -6,6 +6,8 @@ import (
 	"strings"
 	"time"
 
+	db "github.com/OpenLinker-ai/openlinker-core/pkg/db/generated"
+
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 )
@@ -198,7 +200,13 @@ func batchSnapshot(ctx context.Context, tx pgx.Tx, a batchAuthorization, p *batc
 		switch row.State {
 		case "succeeded":
 			if row.summary != nil && strings.TrimSpace(*row.summary) != "" {
-				row.Output = map[string]string{"summary": *row.summary}
+				agent, err := db.New(tx).GetAgentByID(ctx, row.target)
+				if err != nil {
+					return nil, err
+				}
+				projection := delegatedRunProjection(&a.operator, &agent.CreatorID, agent.EndpointAuthHeader)
+				shown, _ := projection.Text(*row.summary)
+				row.Output = map[string]string{"summary": shown}
 			} else if p != nil {
 				row.State = "failed"
 				row.Error = "child_failed"

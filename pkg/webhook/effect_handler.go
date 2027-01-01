@@ -263,7 +263,11 @@ func (s *Service) materializeTaskCallbackEffect(
 	if err != nil {
 		return db.GetTaskCallbackDeliveryByIDRow{}, err
 	}
-	payload, err := json.Marshal(s.visibleTaskCallbackPayload(taskCallbackPayload(subscription, event)))
+	projected, err := projectedTaskCallbackPayload(ctx, q, subscription, event)
+	if err != nil {
+		return db.GetTaskCallbackDeliveryByIDRow{}, err
+	}
+	payload, err := json.Marshal(s.visibleTaskCallbackPayload(projected))
 	if err != nil {
 		return db.GetTaskCallbackDeliveryByIDRow{}, permanentEffectHandlerError{
 			code: "CALLBACK_PAYLOAD_INVALID", safeMessage: "task callback payload cannot be encoded", cause: err,
@@ -307,16 +311,7 @@ func (s *Service) attemptTaskCallbackEffectDelivery(
 		)
 	}
 
-	statusCode, responseBody, attemptErr := s.doDeliverWithEvent(
-		ctx,
-		row.TargetURL,
-		row.Secret,
-		effect.ID,
-		row.Payload,
-		row.EventType,
-		row.AuthScheme,
-		row.AuthCredentials,
-	)
+	statusCode, responseBody, attemptErr := s.deliverStoredTaskCallback(ctx, q, row, effect.ID)
 	statusPtr, bodyPtr, errorMessage := effectHTTPOutcome(statusCode, responseBody, attemptErr)
 	if attemptErr == nil && statusCode >= http.StatusOK && statusCode < http.StatusMultipleChoices {
 		rows, err := q.MarkTaskCallbackEffectDeliverySuccess(ctx, db.MarkTaskCallbackEffectDeliverySuccessParams{

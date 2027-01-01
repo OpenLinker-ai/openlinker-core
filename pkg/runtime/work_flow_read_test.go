@@ -59,7 +59,7 @@ func TestWorkFlowReadOrdinaryAndPrivateRuns(t *testing.T) {
 	require.Len(t, artifacts, 1)
 	require.Equal(t, "recorded.txt", artifacts[0].Title)
 	executor := runtime.WorkflowExecutor{Service: svc}
-	parent, err := executor.GetRun(ctx, owner, hidden)
+	parent, err := executor.GetRunUnprojected(ctx, owner, hidden)
 	require.NoError(t, err)
 	require.Equal(t, hidden.String(), parent.RunID)
 	for _, tc := range []struct {
@@ -99,7 +99,7 @@ func TestWorkFlowReadOrdinaryAndPrivateRuns(t *testing.T) {
 				_, err = svc.CancelRun(ctx, tc.viewer, tc.id)
 				notFound(err)
 				if tc.viewer != owner {
-					_, err = executor.GetRun(ctx, tc.viewer, tc.id)
+					_, err = executor.GetRunUnprojected(ctx, tc.viewer, tc.id)
 					notFound(err)
 				}
 			}

@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"os"
+	"reflect"
 	"testing"
 	"time"
 
@@ -94,11 +95,44 @@ func TestHasActiveRuntimeSessionForAgentAgainstPostgres(t *testing.T) {
 		t.Fatalf("insert attachment: %v", err)
 	}
 
+	ownServiceID := uuid.New()
+	if _, err = tx.Exec(ctx, `
+		INSERT INTO agents (
+			id, creator_id, slug, name, description, endpoint_url,
+			price_per_call_cents, connection_mode
+		) VALUES ($1, $2, $3, 'Own service', 'Signal integration fixture',
+			'https://agent.example/run', 0, 'direct_http')`,
+		ownServiceID, userID, "signal-"+ownServiceID.String()); err != nil {
+		t.Fatalf("insert own service: %v", err)
+	}
+
 	queries := New(tx)
+	expectFeatureCounts := func(state, feature string, active, reporting int32) {
+		t.Helper()
+		rows, err := queries.ListAgentSessionFeatureCounts(ctx, ListAgentSessionFeatureCountsParams{
+			AgentIDs: []uuid.UUID{agentID, uuid.New(), ownServiceID, agentID}, Feature: feature,
+		})
+		if err != nil {
+			t.Fatalf("%s: feature counts: %v", state, err)
+		}
+		counts := map[uuid.UUID]ListAgentSessionFeatureCountsRow{}
+		for _, row := range rows {
+			counts[row.AgentID] = row
+		}
+		want := map[uuid.UUID]ListAgentSessionFeatureCountsRow{
+			agentID:      {AgentID: agentID, ConnectionMode: "runtime", ActiveSessions: active, ReportingSessions: reporting},
+			ownServiceID: {AgentID: ownServiceID, ConnectionMode: "direct_http"},
+		}
+		if len(rows) != len(want) || !reflect.DeepEqual(counts, want) {
+			t.Fatalf("%s: feature %s counts = %#v, want %#v", state, feature, rows, want)
+		}
+	}
 	active, err := queries.HasActiveRuntimeSessionForAgent(ctx, agentID)
 	if err != nil || !active {
 		t.Fatalf("lease-backed v2 session with replaced database heartbeat active = %v, %v", active, err)
 	}
+	expectFeatureCounts("replaced database heartbeat", "session_drain", 1, 1)
+	expectFeatureCounts("replaced database heartbeat", "session_isolation.v1", 1, 0)
 	if _, err = tx.Exec(ctx, `
 		UPDATE runtime_session_attachments
 		SET detached_at = clock_timestamp(),
@@ -110,6 +144,7 @@ func TestHasActiveRuntimeSessionForAgentAgainstPostgres(t *testing.T) {
 	if err != nil || active {
 		t.Fatalf("detached v2 session active = %v, %v", active, err)
 	}
+	expectFeatureCounts("detached", "session_drain", 0, 0)
 	active, err = queries.HasActiveRuntimeSessionForAgent(ctx, uuid.New())
 	if err != nil || active {
 		t.Fatalf("unknown Agent active = %v, %v", active, err)
