@@ -46,6 +46,7 @@ import (
 	"github.com/OpenLinker-ai/openlinker-core/pkg/userdash"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/usertoken"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/webhook"
+	"github.com/OpenLinker-ai/openlinker-core/pkg/workauthority"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/workflow"
 )
 
@@ -64,7 +65,7 @@ type Options struct {
 
 type Services struct {
 	Collaboration *collaboration.Handler
-	authorityPool *pgxpool.Pool
+	recovery      *workauthority.Fence
 	Auth          *auth.Service
 	Admin         *coreadmin.Service
 	AgentMarket   *agent.MarketService
@@ -107,7 +108,7 @@ func RegisterRuntimeAttachOnly(
 ) *Services {
 	_ = rootCtx // Kept in the signature to make the lifecycle boundary explicit.
 	cfg = runtimeAttachOnlyConfig(cfg)
-	registerRecoveryGate(e, pool)
+	registerRecoveryGate(e, workauthority.NewFence(pool))
 	e.GET(
 		"/.well-known/openlinker.json",
 		discovery.ServeOpenLinkerManifestWithRuntimeTransportPolicy(
@@ -189,7 +190,8 @@ func runtimeAttachOnlyConfig(cfg *config.Config) *config.Config {
 
 // Register mounts all core-owned HTTP routes and starts core-owned workers.
 func Register(rootCtx context.Context, e *echo.Echo, pool *pgxpool.Pool, cfg *config.Config, opts Options) *Services {
-	registerRecoveryGate(e, pool)
+	recovery := newRecoveryFence(rootCtx, pool, cfg)
+	registerRecoveryGate(e, recovery)
 	api := e.Group("/api/v1")
 
 	ConfigureGoth(cfg)
@@ -291,6 +293,7 @@ func Register(rootCtx context.Context, e *echo.Echo, pool *pgxpool.Pool, cfg *co
 	}
 
 	runtimeSvc := runtime.NewService(pool, cfg)
+	runtimeSvc.SetRecoveryFence(recovery)
 	if cfg.RuntimeMTLSListenerEnabled() && opts.RuntimePKI != nil {
 		runtimeCredentials := runtimepki.NewCredentialService(pool, opts.RuntimePKI, runtimeSvc, opts.CoreInstanceID)
 		runtimeCredentials.Register(api)
@@ -460,7 +463,7 @@ func Register(rootCtx context.Context, e *echo.Echo, pool *pgxpool.Pool, cfg *co
 
 	return &Services{
 		Collaboration:     work,
-		authorityPool:     pool,
+		recovery:          recovery,
 		Auth:              authSvc,
 		AgentMarket:       agentMarketSvc,
 		Admin:             adminSvc,

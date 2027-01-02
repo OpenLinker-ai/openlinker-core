@@ -96,6 +96,7 @@ type TaskCallbackEnqueuer interface {
 // through ResultFinalizer (or the database deadline reconciler after a crash).
 type Service struct {
 	interactions       *interaction.Service
+	recovery           *workauthority.Fence
 	attachments        RunAttachments
 	queries            *db.Queries
 	requirements       runRequirementQueries
@@ -223,6 +224,7 @@ func NewService(pool *pgxpool.Pool, cfg *config.Config) *Service {
 	}
 	queries := db.New(pool)
 	svc := &Service{
+		recovery:                 workauthority.NewFence(pool),
 		queries:                  queries,
 		requirements:             queries,
 		pool:                     pool,
@@ -240,6 +242,10 @@ func NewService(pool *pgxpool.Pool, cfg *config.Config) *Service {
 	svc.coreExecutions = newCoreAttemptRegistry(queries, defaultCoreCancellationPollInterval)
 	svc.effectWorker = NewRunEffectWorker(queries, nil, nil)
 	return svc
+}
+
+func (s *Service) SetRecoveryFence(fence *workauthority.Fence) {
+	s.recovery = fence
 }
 
 // ConfigureCoreRuntime binds Core-owned Attempts to the process identity used
@@ -2141,7 +2147,7 @@ func (s *Service) GetRunUnprojected(ctx context.Context, userID, runID uuid.UUID
 	if err != nil {
 		return nil, err
 	}
-	if _, err := workauthority.Admit(ctx, s.pool); err != nil {
+	if _, err := s.recovery.Admit(ctx); err != nil {
 		return nil, httpx.ServiceUnavailable("")
 	}
 	return run, nil

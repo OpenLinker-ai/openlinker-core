@@ -9,11 +9,22 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+const stateTimeout = 2 * time.Second
+
 type recoveryContextKey struct{}
 
 type generation struct {
 	deployment string
 	epoch      int64
+}
+
+func (g generation) admits(ctx context.Context) bool {
+	bound, ok := ctx.Value(recoveryContextKey{}).(generation)
+	return !ok || bound == g
+}
+
+func (g generation) bind(ctx context.Context) context.Context {
+	return context.WithValue(ctx, recoveryContextKey{}, g)
 }
 
 type queryer interface {
@@ -23,7 +34,7 @@ type queryer interface {
 var errUnverified = errors.New("database recovery is not verified")
 
 func current(ctx context.Context, q queryer) (generation, error) {
-	read, cancel := context.WithTimeout(ctx, 2*time.Second)
+	read, cancel := context.WithTimeout(ctx, stateTimeout)
 	defer cancel()
 	var g generation
 	err := q.QueryRow(read, `SELECT deployment::text,control_epoch FROM public.work_mode
@@ -31,7 +42,7 @@ func current(ctx context.Context, q queryer) (generation, error) {
 	if err != nil || g.epoch < 1 || g.deployment == "" {
 		return generation{}, errUnverified
 	}
-	if bound, ok := ctx.Value(recoveryContextKey{}).(generation); ok && bound != g {
+	if !g.admits(ctx) {
 		return generation{}, errUnverified
 	}
 	return g, nil
@@ -45,7 +56,7 @@ func Admit(ctx context.Context, pool *pgxpool.Pool) (context.Context, error) {
 	if err != nil {
 		return nil, err
 	}
-	return context.WithValue(ctx, recoveryContextKey{}, g), nil
+	return g.bind(ctx), nil
 }
 
 func CheckWrite(ctx context.Context, tx pgx.Tx) error {

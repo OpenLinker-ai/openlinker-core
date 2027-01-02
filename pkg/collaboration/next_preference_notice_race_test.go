@@ -109,6 +109,7 @@ func (d *deskProbe) reminderOrder(item, owner, lead, order string) string {
 }
 
 func TestNextPreferenceReminderRaceHTTP(t *testing.T) {
+	deskTestDatabase(t)
 	wins := map[string]int{}
 	for group := range 11 {
 		name := fmt.Sprintf("batch_%02d", group)

@@ -80,6 +80,16 @@ runtime protocol, and migration contract are declared stable.
   Callback envelopes keep their protocol fields, and A2A callbacks carry
   `metadata.openlinker_output_redacted` when their content was filtered.
 
+### Recovery check while collaboration is off
+
+- While every collaboration switch is off, HTTP and gRPC requests no longer read
+  the recovery state one by one. Each process reads it once per second, and a
+  failed read keeps the last answer instead of turning ordinary requests into
+  `503`. After `work-admin restore-isolate`, reads stop within about a second.
+  Creating a Run and the other guarded writes are still refused at once. Startup,
+  the attach-only API and every deployment with a collaboration switch on check
+  each request as before. No migration.
+
 ### Workflow timeouts and concurrent saves
 
 - A Workflow node now gets its whole timeout when the database clock and the

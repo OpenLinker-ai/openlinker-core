@@ -261,6 +261,7 @@ go build -mod=readonly -o ./work-admin ./cmd/work-admin
 - 变更能力用 `./work-admin mode < mode.json`，带最新 `mode_epoch`、`incarnation` 和需要更新的 `features`。增减单人用 `pilot-impact` 和 `pilot-confirm`，先核实会被冻结的事项数。提前封闭整项用 `close-impact` 和双人签认的 `close`。
 - 正常关停按 `on → drain → off`，先用 `{"mode":"drain"}` 停止新准入。保留处理既有事项和撤权的兼容实例，检查 `inventory` 的阻断项，确认 `drained=true` 后才能转 `off`。紧急 `blocked` 只能先退回 `drain`。离开 `on` 会关闭来源与 P1 联验，恢复开放时须显式重开。P1 另须所有副本先转 `drain` 并核实受邀运行已结清。P3 另行收尾和停用。
 - 恢复前先从外部隔离旧实例和消费者，保留独立信任根及库外证据。按运维手册执行 `restore-isolate`、双人签认的 `restore-begin`、`restore-check` 和另行签认的 `restore-finish`。无法确认执行结果、旧写入者、证据连续性或代次时保持隔离。恢复完成只回到 `drain`，逐项复核后再开放。
+- 恢复未核验时，普通请求返回 503。任一协作开关打开，或已设置 `WORK_DEPLOYMENT_ID` 时，逐个请求核验。全部开关关闭且库中 `mode=off`、`extensions` 为空时，每个进程每秒核验一次，读取失败沿用上次结论。此时执行 `restore-isolate`，读取约一秒内停止，创建运行等受保护的写入立即拒绝。两种情况都须先从外部隔离。
 - 使用 [聚合报表](../cmd/work-metrics/README.md) 查看匿名指标。`report` 独立读取 `WORK_METRICS_DATABASE_URL`，建议使用只读角色。批次按 UTC 日期左闭右开。合成样本验证计算方式，不代表真实效果。
 
 ```sh
