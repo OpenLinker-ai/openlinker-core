@@ -300,7 +300,7 @@ jq -c --slurpfile snapshot snapshot.json \
 Core 119 起，先按[新增的恢复核对](collaboration-next.md#在原恢复流程上增加核对)保存受信写主的检查点。下面的基础声明需要按实际版本补入检查点和有未退役实例时的撤出证明。127 起在清理后核对外部证明水位。
 
 1. **先在数据库外隔离整个部署。** 值班人锁定旧主及全部旧消费者，关闭路由、旧标签、下载、缓存与写入，核实依赖该库的其他产品也没有放行。保管人独立查明旧主、系统号、时间线、归档覆盖、对象版本、删除工单、唯一可写候选及可信时钟。以下命令只控制所连数据库，无权切换基础设施。无法证明连续性时，受影响历史不得从该快照复开。
-2. 在隔离后的候选写主执行 `./work-admin restore-isolate </dev/null`。命令以 `blocked`、`verified=false` 封住普通能力，返回当代 `mode_epoch`、`incarnation`、本次 `isolation_ref` 和 `isolated_at`。旧库自报的 ready 不足以放行。再次隔离将更换挑战值，使先前的核准失效。
+2. 在隔离后的候选写主执行 `./work-admin restore-isolate </dev/null`。命令以 `blocked`、`verified=false` 封住普通能力，返回当代 `mode_epoch`、`incarnation`、本次 `isolation_ref` 和 `isolated_at`。协作开关全部关闭的进程约一秒内停止读取，受保护的写入立即停止。旧库自报的 ready 不足以放行。再次隔离将更换挑战值，使先前的核准失效。
 3. 隔离后按审批格式签认 `action=restore-begin`。沿用隔离返回的两项代次，签认时间不得早于隔离时间。`scope` 采用下列结构。摘要均为对应外部证据原件的 64 位小写十六进制 SHA-256，不接受全零。LSN 为大写十六进制 PostgreSQL 位置。
 
 ```json

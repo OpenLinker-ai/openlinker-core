@@ -37,6 +37,24 @@ func (cfg *Config) WorkFeatureModes() map[string]string {
 	return result
 }
 
+func (cfg *Config) CollaborationOff() bool {
+	if cfg == nil || cfg.WorkSourcesEnabled || cfg.WorkP1SourcesEnabled || cfg.WorkNoticesEnabled ||
+		cfg.WorkDeploymentID != "" || len(cfg.WorkFeatureModes()) > 0 {
+		return false
+	}
+	for _, mode := range []string{cfg.AgentSharingMode, cfg.WorkItemsMode} {
+		if mode != "" && mode != "off" {
+			return false
+		}
+	}
+	for _, mode := range cfg.WorkNextModes() {
+		if mode != "disabled" {
+			return false
+		}
+	}
+	return true
+}
+
 func (cfg *Config) ValidateWorkFlowMode() error {
 	if cfg.WorkExtension("flows") == "on" && cfg.WorkExtension("sessions") != "on" {
 		return fmt.Errorf("WORK_EXTENSIONS flows:on requires sessions:on")

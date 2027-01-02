@@ -99,6 +99,17 @@ jobs:
           for name in TestCollaborationMigrationCommands TestCollaborationMigrationRejectsCorruptDatabaseBeforeWriting TestCollaborationMissingMigrationFailsBeforeInitializing TestCollaborationMigrationRejectsStandaloneFunctions TestCollaborationMigrationRecoversInterruptedBackfill TestCollaborationMigrationReconciliationFailureKeepsModeClosed; do
             grep -q -- "--- PASS: $name " "$log"
           done
+      - name: Prove ordinary requests do not wait for recovery state while collaboration is off
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .openlinker-dev/ci
+          log=.openlinker-dev/ci/collaboration-off.log
+          go test -race -count=1 -v ./cmd/api -run '^TestCollaborationOff' | tee "$log"
+          if grep -q -- '--- SKIP:' "$log"; then exit 1; fi
+          for name in TestCollaborationOffRequestsDoNotDependOnRecoveryState TestCollaborationOffIsolationStillStopsEveryEntry TestCollaborationOffFollowsTheStoredMode TestCollaborationOffRefusesWritesAdmittedBeforeRecovery TestCollaborationOffStartsAndStopsWithEveryRequestChecked; do
+            grep -q -- "--- PASS: $name " "$log"
+          done
       - name: Prove CLI authorization against PostgreSQL
         shell: bash
         run: |
