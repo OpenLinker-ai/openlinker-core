@@ -135,7 +135,10 @@ func (h *Handler) serveRPC(c echo.Context, agentID *uuid.UUID) error {
 			return writeRPCHTTPError(c, req.ID, err)
 		}
 		if scope, err = h.resolveScope(c, *agentID); err != nil {
-			return writeRPCHTTPError(c, req.ID, err)
+			scope = h.retryScope(c, *agentID, req)
+			if scope == nil {
+				return writeRPCHTTPError(c, req.ID, err)
+			}
 		}
 	}
 	if req.Method == "" || len(req.ID) == 0 {
@@ -258,7 +261,7 @@ func (h *Handler) callTool(c echo.Context, name string, args json.RawMessage, sc
 		if err := requireAPIKeyScope(c, "agents:run", &agentID); err != nil {
 			return toolError(err), nil
 		}
-		resp, err := h.svc.RunAgent(c.Request().Context(), uid, &req)
+		resp, err := h.svc.RunAgent(runtime.WithMCPCaller(c.Request().Context(), auth.PrincipalFrom(c)), uid, &req)
 		return toolResult(resp, err), nil
 	case "start_agent_run":
 		if err := auth.RequireAnyPermission(c, "agents:run", "agent"); err != nil {
@@ -282,7 +285,7 @@ func (h *Handler) callTool(c echo.Context, name string, args json.RawMessage, sc
 		if err := requireAPIKeyScope(c, "agents:run", &agentID); err != nil {
 			return toolError(err), nil
 		}
-		resp, err := h.svc.StartAgentRun(c.Request().Context(), uid, &req)
+		resp, err := h.svc.StartAgentRun(runtime.WithMCPCaller(c.Request().Context(), auth.PrincipalFrom(c)), uid, &req)
 		return toolResult(resp, err), nil
 	case "get_run":
 		if err := auth.RequireAnyPermission(c, "runs:read", "run"); err != nil {
@@ -481,9 +484,9 @@ func (h *Handler) postRunAgent(c echo.Context, async bool) error {
 	}
 	var resp *runtime.RunResponse
 	if async {
-		resp, err = h.svc.StartAgentRun(c.Request().Context(), uid, &req)
+		resp, err = h.svc.StartAgentRun(runtime.WithMCPCaller(c.Request().Context(), auth.PrincipalFrom(c)), uid, &req)
 	} else {
-		resp, err = h.svc.RunAgent(c.Request().Context(), uid, &req)
+		resp, err = h.svc.RunAgent(runtime.WithMCPCaller(c.Request().Context(), auth.PrincipalFrom(c)), uid, &req)
 	}
 	if err != nil {
 		return err

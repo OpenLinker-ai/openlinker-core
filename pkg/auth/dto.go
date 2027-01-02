@@ -13,9 +13,10 @@ import "github.com/OpenLinker-ai/openlinker-core/pkg/apitypes"
 
 // RegisterRequest 邮箱注册请求。
 type RegisterRequest struct {
-	Email       string `json:"email" validate:"required,email,max=120"`
-	Password    string `json:"password" validate:"required,min=8,max=72"`
-	DisplayName string `json:"display_name" validate:"required,min=2,max=50"`
+	Email        string `json:"email" validate:"required,email,max=120"`
+	Password     string `json:"password" validate:"required,min=8,max=72"`
+	DisplayName  string `json:"display_name" validate:"required,min=2,max=50"`
+	RegisterOnly bool   `json:"register_only,omitempty"`
 }
 
 // LoginRequest 邮箱登录请求。
@@ -34,7 +35,7 @@ type AuthResponse struct {
 	UserID      string `json:"user_id"`
 	Email       string `json:"email"`
 	DisplayName string `json:"display_name"`
-	JWT         string `json:"jwt"`
+	JWT         string `json:"jwt,omitempty"`
 }
 
 // MeResponse GET /me 响应。

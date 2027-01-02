@@ -41,10 +41,11 @@ func JWTMiddlewareWithUserStatus(secret string, users UserStatusChecker) echo.Mi
 			if err != nil {
 				return httpx.Unauthorized("token 无效")
 			}
-			if err := users.EnsureJWTUserVersion(c.Request().Context(), uid, claims.TokenVersion); err != nil {
+			principal, err := verifiedWebPrincipal(c, users, uid, claims)
+			if err != nil {
 				return err
 			}
-			SetPrincipal(c, &AuthPrincipal{UserID: uid, AuthMethod: AuthMethodJWT, Grants: []Grant{}, JWTTokenVersion: &claims.TokenVersion})
+			SetPrincipal(c, principal)
 			return next(c)
 		}
 	}
@@ -78,7 +79,9 @@ func loadEnabledUser(ctx context.Context, users userStatusQuerier, userID uuid.U
 		if errors.Is(err, pgx.ErrNoRows) {
 			return db.User{}, httpx.Unauthorized("用户不存在或会话已失效")
 		}
-		log.Error().Err(err).Str("user_id", userID.String()).Msg("auth.middleware: GetUserByID")
+		if !errors.Is(err, context.Canceled) {
+			log.Error().Msg("auth.middleware: user status unavailable")
+		}
 		return db.User{}, httpx.Internal("认证状态校验失败")
 	}
 	if user.DisabledAt != nil {

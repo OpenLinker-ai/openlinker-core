@@ -186,6 +186,7 @@ SELECT r.status
 FROM runs r
 LEFT JOIN agents a ON a.id = r.agent_id
 WHERE r.id = $1
+  AND NOT EXISTS (SELECT FROM workflow_private_children k WHERE k.run_id=r.id)
   AND (r.user_id = $2 OR a.creator_id = $2)`
 
 type GetRunStatusForViewerParams struct {
@@ -217,7 +218,7 @@ func (q *Queries) GetRunReplayPayload(ctx context.Context, id uuid.UUID) (GetRun
 	return payload, err
 }
 
-const lockRunForResultFinalization = `-- name: LockRunForResultFinalization :one
+const selectRunForResultFinalization = `-- name: LockRunForResultFinalization :one
 SELECT r.id, r.user_id, r.agent_id, r.status, r.dispatch_state,
        r.runtime_contract_id, r.connection_mode_snapshot,
        r.endpoint_idempotency_snapshot, r.output, r.error_code,
@@ -232,7 +233,9 @@ SELECT r.id, r.user_id, r.agent_id, r.status, r.dispatch_state,
 FROM runs r
 WHERE r.id = $1
   AND r.runtime_contract_id = 'openlinker.runtime.v2'
-FOR UPDATE`
+`
+const lockRunForResultFinalization = selectRunForResultFinalization + "FOR UPDATE"
+const lockRunForGrantRevocation = selectRunForResultFinalization + "FOR NO KEY UPDATE"
 
 type LockRunForResultFinalizationRow struct {
 	ID                          uuid.UUID  `db:"id" json:"id"`
@@ -271,8 +274,16 @@ type LockRunForResultFinalizationRow struct {
 }
 
 func (q *Queries) LockRunForResultFinalization(ctx context.Context, id uuid.UUID) (LockRunForResultFinalizationRow, error) {
+	return q.lockRunForFinalization(ctx, id, lockRunForResultFinalization)
+}
+
+func (q *Queries) LockRunForGrantRevocation(ctx context.Context, id uuid.UUID) (LockRunForResultFinalizationRow, error) {
+	return q.lockRunForFinalization(ctx, id, lockRunForGrantRevocation)
+}
+
+func (q *Queries) lockRunForFinalization(ctx context.Context, id uuid.UUID, query string) (LockRunForResultFinalizationRow, error) {
 	var r LockRunForResultFinalizationRow
-	err := q.db.QueryRow(ctx, lockRunForResultFinalization, id).Scan(
+	err := q.db.QueryRow(ctx, query, id).Scan(
 		&r.ID, &r.UserID, &r.AgentID, &r.Status, &r.DispatchState,
 		&r.RuntimeContractID, &r.ConnectionModeSnapshot,
 		&r.EndpointIdempotencySnapshot, &r.Output, &r.ErrorCode,

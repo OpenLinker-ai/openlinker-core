@@ -1521,6 +1521,7 @@ SELECT runtime_session_id, node_id, agent_id, credential_id, worker_id,
 FROM runtime_sessions
 WHERE status IN ('active', 'draining')
   AND heartbeat_at < clock_timestamp() - ($1::bigint * INTERVAL '1 millisecond')
+  AND (status <> 'draining' OR inflight = 0)
 ORDER BY heartbeat_at ASC, runtime_session_id ASC
 LIMIT $2`
 

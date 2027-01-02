@@ -174,6 +174,7 @@ RETURNING slug`, agentID, visibility).Scan(&slug))
 }
 
 type presenceSessionSpec struct {
+	extraFeatures   []string
 	sessionCapacity int
 	sessionInflight int
 	nodeCapacity    int
@@ -198,7 +199,7 @@ func insertPresenceSession(t *testing.T, pool *pgxpool.Pool, agent presenceAgent
 	thumbprintDigest := sha256.Sum256(fixture.nodeID[:])
 	thumbprint := hex.EncodeToString(thumbprintDigest[:])
 	prefix := "ol_agent_" + hex.EncodeToString(fixture.credentialID[:6])
-	features := runtime.RuntimeRequiredFeatures()
+	features := append(runtime.RuntimeRequiredFeatures(), spec.extraFeatures...)
 	sort.Strings(features)
 	nodeStatus := "active"
 	var nodeDrainingAt any

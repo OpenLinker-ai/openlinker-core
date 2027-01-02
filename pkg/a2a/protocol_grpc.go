@@ -53,6 +53,7 @@ func (s *GRPCServer) SendMessage(ctx context.Context, req *a2apb.SendMessageRequ
 	if err != nil {
 		return nil, err
 	}
+	ctx = coreruntime.WithA2ACaller(ctx, authInfo.Principal)
 	slug, err := tenantSlug(req.GetTenant())
 	if err != nil {
 		return nil, grpcErrorFromA2A(err)
@@ -75,6 +76,7 @@ func (s *GRPCServer) SendStreamingMessage(req *a2apb.SendMessageRequest, stream 
 	if err != nil {
 		return err
 	}
+	ctx = coreruntime.WithA2ACaller(ctx, authInfo.Principal)
 	slug, err := tenantSlug(req.GetTenant())
 	if err != nil {
 		return grpcErrorFromA2A(err)
@@ -96,6 +98,7 @@ func (s *GRPCServer) GetTask(ctx context.Context, req *a2apb.GetTaskRequest) (*a
 	if err != nil {
 		return nil, err
 	}
+	ctx = coreruntime.WithA2ACaller(ctx, authInfo.Principal)
 	slug, err := tenantSlug(req.GetTenant())
 	if err != nil {
 		return nil, grpcErrorFromA2A(err)
@@ -117,6 +120,7 @@ func (s *GRPCServer) ListTasks(ctx context.Context, req *a2apb.ListTasksRequest)
 	if err != nil {
 		return nil, err
 	}
+	ctx = coreruntime.WithA2ACaller(ctx, authInfo.Principal)
 	slug, err := tenantSlug(req.GetTenant())
 	if err != nil {
 		return nil, grpcErrorFromA2A(err)
@@ -160,6 +164,7 @@ func (s *GRPCServer) CancelTask(ctx context.Context, req *a2apb.CancelTaskReques
 	if err != nil {
 		return nil, err
 	}
+	ctx = coreruntime.WithA2ACaller(ctx, authInfo.Principal)
 	slug, err := tenantSlug(req.GetTenant())
 	if err != nil {
 		return nil, grpcErrorFromA2A(err)
@@ -177,6 +182,7 @@ func (s *GRPCServer) SubscribeToTask(req *a2apb.SubscribeToTaskRequest, stream a
 	if err != nil {
 		return err
 	}
+	ctx = coreruntime.WithA2ACaller(ctx, authInfo.Principal)
 	slug, err := tenantSlug(req.GetTenant())
 	if err != nil {
 		return grpcErrorFromA2A(err)
@@ -196,6 +202,7 @@ func (s *GRPCServer) CreateTaskPushNotificationConfig(ctx context.Context, req *
 	if err != nil {
 		return nil, err
 	}
+	ctx = coreruntime.WithA2ACaller(ctx, authInfo.Principal)
 	slug, err := tenantSlug(req.GetTenant())
 	if err != nil {
 		return nil, grpcErrorFromA2A(err)
@@ -221,6 +228,7 @@ func (s *GRPCServer) GetTaskPushNotificationConfig(ctx context.Context, req *a2a
 	if err != nil {
 		return nil, err
 	}
+	ctx = coreruntime.WithA2ACaller(ctx, authInfo.Principal)
 	slug, err := tenantSlug(req.GetTenant())
 	if err != nil {
 		return nil, grpcErrorFromA2A(err)
@@ -241,6 +249,7 @@ func (s *GRPCServer) ListTaskPushNotificationConfigs(ctx context.Context, req *a
 	if err != nil {
 		return nil, err
 	}
+	ctx = coreruntime.WithA2ACaller(ctx, authInfo.Principal)
 	slug, err := tenantSlug(req.GetTenant())
 	if err != nil {
 		return nil, grpcErrorFromA2A(err)
@@ -292,6 +301,7 @@ func (s *GRPCServer) DeleteTaskPushNotificationConfig(ctx context.Context, req *
 	if err != nil {
 		return nil, err
 	}
+	ctx = coreruntime.WithA2ACaller(ctx, authInfo.Principal)
 	slug, err := tenantSlug(req.GetTenant())
 	if err != nil {
 		return nil, grpcErrorFromA2A(err)
@@ -327,6 +337,11 @@ func (s *GRPCServer) authenticate(ctx context.Context, scope string) (*GRPCAuthI
 func (s *GRPCServer) authorizeAgent(ctx context.Context, info *GRPCAuthInfo, permission, slug string) error {
 	if grpcAuthAllows(info, permission, "agent", nil) {
 		return nil
+	}
+	if service, ok := s.svc.(*Service); ok && service.runtime != nil {
+		if a, err := service.runtime.PrivateA2ATarget(ctx, info.UserID, slug); err == nil && grpcAuthAllows(info, permission, "agent", &a) {
+			return nil
+		}
 	}
 	if s.cardProvider == nil {
 		return grpcErrorFromA2A(httpx.PermissionDenied(permission, "agent"))

@@ -99,6 +99,7 @@ func AgentRuntimeProxyMiddleware(
 			)
 			c.SetRequest(c.Request().WithContext(requestContext))
 			auth.SetPrincipal(c, &auth.AuthPrincipal{
+				Source:     auth.SourceRuntimeProxy,
 				UserID:     agentRecord.CreatorID,
 				AuthMethod: auth.AuthMethodJWT,
 			})

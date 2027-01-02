@@ -194,9 +194,16 @@ Common optional values:
 - `GOOGLE_OAUTH_CLIENT_SECRET` / `GITHUB_OAUTH_CLIENT_SECRET`
 - `ALLOW_LOCAL_HTTP_ENDPOINTS` — set `true` for local development
 - `RUNTIME_ENDPOINT_RUN_*` — run timeout worker tuning
-- `AGENT_PRESENCE_ENABLED` — default `false`; turns on Agent connection
-  states, Run waiting reasons, the per-Agent offline wait and the notification
-  endpoints ([Agent presence](docs/agent-presence.md))
+- `AGENT_PRESENCE_ENABLED` defaults to `false` and controls Agent connection
+  states, ordinary Run waiting reasons and each Agent's offline wait
+  ([Agent presence](docs/agent-presence.md)).
+- `AGENT_SHARING_MODE` defaults to `off`. Use `on` to admit invited callers
+  or `drain` to close admissions while existing Runs finish
+  ([Private Agent sharing](docs/agent-sharing.md)).
+- `WORK_ITEMS_MODE` defaults to `off`. Configure the pilot before the first
+  activation. Sources, notices and extensions are opt-in. Machine interactions
+  have a separate switch. See [多人协作配置、API 与恢复](docs/collaboration.md)
+  for the capability matrix, request examples and verification commands.
 
 Google OAuth requests account selection on every sign-in with
 `prompt=select_account`, so users explicitly choose their Google account.
@@ -399,8 +406,11 @@ Important rules:
 - `/api/v1/tasks`
 - `/api/v1/workflows`
 - `/api/v1/delivery/*`
-- `/api/v1/notifications` and `/api/v1/creator/agents/:id/owner-settings`, only while
-  `AGENT_PRESENCE_ENABLED=true` ([Agent presence](docs/agent-presence.md))
+- `/api/v1/notifications` and `/api/v1/creator/agents/:id/owner-settings` when
+  [Agent presence](docs/agent-presence.md) is enabled or sharing is `on` or `drain`
+- `/api/v1/creator/agents/:id/collaborators`, `/api/v1/collaboration/invitations/*`
+  and `/api/v1/collaboration/shared-agents` when
+  [Agent sharing](docs/agent-sharing.md) is `on` or `drain`
 - `/api/v1/admin/*`
 
 The canonical Runtime contract is embedded in Core and mirrored byte-for-byte by

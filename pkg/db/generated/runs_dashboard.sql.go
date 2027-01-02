@@ -113,6 +113,7 @@ SELECT r.id, r.user_id, r.agent_id, r.input, r.output, r.status,
 FROM runs r
 JOIN agents a ON a.id = r.agent_id
 WHERE r.user_id = $1
+  AND NOT EXISTS (SELECT FROM workflow_private_children k WHERE k.run_id=r.id)
 ORDER BY r.started_at DESC
 LIMIT $2 OFFSET $3`
 
@@ -164,6 +165,7 @@ FROM runs r
 LEFT JOIN a2a_context_mappings ctx ON ctx.run_id = r.id
 WHERE r.user_id = $1
   AND r.agent_id = $2
+  AND NOT EXISTS (SELECT FROM workflow_private_children k WHERE k.run_id=r.id)
   AND ($3::bool OR (r.started_at, r.id) < ($4::timestamptz, $5::uuid))
   AND ($6::bool OR r.status = ANY($7::text[]))
   AND ($8::bool OR COALESCE(r.finished_at, r.started_at) >= $9::timestamptz)
@@ -238,6 +240,7 @@ FROM runs r
 LEFT JOIN a2a_context_mappings ctx ON ctx.run_id = r.id
 WHERE r.user_id = $1
   AND r.agent_id = $2
+  AND NOT EXISTS (SELECT FROM workflow_private_children k WHERE k.run_id=r.id)
   AND ($3::bool OR r.status = ANY($4::text[]))
   AND ($5::bool OR COALESCE(r.finished_at, r.started_at) >= $6::timestamptz)
   AND (
@@ -297,6 +300,7 @@ SELECT r.id, r.user_id, r.agent_id, r.input, r.output, r.status,
 FROM runs r
 JOIN agents a ON a.id = r.agent_id
 WHERE a.creator_id = $1 AND r.agent_id = $2
+  AND NOT EXISTS (SELECT FROM workflow_private_children k WHERE k.run_id=r.id)
 ORDER BY r.started_at DESC
 LIMIT $3 OFFSET $4`
 
@@ -335,7 +339,8 @@ func (q *Queries) ListRunsByCreatorAgentWithAgent(ctx context.Context, arg ListR
 }
 
 const countRunsByUser = `-- name: CountRunsByUser :one
-SELECT COUNT(*)::int AS total FROM runs WHERE user_id = $1`
+SELECT COUNT(*)::int AS total FROM runs r WHERE r.user_id = $1
+  AND NOT EXISTS (SELECT FROM workflow_private_children k WHERE k.run_id=r.id)`
 
 // CountRunsByUser 用户全部调用次数。
 func (q *Queries) CountRunsByUser(ctx context.Context, userID uuid.UUID) (int32, error) {
@@ -372,7 +377,8 @@ const countRunsByCreatorAgent = `-- name: CountRunsByCreatorAgent :one
 SELECT COUNT(*)::int AS total
 FROM runs r
 JOIN agents a ON a.id = r.agent_id
-WHERE a.creator_id = $1 AND r.agent_id = $2`
+WHERE a.creator_id = $1 AND r.agent_id = $2
+  AND NOT EXISTS (SELECT FROM workflow_private_children k WHERE k.run_id=r.id)`
 
 // CountRunsByCreatorAgent 创作者某个 Agent 的全部被调用次数。
 func (q *Queries) CountRunsByCreatorAgent(ctx context.Context, arg CountRunsByCreatorAgentParams) (int32, error) {

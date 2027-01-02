@@ -301,6 +301,7 @@ LEFT JOIN LATERAL (
 ) latest ON TRUE
 WHERE agent.creator_id = $1
   AND r.agent_id = $2
+  AND NOT EXISTS (SELECT FROM workflow_private_children k WHERE k.run_id=r.id)
 ORDER BY r.started_at DESC, r.id DESC
 LIMIT $3`, userID, agentID, runtimeWorkbenchRecentRunLimit)
 	if err != nil {

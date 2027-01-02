@@ -85,6 +85,20 @@ jobs:
           grep -q -- '--- PASS: TestAgentPresenceMigrationInstallsTheMirrorWithoutBackfillAndKeepsExistingObjects ' /tmp/migrationinit.log
           grep -q -- '--- PASS: TestAgentPresenceMigrationIsSchemaOnly ' /tmp/migrationinit.log
           grep -q -- '--- PASS: TestAgentPresenceMigrationRollbackAndReapply ' /tmp/migrationinit.log
+          for name in TestCollaborationMigrationCatalogs TestCollaborationMigrationSourceRequiresTheWholeChain TestCollaborationMigrationDisposableDownChain; do
+            grep -q -- "--- PASS: $name " /tmp/migrationinit.log
+          done
+      - name: Exercise Core collaboration migration commands against PostgreSQL
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .openlinker-dev/ci
+          log=.openlinker-dev/ci/collaboration-migrations.log
+          go test -count=1 -v ./cmd/api -run '^TestCollaboration(Migration|MissingMigration)' | tee "$log"
+          if grep -q -- '--- SKIP:' "$log"; then exit 1; fi
+          for name in TestCollaborationMigrationCommands TestCollaborationMigrationRejectsCorruptDatabaseBeforeWriting TestCollaborationMissingMigrationFailsBeforeInitializing TestCollaborationMigrationRejectsStandaloneFunctions TestCollaborationMigrationRecoversInterruptedBackfill TestCollaborationMigrationReconciliationFailureKeepsModeClosed; do
+            grep -q -- "--- PASS: $name " "$log"
+          done
       - name: Prove CLI authorization against PostgreSQL
         shell: bash
         run: |
@@ -118,6 +132,45 @@ jobs:
           fi
           for name in $names; do
             grep -q -- "--- PASS: ${name} " /tmp/agent-presence.log
+          done
+
+      - name: Prove private Agent sharing and Run origins against PostgreSQL
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .openlinker-dev/ci
+          log=.openlinker-dev/ci/agent-sharing.log
+          go test -race -count=1 -timeout=5m -v -run '^TestCollaboration' ./pkg/runtime | tee "$log"
+          if grep -q -- '--- SKIP:' "$log"; then exit 1; fi
+          names=(
+            TestCollaborationA2ATrustedProtocolAndPrivateReads
+            TestCollaborationBasisCannotBeBackfilledOrForged
+            TestCollaborationBrowserAdmissionLockOrder
+            TestCollaborationBrowserAndTokenInviteBoundary
+            TestCollaborationCLIFreezesDisplayedGrants
+            TestCollaborationConcurrentApplicationExpiryBoundariesAndLimits
+            TestCollaborationConcurrentIdempotencyAndRevocationTree
+            TestCollaborationGRPCChecksJWTAndUserTokenSnapshot
+            TestCollaborationGrantAuditAndBrowserPolicy
+            TestCollaborationInvitationLifecycleAndPrivacy
+            TestCollaborationMCPPlatformScopedAndDirectory
+            TestCollaborationManagerSummariesExcludePrivateWorkflowChildren
+            TestCollaborationOwnerTokenHasOnlySharingSettings
+            TestCollaborationRemoteMCPOriginRestrictionAndReauthorization
+            TestCollaborationReplayReevaluatesAuthority
+            TestCollaborationRevokeCreationOrdering
+            TestCollaborationRevokeFailureRollsBackEntireTree
+            TestCollaborationRunBasisRevocationAndOwnerPriority
+            TestCollaborationRuntimeProxyPreservesPrivateBoundary
+            TestCollaborationTokenInventoryAndSnapshotLimits
+            TestCollaborationTokenSnapshotAndManagerProjection
+            TestCollaborationWaitingOnlyCountsEligibleWorkers
+            TestCollaborationWebOriginFirstInsertAndSourceFailure
+            TestCollaborationWorkerGrantRevokeOrders
+            TestCollaborationWorkerRequiresEvidenceAndOptIn
+          )
+          for name in "${names[@]}"; do
+            grep -q -- "--- PASS: $name " "$log"
           done
 
       - name: Prove dispatch without a compensation worker

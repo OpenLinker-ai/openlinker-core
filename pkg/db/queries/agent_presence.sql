@@ -3,6 +3,7 @@ WITH requested AS (
     SELECT DISTINCT unnest(sqlc.arg(agent_ids)::uuid[]) AS agent_id
 ), attached AS (
     SELECT s.agent_id,
+           s.features @> ARRAY['collab_callers.v1']::text[] AS accepts_collaboration,
            (s.status = 'active' AND n.status = 'active') AS accepting,
            (
                s.status = 'active'
@@ -60,7 +61,10 @@ WITH requested AS (
 SELECT requested.agent_id,
        count(attached.agent_id)::int AS attached_sessions,
        (count(*) FILTER (WHERE attached.accepting))::int AS accepting_sessions,
-       (count(*) FILTER (WHERE attached.free))::int AS free_sessions
+       (count(*) FILTER (WHERE attached.free))::int AS free_sessions,
+       (count(*) FILTER (WHERE attached.accepts_collaboration))::int AS collaboration_sessions,
+       (count(*) FILTER (WHERE attached.accepts_collaboration AND attached.accepting))::int AS collaboration_accepting,
+       (count(*) FILTER (WHERE attached.accepts_collaboration AND attached.free))::int AS collaboration_free
 FROM requested
 LEFT JOIN attached ON attached.agent_id = requested.agent_id
 GROUP BY requested.agent_id;

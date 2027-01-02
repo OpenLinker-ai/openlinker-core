@@ -11,6 +11,7 @@ import (
 	"github.com/labstack/echo/v4"
 
 	"github.com/OpenLinker-ai/openlinker-core/pkg/agent"
+	"github.com/OpenLinker-ai/openlinker-core/pkg/auth"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/httpx"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/runtime"
 )
@@ -116,11 +117,22 @@ func (h *Handler) registerProtocolRoutes(protocol *echo.Group) {
 
 func (h *Handler) resolveA2ATargetAgent(next echo.HandlerFunc) echo.HandlerFunc {
 	return func(c echo.Context) error {
+		p := auth.PrincipalFrom(c)
+		if p != nil && p.Source != auth.SourceRuntimeProxy {
+			c.SetRequest(c.Request().WithContext(runtime.WithA2ACaller(c.Request().Context(), p)))
+		}
 		if h.cardProvider != nil {
 			card, err := h.cardProvider.GetAgentCardBySlug(c.Request().Context(), c.Param("slug"))
 			if err == nil && card != nil {
 				if agentID, parseErr := uuid.Parse(card.OpenLinker.AgentID); parseErr == nil {
 					c.Set(a2aTargetAgentIDContextKey, agentID)
+				}
+			}
+		}
+		if p != nil && c.Get(a2aTargetAgentIDContextKey) == nil {
+			if svc, ok := h.svc.(*Service); ok && svc.runtime != nil {
+				if target, err := svc.runtime.PrivateA2ATarget(c.Request().Context(), p.UserID, c.Param("slug")); err == nil {
+					c.Set(a2aTargetAgentIDContextKey, target)
 				}
 			}
 		}

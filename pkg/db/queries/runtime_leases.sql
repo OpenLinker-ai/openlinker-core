@@ -237,8 +237,19 @@ WHERE r.agent_id = sqlc.arg(agent_id)
       )
   )
   AND (sqlc.arg(mcp_bindings)::boolean OR NOT EXISTS (SELECT 1 FROM run_mcp_binding_snapshots ms WHERE ms.run_id=r.id))
+  AND (sqlc.arg(collab_callers)::boolean OR NOT EXISTS (SELECT 1 FROM run_authorization_basis b WHERE b.run_id=r.id AND b.basis='grant'))
+  AND NOT EXISTS (
+      SELECT 1 FROM run_interaction_policies ip
+      LEFT JOIN interaction_policies p ON p.agent_id=ip.agent_id
+      WHERE ip.run_id=r.id AND (NOT COALESCE(sqlc.arg(interaction_features)::text[], '{}'::text[]) @> ip.required_features
+          OR p.enabled IS NOT TRUE OR p.version IS DISTINCT FROM ip.version
+          OR NOT EXISTS (SELECT 1 FROM work_mode w WHERE w.singleton AND w.ready AND w.verified AND w.extensions->>'interactions' IN ('on','finishing')))
+  )
   AND NOT EXISTS (SELECT 1 FROM run_skill_package_snapshots sp JOIN skill_package_versions sv ON sv.id=sp.version_id
     WHERE sp.run_id=r.id AND NOT (sv.providers && COALESCE(sqlc.arg(skill_package_providers)::text[], '{}'::text[])))
+  AND (r.request_metadata #>> '{_openlinker_runtime_authority,delegation_role}' IS NULL
+    OR r.request_metadata #>> '{_openlinker_runtime_authority,delegation_role}' = ANY(COALESCE(sqlc.arg(delegation_roles)::text[], '{}'::text[])))
+  AND NOT (r.id=ANY(COALESCE(sqlc.arg(fresh_excluded_runs)::uuid[], ARRAY[]::uuid[])))
   AND r.status = 'running'
   AND r.runtime_contract_id = 'openlinker.runtime.v2'
   AND r.connection_mode_snapshot = 'runtime'

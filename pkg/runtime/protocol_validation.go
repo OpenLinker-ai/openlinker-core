@@ -1005,6 +1005,9 @@ func decodeRuntimeJSON(raw []byte, target any) error {
 		return runtimeValidationError("runtime JSON body is required", nil)
 	}
 	decoder := json.NewDecoder(bytes.NewReader(raw))
+	if _, exact := target.(*CallAgentRequest); exact {
+		decoder.UseNumber()
+	}
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(target); err != nil {
 		return runtimeValidationError("invalid runtime JSON body", err)
@@ -1019,6 +1022,7 @@ func decodeRuntimeJSON(raw []byte, target any) error {
 	if err := validateRuntimeRequiredFields(raw, reflect.TypeOf(target)); err != nil {
 		return runtimeValidationError(err.Error(), err)
 	}
+	inspectRuntimeArtifactWire(raw, target)
 	return nil
 }
 

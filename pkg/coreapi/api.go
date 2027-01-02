@@ -20,9 +20,11 @@ import (
 	"github.com/OpenLinker-ai/openlinker-core/pkg/a2a"
 	coreadmin "github.com/OpenLinker-ai/openlinker-core/pkg/admin"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/agent"
+	"github.com/OpenLinker-ai/openlinker-core/pkg/agentgrant"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/alertmirror"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/auth"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/catalogregistry"
+	"github.com/OpenLinker-ai/openlinker-core/pkg/collaboration"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/config"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/cutover"
 	db "github.com/OpenLinker-ai/openlinker-core/pkg/db/generated"
@@ -48,6 +50,8 @@ import (
 )
 
 type Options struct {
+	ManagedCollaboration        bool
+	WorkPrepared                bool
 	LLMClient                   corellm.Client
 	AdminMiddleware             echo.MiddlewareFunc
 	UserProvisioner             auth.UserProvisioner
@@ -59,12 +63,14 @@ type Options struct {
 }
 
 type Services struct {
-	Auth        *auth.Service
-	Admin       *coreadmin.Service
-	AgentMarket *agent.MarketService
-	Agent       *agent.Service
-	Skill       *skill.Service
-	Runtime     *runtime.Service
+	Collaboration *collaboration.Handler
+	authorityPool *pgxpool.Pool
+	Auth          *auth.Service
+	Admin         *coreadmin.Service
+	AgentMarket   *agent.MarketService
+	Agent         *agent.Service
+	Skill         *skill.Service
+	Runtime       *runtime.Service
 	// RuntimeSessions is set only for the narrow attach-only lifecycle so the
 	// process can durably detach its Sessions during the Core handoff.
 	RuntimeSessions *runtime.RuntimeSessionService
@@ -101,6 +107,7 @@ func RegisterRuntimeAttachOnly(
 ) *Services {
 	_ = rootCtx // Kept in the signature to make the lifecycle boundary explicit.
 	cfg = runtimeAttachOnlyConfig(cfg)
+	registerRecoveryGate(e, pool)
 	e.GET(
 		"/.well-known/openlinker.json",
 		discovery.ServeOpenLinkerManifestWithRuntimeTransportPolicy(
@@ -171,12 +178,18 @@ func runtimeAttachOnlyConfig(cfg *config.Config) *config.Config {
 	}
 	restricted := *cfg
 	restricted.AgentPresenceEnabled = false
+	restricted.AgentSharingMode = "off"
+	restricted.WorkItemsMode = "off"
+	restricted.WorkExtensions = ""
+	restricted.WorkNoticesEnabled = false
+	restricted.WorkSourcesEnabled = false
+	restricted.WorkP1SourcesEnabled = false
 	return &restricted
 }
 
 // Register mounts all core-owned HTTP routes and starts core-owned workers.
 func Register(rootCtx context.Context, e *echo.Echo, pool *pgxpool.Pool, cfg *config.Config, opts Options) *Services {
-	e.GET("/.well-known/openlinker.json", discovery.ServeOpenLinkerManifest(cfg))
+	registerRecoveryGate(e, pool)
 	api := e.Group("/api/v1")
 
 	ConfigureGoth(cfg)
@@ -188,6 +201,7 @@ func Register(rootCtx context.Context, e *echo.Echo, pool *pgxpool.Pool, cfg *co
 	authHandler.Register(api)
 	authHandler.RegisterProtected(api, jwtMiddleware)
 	userTokenSvc := usertoken.NewService(pool)
+	userTokenSvc.SetAgentSharingMode(cfg.AgentSharingMode)
 	usertoken.NewHandler(userTokenSvc).Register(api, jwtMiddleware)
 	cliProxyRanges, err := cfg.CLIAuthProxyRanges()
 	if err != nil {
@@ -222,7 +236,11 @@ func Register(rootCtx context.Context, e *echo.Echo, pool *pgxpool.Pool, cfg *co
 	}
 	completeAlertNotificationMirror(pool, cfg.SharedPhaseEndpointsEnabled())
 	if cfg.SharedPhaseEndpointsEnabled() {
-		agentHandler.RegisterOwnerSettings(api, jwtMiddleware)
+		ownerAuth := jwtMiddleware
+		if cfg.AgentSharingOn() {
+			ownerAuth = hybridMw
+		}
+		agentHandler.RegisterOwnerSettings(api, ownerAuth)
 		notification.NewHandler(notification.NewService(pool)).Register(api, jwtMiddleware)
 	}
 
@@ -286,6 +304,34 @@ func Register(rootCtx context.Context, e *echo.Echo, pool *pgxpool.Pool, cfg *co
 		opts.RuntimeSignalBus, eventWake,
 	)
 	runtimeHandler.RegisterProtected(api, hybridMw, hybridMw)
+	runtimeHandler.RegisterInteractions(rootCtx, api, jwtMiddleware, cfg.WorkExtension("interactions"))
+	runtimeHandler.RegisterDelegationBatches(rootCtx, api, jwtMiddleware)
+	work := collaboration.NewHandler(pool, cfg, runtimeSvc).WithNextInstance(opts.CoreInstanceID.String())
+	authorityNeeded := cfg.WorkItemsOn() || cfg.AgentSharingOn() || cfg.WorkExtension("interactions") != "disabled"
+	if authorityNeeded {
+		e.GET("/.well-known/openlinker.json", func(c echo.Context) error {
+			c.Response().Header().Set(echo.HeaderCacheControl, "no-store")
+			ctx, cancel := context.WithTimeout(c.Request().Context(), 2*time.Second)
+			defer cancel()
+			return c.JSON(http.StatusOK, work.Manifest(ctx))
+		})
+	} else {
+		e.GET("/.well-known/openlinker.json", discovery.ServeOpenLinkerManifest(cfg))
+	}
+	if pool != nil && rootCtx.Err() == nil && !opts.WorkPrepared && authorityNeeded {
+		if err := work.Prepare(rootCtx); err != nil {
+			panic(fmt.Errorf("initialize collaboration authority: %w", err))
+		}
+	}
+	work.Register(api, jwtMiddleware)
+	if opts.ManagedCollaboration {
+		work.StartManaged(rootCtx)
+	} else {
+		work.Start(rootCtx)
+	}
+	if cfg.AgentSharingOn() {
+		agentgrant.NewHandler(pool, cfg, runtimeSvc).Register(api, hybridMw)
+	}
 	configureAttachments(rootCtx, api, pool, cfg, hybridMw, runtimeSvc)
 	// Observation mounts on JWT only, not the hybrid group: watching a live
 	// screen is a person at a session, not a scriptable long-lived token.
@@ -394,6 +440,7 @@ func Register(rootCtx context.Context, e *echo.Echo, pool *pgxpool.Pool, cfg *co
 	mcpSvc := mcp.NewService(agentMarketSvc, runtimeSvc, taskSvc)
 	mcpHandler := mcp.NewHandler(mcpSvc)
 	mcpDirectory := mcp.NewDirectory(pool)
+	mcpDirectory.SetAgentSharingMode(cfg.AgentSharingMode)
 	mcpHandler.SetAgentScopeResolver(mcpDirectory)
 	mcpHandler.Register(api, hybridMw)
 	mcpCatalog := mcp.NewCatalogHandler(mcpDirectory)
@@ -412,6 +459,8 @@ func Register(rootCtx context.Context, e *echo.Echo, pool *pgxpool.Pool, cfg *co
 	}
 
 	return &Services{
+		Collaboration:     work,
+		authorityPool:     pool,
 		Auth:              authSvc,
 		AgentMarket:       agentMarketSvc,
 		Admin:             adminSvc,

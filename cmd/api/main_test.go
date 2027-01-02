@@ -1042,65 +1042,55 @@ func TestRunMigrateWithCommandBranches(t *testing.T) {
 }
 
 func currentCoreMigrationSnapshot() migrationinit.Snapshot {
+	shape := migrationinit.CurrentCoreShape()
 	return migrationinit.Snapshot{
 		Core:                    migrationinit.MigrationTableState{Exists: true, Rows: 1, Version: migrationinit.CoreVersion},
-		NonBookkeepingObjects:   106,
+		NonBookkeepingObjects:   shape.Tables,
 		CallbackOwnerIndexValid: true,
-		CoreShape: migrationinit.SchemaShape{
-			Digest: migrationinit.CoreSchemaDigest,
-			Tables: 106, Constraints: 829, Indexes: 339, Triggers: 86,
-			CoreIdentities: 1, RuntimeControls: 1, RuntimeSchemas: 13,
-			CurrentRuntime: 1, RuntimeWires: 5, CurrentWire: 1, PreviousWire: 1,
-			BuiltInSkills: 30, BuiltInSkillCases: 15,
-		},
+		CoreShape:               shape,
 	}
 }
 
 func signalRetentionPredecessorCoreMigrationSnapshot() migrationinit.Snapshot {
-	snapshot := currentCoreMigrationSnapshot()
-	snapshot.Core.Version = migrationinit.CoreSignalRetentionPredecessorVersion
-	snapshot.CoreShape.Digest = migrationinit.CoreSignalRetentionPredecessorDigest
-	snapshot.NonBookkeepingObjects = 91
-	snapshot.CoreShape.Tables = 91
-	snapshot.CoreShape.Constraints = 728
-	snapshot.CoreShape.Indexes = 308
-	snapshot.CoreShape.Triggers = 80
-	return snapshot
+	return migrationinit.Snapshot{
+		Core:                    migrationinit.MigrationTableState{Exists: true, Rows: 1, Version: migrationinit.CoreSignalRetentionPredecessorVersion},
+		NonBookkeepingObjects:   91,
+		CallbackOwnerIndexValid: true,
+		CoreShape: migrationinit.SchemaShape{
+			Digest: migrationinit.CoreSignalRetentionPredecessorDigest,
+			Tables: 91, Columns: 1052, Constraints: 728, Indexes: 308, Triggers: 80, GuardFunctions: 72,
+			CoreIdentities: 1, RuntimeControls: 1, RuntimeSchemas: 13, CurrentRuntime: 1, RuntimeWires: 5,
+			CurrentWire: 1, PreviousWire: 1, BuiltInSkills: 30, BuiltInSkillCases: 15,
+		},
+	}
 }
 
 func mcpTransportPredecessorCoreMigrationSnapshot() migrationinit.Snapshot {
-	snapshot := currentCoreMigrationSnapshot()
+	snapshot := signalRetentionPredecessorCoreMigrationSnapshot()
 	snapshot.Core.Version = migrationinit.CoreMCPTransportPredecessorVersion
 	snapshot.CoreShape.Digest = migrationinit.CoreMCPTransportPredecessorDigest
-	snapshot.NonBookkeepingObjects = 91
-	snapshot.CoreShape.Tables = 91
-	snapshot.CoreShape.Constraints = 728
 	snapshot.CoreShape.Indexes = 309
-	snapshot.CoreShape.Triggers = 80
 	return snapshot
 }
 
 func workflowAttemptsPredecessorCoreMigrationSnapshot() migrationinit.Snapshot {
-	snapshot := currentCoreMigrationSnapshot()
+	snapshot := workflowAdmissionPredecessorCoreMigrationSnapshot()
 	snapshot.Core.Version = migrationinit.CoreWorkflowAttemptsPredecessorVersion
 	snapshot.CoreShape.Digest = migrationinit.CoreWorkflowAttemptsPredecessorDigest
 	snapshot.NonBookkeepingObjects = 92
 	snapshot.CoreShape.Tables = 92
+	snapshot.CoreShape.Columns = 1061
 	snapshot.CoreShape.Constraints = 736
 	snapshot.CoreShape.Indexes = 310
-	snapshot.CoreShape.Triggers = 80
 	return snapshot
 }
 
 func workflowAdmissionPredecessorCoreMigrationSnapshot() migrationinit.Snapshot {
-	snapshot := currentCoreMigrationSnapshot()
+	snapshot := mcpTransportPredecessorCoreMigrationSnapshot()
 	snapshot.Core.Version = migrationinit.CoreWorkflowAdmissionPredecessorVersion
 	snapshot.CoreShape.Digest = migrationinit.CoreWorkflowAdmissionPredecessorDigest
-	snapshot.NonBookkeepingObjects = 91
-	snapshot.CoreShape.Tables = 91
+	snapshot.CoreShape.Columns = 1054
 	snapshot.CoreShape.Constraints = 730
-	snapshot.CoreShape.Indexes = 309
-	snapshot.CoreShape.Triggers = 80
 	return snapshot
 }
 
@@ -1120,7 +1110,7 @@ func upgradeableCoreMigrationSnapshot() migrationinit.Snapshot {
 		NonBookkeepingObjects: 73,
 		CoreShape: migrationinit.SchemaShape{
 			Digest: migrationinit.CoreUpgradeSchemaDigest,
-			Tables: 73, Constraints: 626, Indexes: 267, Triggers: 70,
+			Tables: 73, Columns: 916, GuardFunctions: 65, Constraints: 626, Indexes: 267, Triggers: 70,
 			CoreIdentities: 1, RuntimeControls: 1, RuntimeSchemas: 10,
 			CurrentRuntime: 1, RuntimeWires: 5, CurrentWire: 1,
 			PreviousWire: 1, BuiltInSkills: 30, BuiltInSkillCases: 15,
@@ -1138,7 +1128,7 @@ func reviewedBridgeCoreMigrationSnapshot() migrationinit.Snapshot {
 		NonBookkeepingObjects: 72,
 		CoreShape: migrationinit.SchemaShape{
 			Digest: migrationinit.CoreReviewedBridgeSchemaDigest,
-			Tables: 72, Constraints: 615, Indexes: 265, Triggers: 70,
+			Tables: 72, Columns: 905, GuardFunctions: 65, Constraints: 615, Indexes: 265, Triggers: 70,
 			CoreIdentities: 1, RuntimeControls: 1, RuntimeSchemas: 10,
 			CurrentRuntime: 1, RuntimeWires: 5, CurrentWire: 1,
 			PreviousWire: 1, BuiltInSkills: 30, BuiltInSkillCases: 15,
@@ -1156,7 +1146,7 @@ func legacyBridgeCoreMigrationSnapshot() migrationinit.Snapshot {
 		NonBookkeepingObjects: 69,
 		CoreShape: migrationinit.SchemaShape{
 			Digest: migrationinit.CoreLegacyBridgeSchemaDigest,
-			Tables: 69, Constraints: 587, Indexes: 259, Triggers: 70,
+			Tables: 69, Columns: 849, GuardFunctions: 65, Constraints: 587, Indexes: 259, Triggers: 70,
 			CoreIdentities: 1, RuntimeControls: 1, RuntimeSchemas: 10,
 			CurrentRuntime: 1, RuntimeWires: 5, CurrentWire: 1,
 			PreviousWire: 1, BuiltInSkills: 30, BuiltInSkillCases: 15,

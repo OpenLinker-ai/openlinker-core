@@ -225,6 +225,9 @@ func (s *Service) beginCoreAttempt(ctx context.Context, invocation *runInvocatio
 			return errors.New("Core executor is missing endpoint idempotency evidence")
 		}
 		deadlineAt := locked.RunDeadlineAt
+		if err := stageCollaborationClaim(ctx, tx, attemptID); err != nil {
+			return err
+		}
 		attempt, err := queries.CreateRunAttempt(ctx, db.CreateRunAttemptParams{
 			ID: attemptID, RunID: locked.ID, AgentID: locked.AgentID,
 			OfferNo: locked.OfferCount + 1, ExecutorType: executorType,
@@ -309,6 +312,7 @@ func (s *Service) executeCoreAttempt(ctx context.Context, invocation *runInvocat
 	}
 
 	if len(events) > maxAgentResponseEvents {
+		invalidateEndpointArtifacts(output, events)
 		events = events[:maxAgentResponseEvents]
 	}
 	for _, event := range events {
@@ -460,7 +464,7 @@ func (s *Service) finalizeCoreResult(
 func (s *Service) readRunResponseAfterExecution(invocation *runInvocation) *RunResponse {
 	ctx, cancel := context.WithTimeout(context.Background(), coreFinalizationTimeout)
 	defer cancel()
-	resp, err := s.GetRunUnprojected(ctx, invocation.userID, invocation.runID)
+	resp, err := s.runDetails(ctx, invocation.userID, invocation.runID, true)
 	if err == nil && resp != nil {
 		return resp
 	}

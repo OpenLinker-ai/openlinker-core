@@ -298,6 +298,10 @@ type RuntimeSessionPrincipal struct {
 }
 
 func (p RuntimeSessionPrincipal) EventPrincipal() RuntimeEventPrincipal {
+	binding := ""
+	if p.RuntimeContractDigest == RuntimeContractDigest {
+		binding, _ = NativeIsolationBinding(p.Features)
+	}
 	nodeID := p.NodeID
 	sessionID := p.RuntimeSessionID
 	workerID := p.WorkerID
@@ -308,6 +312,7 @@ func (p RuntimeSessionPrincipal) EventPrincipal() RuntimeEventPrincipal {
 	publicKeyThumbprint := p.DevicePublicKeyThumbprintSHA256
 	return RuntimeEventPrincipal{
 		AgentID:                         p.AgentID,
+		NativeBinding:                   binding,
 		CredentialID:                    &credentialID,
 		NodeID:                          &nodeID,
 		WorkerID:                        &workerID,
@@ -1132,6 +1137,9 @@ func (s *RuntimeSessionService) CloseSession(
 			return newRuntimeSessionError(RuntimeSessionErrorNotAttached, nil)
 		}
 
+		if existing.Status == "draining" && existing.Inflight > 0 {
+			return newRuntimeSessionError(RuntimeSessionErrorSessionConflict, nil)
+		}
 		reason := request.Reason
 		attachment, err := tx.CloseRuntimeSessionAttachment(ctx, db.CloseRuntimeSessionAttachmentParams{
 			RuntimeSessionID: existing.RuntimeSessionID,

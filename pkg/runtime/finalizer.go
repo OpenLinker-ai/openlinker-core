@@ -367,27 +367,44 @@ func (f *ResultFinalizer) finalize(
 	}
 
 	var ack RuntimeResultAck
+	var rejected error
+	var publish bool
 	err = pgx.BeginTxFunc(ctx, f.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 		var finalizeErr error
-		ack, finalizeErr = f.finalizeTx(ctx, db.New(tx), principal, request, fingerprint, coreTarget)
+		ack, finalizeErr = f.finalizeTx(ctx, tx, principal, request, fingerprint, coreTarget)
+		if IsRuntimeResultError(finalizeErr, RuntimeResultErrorResultIDConflict) || isJoinPending(finalizeErr) {
+			rejected = finalizeErr
+			return nil
+		}
+		if finalizeErr == nil && !ack.Replayed && ack.RunStatus == "success" {
+			publish, finalizeErr = sealRuntimeArtifacts(ctx, tx, request)
+		}
 		return finalizeErr
 	})
 	if err != nil {
 		return RuntimeResultAck{}, err
 	}
-	return ack, nil
+	if publish {
+		if err := pgx.BeginFunc(ctx, f.pool, func(tx pgx.Tx) error {
+			return publishArtifactRun(ctx, tx, request.AttemptIdentity.RunID)
+		}); err != nil {
+			log.Warn().Msg("runtime artifact publication deferred")
+		}
+	}
+	return ack, rejected
 }
 
 // finalizeTx uses the generated Task 5 query layer. Keeping it separate makes
 // the transaction boundary explicit and directly testable.
 func (f *ResultFinalizer) finalizeTx(
 	ctx context.Context,
-	queries *db.Queries,
+	tx pgx.Tx,
 	principal RuntimeResultPrincipal,
 	request RuntimeResultRequest,
 	fingerprint []byte,
 	coreTarget *db.AgentEvidenceTarget,
 ) (RuntimeResultAck, error) {
+	queries := db.New(tx)
 	lockedPrincipal, err := lockRuntimePrincipal(ctx, queries, principal)
 	if err != nil {
 		return RuntimeResultAck{}, mapRuntimePrincipalErrorToResult(err)
@@ -427,14 +444,22 @@ func (f *ResultFinalizer) finalizeTx(
 	// Stored Result replay deliberately precedes terminal, lease, and deadline
 	// checks. Ownership and the full immutable identity were already verified.
 	if attempt.ResultID != nil {
-		if *attempt.ResultID != request.ResultID ||
-			!runtimeResultFingerprintsEqual(attempt.ResultFingerprint, fingerprint) {
-			return RuntimeResultAck{}, newRuntimeResultError(RuntimeResultErrorResultIDConflict, nil)
-		}
+		conflict := *attempt.ResultID != request.ResultID || !runtimeResultFingerprintsEqual(attempt.ResultFingerprint, fingerprint)
 		if _, err := authorizeRuntimeAttemptPrincipal(
 			ctx, queries, principal, request.AttemptIdentity, runtimeEventAttemptFromDB(attempt), true,
 		); err != nil {
+			if conflict {
+				return RuntimeResultAck{}, newRuntimeResultError(RuntimeResultErrorResultIDConflict, nil)
+			}
 			return RuntimeResultAck{}, mapRuntimePrincipalErrorToResult(err)
+		}
+		if *attempt.ResultID == request.ResultID && (conflict || invalidArtifactOutput(request.Output)) {
+			if err := correctArtifactResult(ctx, tx, request); err != nil {
+				return RuntimeResultAck{}, err
+			}
+		}
+		if conflict {
+			return RuntimeResultAck{}, newRuntimeResultError(RuntimeResultErrorResultIDConflict, nil)
 		}
 		return runtimeResultAckFromStored(run, attempt, true)
 	}
@@ -468,6 +493,22 @@ func (f *ResultFinalizer) finalizeTx(
 	}
 
 	deadlineExceeded := !run.databaseNow.Before(run.runDeadlineAt)
+	if !deadlineExceeded {
+		if err = verifyBatchNativeExecution(ctx, tx, principal, request.AttemptIdentity, agentSettling); err != nil {
+			if errors.Is(err, errBatchDenied) {
+				return RuntimeResultAck{}, newRuntimeResultError(RuntimeResultErrorStaleLease, err)
+			}
+			return RuntimeResultAck{}, err
+		}
+	}
+	if !deadlineExceeded && request.Status == "success" {
+		if err := verifyFreshEvidence(ctx, tx, principal, request.AttemptIdentity, freshSettling); err != nil {
+			if !freshDenied(err) {
+				return RuntimeResultAck{}, err
+			}
+			return RuntimeResultAck{}, newRuntimeResultError(RuntimeResultErrorStaleLease, err)
+		}
+	}
 	if request.FinalClientEventSeq < attempt.LastClientEventSeq {
 		return RuntimeResultAck{}, newRuntimeResultError(
 			RuntimeResultErrorValidationFailed,
@@ -493,6 +534,11 @@ func (f *ResultFinalizer) finalizeTx(
 		}
 	}
 
+	if !deadlineExceeded {
+		if err := finalizeBatchResult(ctx, tx, run, attempt, &request, fingerprint); err != nil {
+			return RuntimeResultAck{}, err
+		}
+	}
 	endpointIdempotency := run.endpointIdempotency != nil && *run.endpointIdempotency
 	classification := f.classifier.ClassifyResult(ResultClassificationInput{
 		ExecutorType:        attempt.ExecutorType,
@@ -501,6 +547,15 @@ func (f *ResultFinalizer) finalizeTx(
 	})
 	if err := validateRuntimeResultClassification(request, classification); err != nil {
 		return RuntimeResultAck{}, err
+	}
+	if classification == RuntimeResultClassificationRetryable {
+		protected, err := protectedSessionTurn(ctx, tx, run.id)
+		if err != nil {
+			return RuntimeResultAck{}, err
+		}
+		if protected {
+			classification = RuntimeResultClassificationNonRetryable
+		}
 	}
 	retryExhausted := classification == RuntimeResultClassificationRetryable && run.attemptCount >= run.maxAttempts
 	runStatus, dispatchState, attemptOutcome, eventType, publicErrorCode, ackClassification :=
@@ -653,7 +708,7 @@ func (f *ResultFinalizer) finalizeTx(
 		// boundary. Keeping it in this transaction ensures Runtime, direct HTTP,
 		// and MCP executions expose the same artifacts as soon as success is
 		// visible, without relying on an Agent Node or post-commit worker.
-		if err := createRunArtifacts(ctx, queries, run.id, request.Output); err != nil {
+		if err := createRunArtifacts(ctx, queries, run.id, distinctArtifactOutput(request.Output)); err != nil {
 			return RuntimeResultAck{}, err
 		}
 		_, taskErr := queries.CompletePrivateTaskFromSuccessfulRun(ctx, db.CompletePrivateTaskFromSuccessfulRunParams{
@@ -676,6 +731,11 @@ func (f *ResultFinalizer) finalizeTx(
 		runtimeResultEvidenceFor(run, coreTarget),
 	); err != nil {
 		return RuntimeResultAck{}, err
+	}
+	if successDelta == 1 {
+		if err := verifyResultAgentStanding(ctx, tx, run.id); err != nil {
+			return RuntimeResultAck{}, err
+		}
 	}
 	for _, effect := range effectPlan.effects {
 		if err := ensureRuntimeResultEffect(ctx, queries, run.id, terminalEvent.ID, effect); err != nil {
@@ -1196,6 +1256,10 @@ func discoverRuntimeResultEffects(
 	eventType string,
 ) (runtimeResultEffectPlan, error) {
 	plan := runtimeResultEffectPlan{effects: make([]runtimeResultEffect, 0, 4)}
+	private, err := queries.WorkflowPrivateChild(ctx, run.id)
+	if err != nil || private {
+		return plan, err
+	}
 	delegation, err := queries.GetRunDelegationByChild(ctx, run.id)
 	delegated := err == nil
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {

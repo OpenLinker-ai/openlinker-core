@@ -243,6 +243,11 @@ func projectRunEvent(projection RunProjection, event RunEventResponse) RunEventR
 	return event
 }
 
+func (p RunProjection) ArtifactTitle(title string) string {
+	shown, _ := p.Output.StoredText(title, maxArtifactTitleLen)
+	return shown
+}
+
 func projectRunArtifact(projection RunProjection, artifact RunArtifactResponse) RunArtifactResponse {
 	output := projection.Output
 	content, _ := output.Object(artifact.Content)
@@ -264,9 +269,9 @@ func projectRunArtifact(projection RunProjection, artifact RunArtifactResponse) 
 	content = withoutStaleDigests(artifact.Content, content)
 	changed := !reflect.DeepEqual(content, artifact.Content)
 	artifact.Content = content
-	title, titleChanged := output.StoredText(artifact.Title, maxArtifactTitleLen)
+	title := projection.ArtifactTitle(artifact.Title)
+	changed = changed || title != artifact.Title
 	artifact.Title = title
-	changed = changed || titleChanged
 	for _, field := range []struct {
 		value *string
 		limit int

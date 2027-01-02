@@ -35,6 +35,7 @@ type RuntimeInvocationVerifier interface {
 // ProofRequest.Body is the exact byte sequence read from HTTP and later decoded
 // as Payload; callers must not marshal the body a second time.
 type RuntimeDelegationAuthorization struct {
+	batch             *batchPermit
 	Device            RuntimeDeviceIdentity
 	InvocationContext string
 	InvocationToken   string
@@ -216,9 +217,19 @@ func (s *RuntimeDelegationService) CallAgent(
 	if err = s.validateDelegationTarget(ctx, capability, request.TargetAgentID, grant != nil); err != nil {
 		return RunSummary{}, err
 	}
-	childContext, err := s.childA2AContext(ctx, capability, request.TargetAgentID)
-	if err != nil {
-		return RunSummary{}, err
+	var childContext *RunA2AContextRequest
+	var work uuid.UUID
+	role := ""
+	if authorization.batch == nil {
+		childContext, err = s.childA2AContext(ctx, capability, request.TargetAgentID)
+		if err != nil {
+			return RunSummary{}, err
+		}
+	} else {
+		role = "child"
+		if grant != nil || len(request.Metadata) != 0 {
+			return RunSummary{}, runtimeTransportValidationError()
+		}
 	}
 
 	runRequest := &RunRequest{
@@ -241,9 +252,25 @@ func (s *RuntimeDelegationService) CallAgent(
 		runRequest,
 		"api",
 		createRunOptions{
-			delegation: &delegation,
-			mcpGrant:   grant,
+			delegation:              &delegation,
+			mcpGrant:                grant,
+			batchRole:               role,
+			singleAcceptedExecution: authorization.batch != nil,
+			beforeReplay: func(txCtx context.Context, child uuid.UUID) error {
+				return delegationGuardError(s.guardDelegatedReplay(txCtx, authorization, capability, parentUserID, child, request.TargetAgentID))
+			},
 			afterCreate: func(txCtx context.Context, tx pgx.Tx, child uuid.UUID) error {
+				if err := bindDelegatedChild(txCtx, tx, work, child, authorization.batch); err != nil {
+					return delegationGuardError(err)
+				}
+				if authorization.batch != nil {
+					return nil
+				}
+				if s.runtime.interactions != nil {
+					if err := s.runtime.interactions.ConsumeBound(txCtx, tx, capability.RunID, capability.AttemptID, capability.FencingToken, request.TargetAgentID, grant, authorization.IdempotencyKey, request.Input, child); err != nil {
+						return newRuntimeTransportError(RuntimeErrorPermissionDenied, "tool approval unavailable", err)
+					}
+				}
 				if grant == nil {
 					return nil
 				}
@@ -251,8 +278,23 @@ func (s *RuntimeDelegationService) CallAgent(
 				return err
 			},
 			beforeCreate: func(txCtx context.Context, tx pgx.Tx) error {
+				if err := lockDelegationBudget(txCtx, tx, parentUserID); err != nil {
+					return err
+				}
 				if err := s.authorizeChildCreation(txCtx, tx, authorization, capability, parentUserID); err != nil {
 					return err
+				}
+				if err := lockDelegationAncestors(txCtx, tx, parentUserID, capability.RunID, request.TargetAgentID, s.maxDepth, authorization.batch != nil); err != nil {
+					return delegationGuardError(err)
+				}
+				if authorization.batch != nil {
+					work = authorization.batch.work
+					return delegationGuardError(s.checkPermit(txCtx, tx, authorization, capability, parentUserID, request))
+				}
+				var reserveErr error
+				work, reserveErr = s.singleBeforeCreate(txCtx, tx, parentUserID, authorization, capability, request, grant != nil)
+				if reserveErr != nil {
+					return delegationGuardError(reserveErr)
 				}
 				if grant != nil {
 					return mcpbinding.Authorize(txCtx, tx, capability.RunID, capability.AgentID, request.TargetAgentID, *grant, s.runtime.cfg.EffectiveRuntimeMasterSecret())
@@ -347,19 +389,6 @@ func (s *RuntimeDelegationService) validateDelegationTarget(
 			return newRuntimeTransportError(
 				RuntimeErrorValidationFailed, runtimeErrorDefaultMessage(RuntimeErrorValidationFailed), nil,
 			)
-		}
-	}
-	if s.maxRunningChildren > 0 {
-		count, countErr := s.queries.CountRunningDelegations(ctx)
-		if countErr != nil {
-			return runtimeDatabaseUnavailable(countErr)
-		}
-		if count >= s.maxRunningChildren {
-			err := newRuntimeTransportError(
-				RuntimeErrorRateLimited, runtimeErrorDefaultMessage(RuntimeErrorRateLimited), nil,
-			)
-			err.Body.Retryable = true
-			return err
 		}
 	}
 	return nil
@@ -532,6 +561,9 @@ FOR SHARE OF t`, capability.CredentialID, capability.AgentID).Scan(
 	}
 	if lockedRun.userID != parentUserID || lockedRun.agentID != capability.AgentID {
 		return newRuntimeLeaseError(RuntimeLeaseErrorIdentityMismatch, nil)
+	}
+	if err := rejectFreshSessionChild(ctx, tx, capability.RunID); err != nil {
+		return err
 	}
 	if credentialExpiresAt != nil && !lockedRun.databaseNow.Before(*credentialExpiresAt) {
 		return newRuntimeLeaseError(RuntimeLeaseErrorIdentityMismatch, nil)

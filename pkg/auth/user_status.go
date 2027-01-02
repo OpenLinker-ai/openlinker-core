@@ -18,10 +18,11 @@ type UserStatusChecker interface {
 
 type DBUserStatusChecker struct {
 	users userStatusQuerier
+	dbtx  db.DBTX
 }
 
 func NewDBUserStatusChecker(dbtx db.DBTX) *DBUserStatusChecker {
-	return &DBUserStatusChecker{users: db.New(dbtx)}
+	return &DBUserStatusChecker{users: db.New(dbtx), dbtx: dbtx}
 }
 
 func (c *DBUserStatusChecker) EnsureUserEnabled(ctx context.Context, userID uuid.UUID) error {

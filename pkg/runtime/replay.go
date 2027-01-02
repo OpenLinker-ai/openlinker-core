@@ -51,7 +51,7 @@ func (s *Service) replayRun(
 		return nil, httpx.BadRequest("source 取值非法")
 	}
 
-	original, err := s.queries.GetRunByID(ctx, sourceRunID)
+	original, err := s.queries.GetOrdinaryRunByID(ctx, sourceRunID)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, httpx.NotFound("调用记录不存在")
@@ -66,6 +66,9 @@ func (s *Service) replayRun(
 	if !isReplaySource(original) {
 		return nil, httpx.Conflict("只有进入死信队列的调用可以回放")
 	}
+	if !s.batchReplayAllowed(ctx, sourceRunID) {
+		return nil, httpx.Conflict("已绑定的委派运行需要重新授权")
+	}
 	if _, err := s.queries.GetRunDeadLetterByRun(ctx, sourceRunID); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, httpx.Conflict("调用缺少可验证的死信记录")
@@ -73,6 +76,9 @@ func (s *Service) replayRun(
 		return nil, httpx.Internal("查询死信记录失败")
 	}
 
+	if !s.workSessionReplayAllowed(ctx, sourceRunID) {
+		return nil, httpx.Conflict("会话轮次请从会话中重新发送")
+	}
 	payload, err := s.queries.GetRunReplayPayload(ctx, sourceRunID)
 	if err != nil {
 		return nil, httpx.Internal("读取原调用输入失败")
@@ -107,6 +113,7 @@ func (s *Service) replayRun(
 	}
 	return s.startRunWithOptions(ctx, userID, req, source, createRunOptions{
 		replayOfRunID: &replayID,
+		caller:        requestCaller(ctx, restReplay),
 	})
 }
 

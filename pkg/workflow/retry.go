@@ -150,6 +150,9 @@ func lockSourceWorkflowRun(ctx context.Context, tx pgx.Tx, userID, runID uuid.UU
 	if run.UserID != userID {
 		return db.WorkflowRun{}, httpx.NotFound("workflow_run 不存在")
 	}
+	if err := publicWorkflowRun(ctx, db.New(tx), runID); err != nil {
+		return db.WorkflowRun{}, err
+	}
 	for _, status := range allowed {
 		if run.Status == status {
 			return run, nil

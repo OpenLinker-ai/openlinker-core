@@ -391,12 +391,12 @@ func (s *Service) executeWorkflowRun(
 			// the next executor or, at their deadline, by the reconciler.
 			detached.Store(true)
 			cancelDrives()
-			return s.GetWorkflowRun(context.WithoutCancel(ctx), run.UserID, run.ID)
+			return s.workflowRunForViewer(context.WithoutCancel(ctx), run.UserID, run.ID, true)
 		default:
 			// Canceled or finished elsewhere.
 			abortCalls()
 			wg.Wait()
-			return s.GetWorkflowRun(context.WithoutCancel(ctx), run.UserID, run.ID)
+			return s.workflowRunForViewer(context.WithoutCancel(ctx), run.UserID, run.ID, true)
 		}
 		busy := make(map[string]bool, len(active)+len(cooling))
 		for key := range active {
@@ -441,7 +441,7 @@ func (s *Service) executeWorkflowRun(
 			// Hand the new stop requests to the stop reconciler right away
 			// rather than waiting for the next worker tick.
 			s.reconcileWorkflowRunStops(context.WithoutCancel(ctx), run.ID)
-			resp, err := s.GetWorkflowRun(context.WithoutCancel(ctx), run.UserID, run.ID)
+			resp, err := s.workflowRunForViewer(context.WithoutCancel(ctx), run.UserID, run.ID, true)
 			if err != nil {
 				return nil, err
 			}
@@ -545,7 +545,7 @@ func (s *Service) completeWorkflowRun(
 		if err := s.failWorkflowRunAtomic(context.WithoutCancel(ctx), run.ID, failure); err != nil {
 			return nil, s.executorStopped(ctx, err)
 		}
-		resp, err := s.GetWorkflowRun(context.WithoutCancel(ctx), run.UserID, run.ID)
+		resp, err := s.workflowRunForViewer(context.WithoutCancel(ctx), run.UserID, run.ID, true)
 		if err != nil {
 			return nil, err
 		}
@@ -557,14 +557,14 @@ func (s *Service) completeWorkflowRun(
 		return err
 	}); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return s.GetWorkflowRun(ctx, run.UserID, run.ID)
+			return s.workflowRunForViewer(ctx, run.UserID, run.ID, true)
 		}
 		if errors.Is(err, errWorkflowRunLeaseLost) {
 			return nil, err
 		}
 		return nil, httpx.Internal("更新 workflow_run 失败")
 	}
-	return s.GetWorkflowRun(ctx, run.UserID, run.ID)
+	return s.workflowRunForViewer(ctx, run.UserID, run.ID, true)
 }
 
 // loadWorkflowRunSemantics reads the run's version semantics and, for v2,

@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -19,6 +20,34 @@ import (
 // 节点之间传递的是库内原值，这里不影响执行。每个节点只按它开始前已完成的他方节点过滤；
 // 查看者自己的节点只遮盖来自他方的值，自己产生的字段保留。
 func (s *Service) projectWorkflowRun(ctx context.Context, viewerID uuid.UUID, resp *WorkflowRunResponse) error {
+	return projectWorkflowRun(ctx, s.queries, viewerID, resp)
+}
+
+func ProjectWorkStageOutput(ctx context.Context, tx pgx.Tx, viewerID, runID uuid.UUID, output map[string]any) (map[string]any, error) {
+	q := db.New(tx)
+	steps, err := q.ListWorkflowRunSteps(ctx, runID)
+	if err != nil {
+		return nil, err
+	}
+	view := WorkflowRunResponse{Output: output}
+	for _, step := range steps {
+		entry := workflowRunStepToResponse(step)
+		if len(step.Output) > 0 {
+			decoder := json.NewDecoder(bytes.NewReader(step.Output))
+			decoder.UseNumber()
+			if err := decoder.Decode(&entry.Output); err != nil {
+				return nil, err
+			}
+		}
+		view.Steps = append(view.Steps, entry)
+	}
+	if err := projectWorkflowRun(ctx, q, viewerID, &view); err != nil {
+		return nil, err
+	}
+	return view.Output, nil
+}
+
+func projectWorkflowRun(ctx context.Context, queries *db.Queries, viewerID uuid.UUID, resp *WorkflowRunResponse) error {
 	if resp == nil {
 		return nil
 	}
@@ -29,7 +58,7 @@ func (s *Service) projectWorkflowRun(ctx context.Context, viewerID uuid.UUID, re
 		}
 		agent := workflowStepAgent{foreign: true}
 		if agentID, err := uuid.Parse(step.AgentID); err == nil {
-			row, err := s.queries.GetAgentByID(ctx, agentID)
+			row, err := queries.GetAgentByID(ctx, agentID)
 			switch {
 			case err == nil:
 				agent.foreign = runoutput.ForViewer(viewerID, row.CreatorID, row.EndpointAuthHeader).Active()

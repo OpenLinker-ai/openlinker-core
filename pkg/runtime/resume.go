@@ -161,6 +161,14 @@ func (s *RuntimeResumeService) resumeAttempt(
 	sameSession := attempt.RuntimeSessionID != nil && attempt.RuntimeTokenID != nil &&
 		*attempt.RuntimeSessionID == target.RuntimeSessionID &&
 		*attempt.RuntimeTokenID == target.CredentialID
+	if store, ok := tx.(*postgresRuntimeResumeTransaction); ok && attempt.ResultID == nil {
+		if err := verifyBatchNativeExecution(ctx, store.tx, target.EventPrincipal(), identity.RuntimeIdentity(), agentWorking); err != nil {
+			if errors.Is(err, errBatchDenied) {
+				return revokedResumeDecision(identity), nil
+			}
+			return RunResumeAcceptedPayload{}, err
+		}
+	}
 	if sameSession {
 		resultState, err := runtimeResumeResultState(ctx, tx, attempt, request.PendingResultID)
 		if err != nil {
@@ -170,6 +178,14 @@ func (s *RuntimeResumeService) resumeAttempt(
 			return ackedResumeDecision(identity), nil
 		}
 		if runtimeResumeAttemptCanContinue(run, attempt, target) {
+			if store, ok := tx.(*postgresRuntimeResumeTransaction); ok {
+				if _, err := freshRunGuard(ctx, store.tx, target.EventPrincipal(), identity.RuntimeIdentity(), freshExecuting); err != nil {
+					if !freshDenied(err) {
+						return RunResumeAcceptedPayload{}, err
+					}
+					return revokedResumeDecision(identity), nil
+				}
+			}
 			leaseExpiresAt := attempt.LeaseExpiresAt
 			return RunResumeAcceptedPayload{
 				AttemptIdentity: identity,
@@ -187,6 +203,15 @@ func (s *RuntimeResumeService) resumeAttempt(
 
 	if len(request.PendingClientEventRanges) == 0 && request.PendingResultID == nil {
 		return revokedResumeDecision(identity), nil
+	}
+	if store, ok := tx.(*postgresRuntimeResumeTransaction); ok {
+		protected, err := protectedSessionTurn(ctx, store.tx, identity.RunID)
+		if err != nil {
+			return RunResumeAcceptedPayload{}, err
+		}
+		if protected {
+			return revokedResumeDecision(identity), nil
+		}
 	}
 	grant, authorized, err := s.lockOrCreateSpoolGrant(ctx, tx, target, attempt, identity)
 	if err != nil {
@@ -705,11 +730,12 @@ func (r *postgresRuntimeResumeRepository) WithTransaction(
 	return pgx.BeginTxFunc(ctx, r.pool, pgx.TxOptions{
 		IsoLevel: pgx.ReadCommitted, AccessMode: pgx.ReadWrite,
 	}, func(tx pgx.Tx) error {
-		return fn(&postgresRuntimeResumeTransaction{queries: db.New(tx)})
+		return fn(&postgresRuntimeResumeTransaction{tx: tx, queries: db.New(tx)})
 	})
 }
 
 type postgresRuntimeResumeTransaction struct {
+	tx      pgx.Tx
 	queries *db.Queries
 }
 

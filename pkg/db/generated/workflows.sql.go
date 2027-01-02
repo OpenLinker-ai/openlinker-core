@@ -487,6 +487,7 @@ SELECT id, workflow_id, user_id, status, input, output, error_message,
 FROM workflow_runs
 WHERE workflow_id = $1
   AND user_id = $7
+  AND NOT EXISTS (SELECT FROM workflow_private_runs p WHERE p.run_id=workflow_runs.id)
   AND (
       $2::text = ''
       OR id::text ILIKE '%' || $2 || '%'
@@ -571,6 +572,7 @@ SELECT COUNT(*)::int
 FROM workflow_runs
 WHERE workflow_id = $1
   AND user_id = $4
+  AND NOT EXISTS (SELECT FROM workflow_private_runs p WHERE p.run_id=workflow_runs.id)
   AND (
       $2::text = ''
       OR id::text ILIKE '%' || $2 || '%'
@@ -914,6 +916,38 @@ func (q *Queries) SetWorkflowAdmission(ctx context.Context, arg SetWorkflowAdmis
 	var i WorkflowAdmission
 	err := row.Scan(&i.State, &i.Reason, &i.ChangedBy, &i.ChangedAt)
 	return i, err
+}
+
+func (q *Queries) WorkflowPrivateChild(ctx context.Context, runID uuid.UUID) (bool, error) {
+	var private bool
+	err := q.db.QueryRow(ctx, "SELECT EXISTS(SELECT FROM workflow_private_children WHERE run_id=$1)", runID).Scan(&private)
+	return private, err
+}
+
+func (q *Queries) WorkflowPrivateRun(ctx context.Context, runID uuid.UUID) (bool, error) {
+	var private bool
+	err := q.db.QueryRow(ctx, "SELECT EXISTS(SELECT FROM workflow_private_runs WHERE run_id=$1)", runID).Scan(&private)
+	return private, err
+}
+
+type OrdinaryRunQueries struct{ *Queries }
+
+func (q OrdinaryRunQueries) GetRunByID(ctx context.Context, id uuid.UUID) (Run, error) {
+	return q.GetOrdinaryRunByID(ctx, id)
+}
+
+func (q *Queries) GetOrdinaryRunByID(ctx context.Context, id uuid.UUID) (Run, error) {
+	row := q.db.QueryRow(ctx, getRunByID+" AND NOT EXISTS (SELECT FROM workflow_private_children k WHERE k.run_id=runs.id)", id)
+	var run Run
+	err := scanRun(row, &run)
+	return run, err
+}
+
+func (q *Queries) GetOrdinaryWorkflowRunByID(ctx context.Context, id uuid.UUID) (WorkflowRun, error) {
+	row := q.db.QueryRow(ctx, getWorkflowRunByID+" AND NOT EXISTS (SELECT FROM workflow_private_runs p WHERE p.run_id=workflow_runs.id)", id)
+	var run WorkflowRun
+	err := scanWorkflowRun(row, &run)
+	return run, err
 }
 
 const listForeignWorkflowSources = `-- name: ListForeignWorkflowSources :many

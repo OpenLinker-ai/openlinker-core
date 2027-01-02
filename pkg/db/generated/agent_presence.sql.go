@@ -8,10 +8,13 @@ import (
 )
 
 type AgentConnectionSummary struct {
-	AgentID           uuid.UUID `db:"agent_id" json:"agent_id"`
-	AttachedSessions  int32     `db:"attached_sessions" json:"attached_sessions"`
-	AcceptingSessions int32     `db:"accepting_sessions" json:"accepting_sessions"`
-	FreeSessions      int32     `db:"free_sessions" json:"free_sessions"`
+	CollaborationSessions  int32     `db:"collaboration_sessions" json:"collaboration_sessions"`
+	CollaborationAccepting int32     `db:"collaboration_accepting" json:"collaboration_accepting"`
+	CollaborationFree      int32     `db:"collaboration_free" json:"collaboration_free"`
+	AgentID                uuid.UUID `db:"agent_id" json:"agent_id"`
+	AttachedSessions       int32     `db:"attached_sessions" json:"attached_sessions"`
+	AcceptingSessions      int32     `db:"accepting_sessions" json:"accepting_sessions"`
+	FreeSessions           int32     `db:"free_sessions" json:"free_sessions"`
 }
 
 type AgentOwnerSettings struct {
@@ -26,6 +29,7 @@ WITH requested AS (
     SELECT DISTINCT unnest($1::uuid[]) AS agent_id
 ), attached AS (
     SELECT s.agent_id,
+           s.features @> ARRAY['collab_callers.v1']::text[] AS accepts_collaboration,
            (s.status = 'active' AND n.status = 'active') AS accepting,
            (
                s.status = 'active'
@@ -74,7 +78,10 @@ WITH requested AS (
 SELECT requested.agent_id,
        count(attached.agent_id)::int AS attached_sessions,
        (count(*) FILTER (WHERE attached.accepting))::int AS accepting_sessions,
-       (count(*) FILTER (WHERE attached.free))::int AS free_sessions
+       (count(*) FILTER (WHERE attached.free))::int AS free_sessions,
+       (count(*) FILTER (WHERE attached.accepts_collaboration))::int AS collaboration_sessions,
+       (count(*) FILTER (WHERE attached.accepts_collaboration AND attached.accepting))::int AS collaboration_accepting,
+       (count(*) FILTER (WHERE attached.accepts_collaboration AND attached.free))::int AS collaboration_free
 FROM requested
 LEFT JOIN attached ON attached.agent_id = requested.agent_id
 GROUP BY requested.agent_id`
@@ -93,6 +100,9 @@ func (q *Queries) ListAgentConnectionSummaries(ctx context.Context, agentIDs []u
 			&summary.AttachedSessions,
 			&summary.AcceptingSessions,
 			&summary.FreeSessions,
+			&summary.CollaborationSessions,
+			&summary.CollaborationAccepting,
+			&summary.CollaborationFree,
 		); err != nil {
 			return nil, err
 		}

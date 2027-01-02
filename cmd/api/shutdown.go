@@ -23,6 +23,7 @@ type coreShutdownPlan struct {
 	DetachSessions            coreSessionDetachFunc
 	ShutdownA2AGRPC           coreShutdownFunc
 	CloseRuntimeCluster       coreShutdownFunc
+	RetireCollaboration       coreShutdownFunc
 }
 
 type coreShutdownResult struct {
@@ -124,6 +125,11 @@ func runCoreShutdown(plan coreShutdownPlan) (coreShutdownResult, error) {
 		errs = append(errs, errors.New("runtime cluster shutdown is unavailable"))
 	} else if err := runCoreShutdownPhase(timeout, "runtime cluster shutdown", plan.CloseRuntimeCluster); err != nil {
 		errs = append(errs, err)
+	}
+	if len(errs) == 0 && !plan.RuntimeAttachOnly && plan.RetireCollaboration != nil {
+		if err := runCoreShutdownPhase(timeout, "collaboration retirement", plan.RetireCollaboration); err != nil {
+			errs = append(errs, err)
+		}
 	}
 	return result, errors.Join(errs...)
 }

@@ -13,6 +13,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
 
+	"github.com/OpenLinker-ai/openlinker-core/pkg/agentgrant"
+	"github.com/OpenLinker-ai/openlinker-core/pkg/auth"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/config"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/httpx"
 )
@@ -131,6 +133,10 @@ func (h *Handler) GetOwnerSettings(c echo.Context) error {
 	if err != nil {
 		return err
 	}
+	principal := auth.PrincipalFrom(c)
+	if principal == nil || principal.UserID != uid || (!principal.WebSession() && (!h.cfg.AgentSharingOn() || !agentgrant.CanManage(principal, id))) {
+		return httpx.NotFound("Agent 不存在")
+	}
 	svc, ok := h.svc.(ownerSettingsService)
 	if !ok {
 		return httpx.ServiceUnavailable("Agent 设置不可用")
@@ -138,6 +144,9 @@ func (h *Handler) GetOwnerSettings(c echo.Context) error {
 	resp, err := svc.GetOwnerSettings(c.Request().Context(), id, uid)
 	if err != nil {
 		return err
+	}
+	if !principal.WebSession() {
+		resp.OfflineWaitSeconds = nil
 	}
 	return c.JSON(http.StatusOK, resp)
 }
@@ -164,13 +173,23 @@ func (h *Handler) UpdateOwnerSettings(c echo.Context) error {
 	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
 		return httpx.BadRequest("请求体格式错误")
 	}
+	principal := auth.PrincipalFrom(c)
+	if principal == nil || principal.UserID != uid || (!principal.WebSession() && (!h.cfg.AgentSharingOn() || !agentgrant.CanManage(principal, id))) {
+		return httpx.NotFound("Agent 不存在")
+	}
 	svc, ok := h.svc.(ownerSettingsService)
 	if !ok {
 		return httpx.ServiceUnavailable("Agent 设置不可用")
 	}
+	if !principal.WebSession() && req.OfflineWaitSeconds != nil {
+		return httpx.NotFound("Agent 不存在")
+	}
 	resp, err := svc.UpdateOwnerSettings(c.Request().Context(), id, uid, &req)
 	if err != nil {
 		return err
+	}
+	if !principal.WebSession() {
+		resp.OfflineWaitSeconds = nil
 	}
 	return c.JSON(http.StatusOK, resp)
 }

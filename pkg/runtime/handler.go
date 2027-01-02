@@ -423,7 +423,7 @@ func (h *Handler) ReplayRun(c echo.Context) error {
 	if !ok {
 		return httpx.ServiceUnavailable("Run 回放能力不可用")
 	}
-	resp, err := replayer.ReplayRun(c.Request().Context(), uid, runID, key, sourceFromCtx(c))
+	resp, err := replayer.ReplayRun(restCaller(c, restReplay), uid, runID, key, sourceFromCtx(c))
 	if err != nil {
 		return err
 	}
@@ -580,7 +580,7 @@ func (h *Handler) PostRun(c echo.Context) error {
 	if err := bindRESTRunIdempotency(c, &req); err != nil {
 		return err
 	}
-	resp, err := h.svc.Run(c.Request().Context(), uid, &req, sourceFromCtx(c))
+	resp, err := h.svc.Run(restCaller(c, restSync), uid, &req, sourceFromCtx(c))
 	if err != nil {
 		return err
 	}
@@ -614,7 +614,7 @@ func (h *Handler) PostRunAsync(c echo.Context) error {
 	if asyncREST, ok := h.svc.(asyncRESTRunService); ok {
 		start = asyncREST.StartAsyncRESTRun
 	}
-	resp, err := start(c.Request().Context(), uid, &req, sourceFromCtx(c))
+	resp, err := start(restCaller(c, restAsync), uid, &req, sourceFromCtx(c))
 	if err != nil {
 		return err
 	}

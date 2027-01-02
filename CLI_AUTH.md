@@ -32,10 +32,26 @@ PKCE S256 is mandatory for both modes. The browser returns only a one-time code
 and the CLI-generated state; the CLI verifies the state and exchanges the code
 directly with Core. Browser JWTs and Runtime credentials never reach the CLI.
 
-Allowed permissions are `agents:read`, `agents:run`, `runs:read`, `runs:cancel`
-and `tasks:create`. The requested subset is shown before approval. Grants cover
-the caller's accessible resources; existing ownership/visibility checks still
-apply. Tokens last 30 days, share the existing ten-active-token quota, can be
+The CLI requests `agents:read`, `agents:run`, `runs:read`, `runs:cancel` and
+`tasks:create` by default. The allowlist also includes `skill-packages:read`,
+`skill-packages:import`, `skill-bindings:read` and `skill-bindings:manage`.
+With migration 110 and `AGENT_SHARING_MODE=on` or `drain`, the CLI may also
+request `shared-agents:run`. Management of collaborators stays outside CLI
+login. The consent screen shows the requested subset. Ownership, visibility
+and resource checks apply to every use.
+
+When the request can read or run a shared Agent, `POST /request` includes
+`collaboration_grants` and `collaboration_digest` for any active grants.
+Each entry includes `id`, `version`, `agent_id`, `name` and `role`. The approval
+page displays the list and echoes the digest to `POST /decision`. A changed
+set or mismatched digest returns `COLLABORATION_CHANGED`. Read the request
+again and seek fresh consent. Empty sets and disabled sharing support the old
+request shape. An approval without a digest grants no shared access. At token
+exchange Core keeps only approved grants that are still active at the approved
+version. Re-inviting a user requires a new token. Private calls require both
+`agents:run` and `shared-agents:run`. See [Agent sharing](docs/agent-sharing.md).
+
+Tokens last 30 days, share the existing ten-active-token quota, can be
 revoked in User Token settings, and require a new login after expiry. There is
 no refresh token or silent permission expansion.
 Consent preflights the token quota; exchange rechecks it atomically. A

@@ -21,12 +21,9 @@ const (
 	// RuntimeSchemaVersion is the schema contract compiled into this Core
 	// release. A migration that changes the current runtime schema contract must
 	// update both this version and RuntimeSchemaChecksum.
-	RuntimeSchemaVersion       int32 = 100
-	RuntimeSchemaMigrationName       = "100_runtime_mtls_transition"
-	// RuntimeSchemaChecksum is SHA-256 over the canonical current schema
-	// contract tuple:
-	// 100:100_runtime_mtls_transition:<contract id>:<contract digest>.
-	RuntimeSchemaChecksum = "ed0cf4dd9059360971e79944eeec4c2afe8d28df488ad1994144f6b131f7fbc8"
+	RuntimeSchemaVersion       int32 = 112
+	RuntimeSchemaMigrationName       = "112_interaction_requests"
+	RuntimeSchemaChecksum            = "212183f263ab9625e85e68bc863497996b7a2000b693c4b6a770dcbf4ed9cf64"
 
 	RuntimeClusterModeNormal          RuntimeClusterMode = "normal"
 	RuntimeClusterModeDraining        RuntimeClusterMode = "draining"

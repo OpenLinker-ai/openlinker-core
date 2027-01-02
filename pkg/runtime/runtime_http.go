@@ -282,6 +282,8 @@ func (h *RuntimeHTTPController) Register(api *echo.Group) {
 	// connection modes; it is not a long-poll attachment endpoint.
 	api.POST("/agent-runtime/call-agent", h.CallAgent)
 	api.POST("/agent-runtime/delegated-runs/read", h.ReadDelegatedRun)
+	api.POST("/agent-runtime/runs/:id/session-start", h.freshExchange(true))
+	api.POST("/agent-runtime/runs/:id/readonly-inputs", h.freshExchange(false))
 	api.GET("/agent-runtime/ws", h.WebSocket)
 }
 
@@ -1152,7 +1154,7 @@ func runtimeReadyFromSessionState(state RuntimeSessionState) (any, error) {
 	ready := RuntimeReadyPayload{
 		CoreInstanceID:  state.Session.AttachedCoreInstanceID.String(),
 		AttachmentID:    state.Attachment.ID,
-		Features:        readyFeatures,
+		Features:        negotiatedRuntimeFeatures(readyFeatures, runtimeGenerationFeatures(state.Session.RuntimeContractDigest, state.Session.Features)),
 		OfferTTLSeconds: RuntimeOfferTTLSeconds,
 		LeaseTTLSeconds: RuntimeLeaseTTLSeconds,
 		DatabaseTime:    state.DatabaseTime,

@@ -160,6 +160,19 @@ func (s *Service) normalizeRunCreation(req *RunRequest, source string, opts crea
 			Mode:    "free_delegation",
 			Options: map[string]any{},
 		}
+		if opts.exactMCPInput {
+			original, err := json.Marshal(req.Input)
+			if err != nil {
+				return nil, httpx.BadRequest("工具调用实参无效")
+			}
+			normalized, err := json.Marshal(input)
+			if err != nil {
+				return nil, httpx.BadRequest("工具调用实参无效")
+			}
+			if !bytes.Equal(original, normalized) {
+				delegation.Options["approved_arguments_sha256"] = hashSensitiveFingerprintField(string(original))
+			}
+		}
 	}
 
 	fingerprint, err := FingerprintRunCreation(RunFingerprintInput{
@@ -184,6 +197,9 @@ func (s *Service) normalizeRunCreation(req *RunRequest, source string, opts crea
 	normalizedReq := *req
 	normalizedReq.AgentID = agentID.String()
 	normalizedReq.Input = input
+	if opts.exactMCPInput {
+		normalizedReq.Input = req.Input
+	}
 	normalizedReq.Metadata = metadata
 	normalizedReq.A2AContext = a2aContext
 	normalizedReq.CreationProtocol = creationSource.Protocol

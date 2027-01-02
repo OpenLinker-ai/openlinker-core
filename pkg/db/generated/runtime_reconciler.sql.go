@@ -658,6 +658,30 @@ WHERE r.id = $7
           )
       )
       OR (
+          $1 = 'timeout'
+          AND $2 = 'terminal'
+          AND $3 = 'SESSION_ATTEMPT_EXPIRED'
+          AND $8::uuid IS NOT NULL
+          AND EXISTS (
+              SELECT 1
+              FROM run_attempts a
+              WHERE a.run_id = r.id
+                AND a.id = $8
+                AND a.executor_type = 'runtime'
+                AND a.lease_id = r.lease_id
+                AND a.fencing_token = r.fencing_token
+                AND a.error_code = $3
+                AND a.finished_at IS NOT NULL
+                AND a.result_id IS NULL
+                AND (
+                    (a.outcome = 'offer_expired' AND r.dispatch_state = 'offered'
+                     AND a.accepted_at IS NULL AND a.offer_expires_at <= a.finished_at)
+                    OR (a.outcome = 'lease_expired' AND r.dispatch_state = 'executing'
+                        AND a.accepted_at IS NOT NULL AND LEAST(a.lease_expires_at, a.attempt_deadline_at) <= a.finished_at)
+                )
+          )
+      )
+      OR (
           $1 = 'failed'
           AND $2 = 'terminal'
           AND $3 = 'ENDPOINT_RESULT_UNKNOWN'

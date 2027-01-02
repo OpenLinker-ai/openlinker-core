@@ -89,7 +89,11 @@ func normalizeRunStatus(status string) string {
 }
 
 func NewService(pool *pgxpool.Pool, runtimeSvc *runtime.Service) *Service {
-	return &Service{queries: db.New(pool), pool: pool, runtime: runtimeSvc, instanceID: uuid.New()}
+	svc := &Service{queries: db.New(pool), pool: pool, instanceID: uuid.New()}
+	if runtimeSvc != nil {
+		svc.runtime = runtime.WorkflowExecutor{Service: runtimeSvc}
+	}
+	return svc
 }
 
 // SetWorkerObserver installs payload-free test instrumentation only.
@@ -1162,7 +1166,11 @@ func (s *Service) waitForRuntimeRunCompletionByPollingUntil(
 
 // GetWorkflowRun 返回给查看者的 workflow run：各节点 Agent 的输出按创作者是否是查看者过滤。
 func (s *Service) GetWorkflowRun(ctx context.Context, userID, workflowRunID uuid.UUID) (*WorkflowRunResponse, error) {
-	resp, err := s.GetWorkflowRunUnprojected(ctx, userID, workflowRunID)
+	return s.workflowRunForViewer(ctx, userID, workflowRunID, false)
+}
+
+func (s *Service) workflowRunForViewer(ctx context.Context, userID, workflowRunID uuid.UUID, executor bool) (*WorkflowRunResponse, error) {
+	resp, err := s.readWorkflowRun(ctx, userID, workflowRunID, executor)
 	if err != nil {
 		return nil, err
 	}
@@ -1174,6 +1182,10 @@ func (s *Service) GetWorkflowRun(ctx context.Context, userID, workflowRunID uuid
 
 // GetWorkflowRunUnprojected 与 GetWorkflowRun 的权限相同但返回原文，只给内部调用方。
 func (s *Service) GetWorkflowRunUnprojected(ctx context.Context, userID, workflowRunID uuid.UUID) (*WorkflowRunResponse, error) {
+	return s.readWorkflowRun(ctx, userID, workflowRunID, false)
+}
+
+func (s *Service) readWorkflowRun(ctx context.Context, userID, workflowRunID uuid.UUID, executor bool) (*WorkflowRunResponse, error) {
 	if s.pool == nil {
 		run, err := s.getWorkflowRunForOwner(ctx, userID, workflowRunID)
 		if err != nil {
@@ -1192,7 +1204,11 @@ func (s *Service) GetWorkflowRunUnprojected(ctx context.Context, userID, workflo
 	var resp *WorkflowRunResponse
 	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		q := s.queries.WithTx(tx)
-		run, err := q.GetWorkflowRunByID(ctx, workflowRunID)
+		read := q.GetOrdinaryWorkflowRunByID
+		if executor {
+			read = q.GetWorkflowRunByID
+		}
+		run, err := read(ctx, workflowRunID)
 		if errors.Is(err, pgx.ErrNoRows) || (err == nil && run.UserID != userID) {
 			return httpx.NotFound("workflow_run 不存在")
 		}
@@ -1372,7 +1388,7 @@ func decorateWorkflowRunChildEvidence(ctx context.Context, q db.DBTX, items []Wo
 }
 
 func (s *Service) getWorkflowRunForOwner(ctx context.Context, userID, workflowRunID uuid.UUID) (db.WorkflowRun, error) {
-	run, err := s.queries.GetWorkflowRunByID(ctx, workflowRunID)
+	run, err := s.queries.GetOrdinaryWorkflowRunByID(ctx, workflowRunID)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return db.WorkflowRun{}, httpx.NotFound("workflow_run 不存在")

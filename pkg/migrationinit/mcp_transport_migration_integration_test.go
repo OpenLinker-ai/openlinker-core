@@ -121,16 +121,12 @@ VALUES($1,$2,'mcp-transport-existing','Existing MCP','Synthetic','https://mcp.ex
 		t.Fatalf("Cloud must wait for Core 102: noop=%t err=%v", noop, err)
 	}
 
-	// Reapplying 102 after a rollback re-adds the columns with new attribute
-	// numbers, so the catalog is not the measured 102 fingerprint. The schema
-	// contract holds, but the preflight fails closed: the rollback exists for
-	// disposable databases and the production migrate command is forward-only.
 	migrateTestDatabaseToVersion(t, databaseURL, uint(CoreWorkflowAdmissionPredecessorVersion))
 	snapshot, err = Inspect(ctx, databaseURL)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if noop, err := snapshot.ValidateCoreUp(); err == nil || noop || !strings.Contains(err.Error(), "fingerprint mismatch") {
-		t.Fatalf("reapply after rollback must fail closed: noop=%t err=%v", noop, err)
+	if noop, err := snapshot.ValidateCoreUp(); err != nil || noop {
+		t.Fatalf("reapply after rollback must restore the measured 102 schema: noop=%t err=%v", noop, err)
 	}
 }

@@ -46,7 +46,7 @@ func (s *Service) ListRunEventsPage(
 	// Ownership and retention state share one repeatable-read snapshot. user_id
 	// is immutable, but keeping the check here also makes the read contract
 	// explicit if run lifecycle fields advance while the page is assembled.
-	run, err := queries.GetRunByID(ctx, runID)
+	run, err := queries.GetOrdinaryRunByID(ctx, runID)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, httpx.NotFound("调用记录不存在")

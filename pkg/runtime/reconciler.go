@@ -252,15 +252,19 @@ func (r *RuntimeDeadlineReconciler) reconcileCandidate(
 		if err := validateRuntimeReconcileAttempt(locked, attempt, candidate); err != nil {
 			return err
 		}
+		protected, guardErr := protectedSessionTurn(ctx, tx, locked.ID)
+		if guardErr != nil {
+			return guardErr
+		}
 
 		switch locked.DispatchState {
 		case string(RuntimeDispatchOffered):
 			var reconcileErr error
-			disposition, reconcileErr = r.reconcileExpiredOffer(ctx, queries, locked, attempt)
+			disposition, reconcileErr = r.reconcileExpiredOffer(ctx, queries, locked, attempt, protected)
 			return reconcileErr
 		case string(RuntimeDispatchExecuting):
 			var reconcileErr error
-			disposition, reconcileErr = r.reconcileExpiredExecution(ctx, queries, locked, attempt)
+			disposition, reconcileErr = r.reconcileExpiredExecution(ctx, queries, locked, attempt, protected)
 			return reconcileErr
 		default:
 			return errors.New("Runtime Attempt candidate changed to an unsupported dispatch state")
@@ -277,8 +281,12 @@ func (r *RuntimeDeadlineReconciler) reconcileExpiredOffer(
 	queries *db.Queries,
 	locked db.RuntimeReconcileLockedRunRow,
 	attempt db.RunAttempt,
+	protected bool,
 ) (runtimeReconcileDisposition, error) {
 	terminal := runtimeOfferTerminalForRun(locked, attempt)
+	if protected && terminal == nil {
+		terminal = expiredFreshAttempt()
+	}
 	attemptErrorCode := "RUNTIME_OFFER_EXPIRED"
 	if terminal != nil {
 		attemptErrorCode = terminal.errorCode
@@ -328,11 +336,16 @@ func (r *RuntimeDeadlineReconciler) reconcileExpiredExecution(
 	queries *db.Queries,
 	locked db.RuntimeReconcileLockedRunRow,
 	attempt db.RunAttempt,
+	protected bool,
 ) (runtimeReconcileDisposition, error) {
 	terminal := runtimeExecutionTerminalForRun(locked)
 	outcome := "lease_expired"
 	attemptErrorCode := "LEASE_EXPIRED"
 	var retryDelay time.Duration
+	if protected && terminal == nil {
+		terminal = expiredFreshAttempt()
+		attemptErrorCode = terminal.errorCode
+	}
 	coreResultUnknown := (attempt.ExecutorType == "core_http" || attempt.ExecutorType == "core_mcp") &&
 		(locked.EndpointIdempotencySnapshot == nil || !*locked.EndpointIdempotencySnapshot)
 	if coreResultUnknown {

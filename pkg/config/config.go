@@ -173,7 +173,25 @@ type Config struct {
 	CatalogProjectionRegistry  string `envconfig:"CATALOG_PROJECTION_REGISTRY"`
 	CatalogProjectionPublicURL string `envconfig:"CATALOG_PROJECTION_PUBLIC_URL"`
 
-	AgentPresenceEnabled bool `envconfig:"AGENT_PRESENCE_ENABLED" default:"false"`
+	AgentPresenceEnabled    bool   `envconfig:"AGENT_PRESENCE_ENABLED" default:"false"`
+	AgentSharingMode        string `envconfig:"AGENT_SHARING_MODE" default:"off"`
+	WorkItemsMode           string `envconfig:"WORK_ITEMS_MODE" default:"off"`
+	WorkSourcesEnabled      bool   `envconfig:"WORK_SOURCES_ENABLED" default:"false"`
+	WorkP1SourcesEnabled    bool   `envconfig:"WORK_P1_SOURCES_ENABLED" default:"false"`
+	WorkNoticesEnabled      bool   `envconfig:"WORK_NOTICES_ENABLED" default:"false"`
+	WorkExtensions          string `envconfig:"WORK_EXTENSIONS"`
+	WorkPilotUsers          string `envconfig:"WORK_PILOT_USERS"`
+	WorkBindingSecret       string `envconfig:"WORK_BINDING_SECRET"`
+	WorkDeploymentID        string `envconfig:"WORK_DEPLOYMENT_ID"`
+	WorkNextFeatures        string `envconfig:"WORK_NEXT_FEATURES"`
+	WorkNextPilotUsers      string `envconfig:"WORK_NEXT_PILOT_USERS"`
+	WorkPushVAPIDPrivateKey string `envconfig:"WORK_PUSH_VAPID_PRIVATE_KEY"`
+	WorkPushSubject         string `envconfig:"WORK_PUSH_SUBJECT"`
+	WorkPushServices        string `envconfig:"WORK_PUSH_SERVICES"`
+	WorkPushGeneration      int64  `envconfig:"WORK_PUSH_GENERATION"`
+	WorkLoginAllowedOrigins string `envconfig:"WORK_LOGIN_ALLOWED_ORIGINS"`
+	PublicCoreWebURL        string `envconfig:"PUBLIC_CORE_WEB_URL"`
+	WorkCheckRegistry       string `envconfig:"WORK_CHECK_REGISTRY"`
 }
 
 func (cfg *Config) AgentPresenceOn() bool {
@@ -181,7 +199,7 @@ func (cfg *Config) AgentPresenceOn() bool {
 }
 
 func (cfg *Config) SharedPhaseEndpointsEnabled() bool {
-	return cfg.AgentPresenceOn()
+	return cfg.AgentPresenceOn() || cfg.AgentSharingOn()
 }
 
 // Load 从环境变量加载配置。
@@ -195,6 +213,12 @@ func Load() (*Config, error) {
 		return nil, fmt.Errorf("load config: %w", err)
 	}
 	cfg.OAuthCodeStorageMode = mode
+	if cfg.WorkLoginAllowedOrigins == "" {
+		cfg.WorkLoginAllowedOrigins = cfg.PublicCoreWebURL
+	}
+	if err := cfg.ValidateCollaboration(); err != nil {
+		return nil, fmt.Errorf("load config: %w", err)
+	}
 	if err := normalizeRuntimePKIConfig(&cfg); err != nil {
 		return nil, fmt.Errorf("load config: %w", err)
 	}

@@ -33,7 +33,9 @@ import (
 	db "github.com/OpenLinker-ai/openlinker-core/pkg/db/generated"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/endpointurl"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/httpx"
+	"github.com/OpenLinker-ai/openlinker-core/pkg/interaction"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/skillpackage"
+	"github.com/OpenLinker-ai/openlinker-core/pkg/workauthority"
 )
 
 // errMsgMaxLen 错误消息截断长度，避免巨大 body 灌进 DB / 响应。
@@ -93,6 +95,7 @@ type TaskCallbackEnqueuer interface {
 // network I/O. Progress is written through EventStore and terminal facts only
 // through ResultFinalizer (or the database deadline reconciler after a crash).
 type Service struct {
+	interactions       *interaction.Service
 	attachments        RunAttachments
 	queries            *db.Queries
 	requirements       runRequirementQueries
@@ -133,7 +136,12 @@ type runInvocation struct {
 }
 
 type createRunOptions struct {
+	batchRole                 string
+	beforeReplay              func(context.Context, uuid.UUID) error
+	workSession               *workSessionCreation
+	caller                    callerAuthority
 	mcpGrant                  *mcpbinding.Reference
+	exactMCPInput             bool
 	delegation                *Delegation
 	allowOfflineQueuedRuntime bool
 	ownerOfflineWaitWindow    bool
@@ -359,7 +367,7 @@ func (s *Service) AppendRuntimeEvent(
 		)
 	}
 	if req.EventType == "run.artifact.delta" {
-		s.recordArtifactDeltaBestEffort(ctx, identity.RunID, &ack.Sequence, req.Payload)
+		s.recordArtifactDeltaBestEffort(ctx, identity, &ack.Sequence, req.Payload)
 	}
 	return ack, nil
 }
@@ -888,6 +896,7 @@ func trustedRunMetadata(input map[string]interface{}) map[string]interface{} {
 	delete(out, "a2a")
 	delete(out, "conversation")
 	delete(out, "_openlinker_runtime_authority")
+	delete(out, interaction.MetadataKey)
 	delete(out, skillpackage.MetadataKey)
 	delete(out, mcpbinding.MetadataKey)
 	delete(out, mcpbinding.CallMetadataKey)
@@ -904,6 +913,7 @@ func trustedRunMetadata(input map[string]interface{}) map[string]interface{} {
 // metadata verbatim from stored records, so the outbound projection is what
 // actually guarantees they never leave the platform.
 var thirdPartyDeniedMetadataKeys = map[string]struct{}{
+	interaction.MetadataKey:         {},
 	mcpbinding.MetadataKey:          {},
 	mcpbinding.CallMetadataKey:      {},
 	skillpackage.MetadataKey:        {},
@@ -1124,7 +1134,7 @@ func (s *Service) Run(ctx context.Context, userID uuid.UUID, req *RunRequest, so
 
 // RunUnprojected 返回未按查看者过滤的结果，只给要把输出继续传递的内部调用方（如工作流节点）。
 func (s *Service) RunUnprojected(ctx context.Context, userID uuid.UUID, req *RunRequest, source string) (*RunResponse, error) {
-	invocation, resp, err := s.createRunningRun(ctx, userID, req, source, createRunOptions{})
+	invocation, resp, err := s.createRunningRun(ctx, userID, req, source, createRunOptions{caller: runCaller(ctx, req, source, true)})
 	if err != nil {
 		return nil, err
 	}
@@ -1140,6 +1150,7 @@ func (s *Service) RunUnprojected(ctx context.Context, userID uuid.UUID, req *Run
 // StartRun 创建 running run 并在后台执行；调用方可用 GetRun/ListRunEvents/SSE 查询进度。
 func (s *Service) StartRun(ctx context.Context, userID uuid.UUID, req *RunRequest, source string) (*RunResponse, error) {
 	resp, err := s.startRunWithOptions(ctx, userID, req, source, createRunOptions{
+		caller:                    runCaller(ctx, req, source, false),
 		allowOfflineQueuedRuntime: true,
 	})
 	if err != nil {
@@ -1152,6 +1163,7 @@ func (s *Service) StartAsyncRESTRun(ctx context.Context, userID uuid.UUID, req *
 	resp, err := s.startRunWithOptions(ctx, userID, req, source, createRunOptions{
 		allowOfflineQueuedRuntime: true,
 		ownerOfflineWaitWindow:    true,
+		caller:                    requestCaller(ctx, restAsync),
 	})
 	if err != nil {
 		return nil, err
@@ -1199,7 +1211,7 @@ func isQueuedRuntimeMode(mode string) bool {
 // their caller chose.
 func coreOwnsRuntimeConversation(protocol string) bool {
 	switch protocol {
-	case "mcp", "external_execution", "hosted", "workflow", "task":
+	case "mcp", "external_execution", "hosted", "workflow", "task", "plan", "authorized":
 		return true
 	default:
 		return false
@@ -1222,6 +1234,13 @@ func (s *Service) createRunningRun(
 		return nil, nil, httpx.BadRequest("source 取值非法")
 	}
 
+	if opts.delegation != nil && opts.mcpGrant != nil {
+		exact, err := s.interactions.RequiresExactMCPInput(ctx, opts.delegation.ParentRunID)
+		if err != nil {
+			return nil, nil, httpx.Internal("核对工具调用参数失败")
+		}
+		opts.exactMCPInput = exact
+	}
 	normalized, err := s.normalizeRunCreation(req, source, opts)
 	if err != nil {
 		return nil, nil, err
@@ -1245,6 +1264,12 @@ func (s *Service) createRunningRun(
 		log.Error().Err(lookupErr).Str("user_id", userID.String()).Msg("runtime.Run: idempotency lookup")
 		return nil, nil, httpx.Internal("查询幂等调用记录失败")
 	} else if found {
+		if opts.beforeReplay != nil {
+			if err := opts.beforeReplay(ctx, existingRunID); err != nil {
+				return nil, nil, err
+			}
+			return nil, &RunResponse{RunID: existingRunID.String(), Replayed: true}, nil
+		}
 		resp, replayErr := s.idempotencyReplayResponse(ctx, userID, existingRunID)
 		return nil, resp, replayErr
 	}
@@ -1261,8 +1286,9 @@ func (s *Service) createRunningRun(
 		return nil, nil, httpx.Internal("查询 Agent 失败")
 	}
 	agent := target.Agent
-	if agent.LifecycleStatus != "active" || (agent.Visibility == "private" && agent.CreatorID != userID && opts.mcpGrant == nil) {
-		return nil, nil, httpx.Forbidden("Agent 未公开或已下架")
+	proof, err := s.authorizeCreation(ctx, userID, agent, opts)
+	if err != nil {
+		return nil, nil, err
 	}
 	inputSchema, schemaErr := validateRunTargetApplicationInput(target, req.Input)
 	if schemaErr != nil {
@@ -1307,7 +1333,15 @@ func (s *Service) createRunningRun(
 		}
 		var available bool
 		var checkErr error
-		if presenceEnabled {
+		if proof.GrantID != nil {
+			available, waitingReason, checkErr = s.collaborationAvailability(ctx, agent.ID)
+			if !s.waitingReasonVisible(waitingReason) {
+				waitingReason = ""
+			}
+			if waitingReason == RunWaitingReasonMissingFeature && !opts.allowOfflineQueuedRuntime {
+				return nil, nil, httpx.NewError(http.StatusConflict, "RUNTIME_FEATURE_REQUIRED", "在线 Worker 未启用受邀调用")
+			}
+		} else if presenceEnabled {
 			var sessions agentpresence.Summary
 			sessions, checkErr = agentpresence.SummaryFor(ctx, s.queries, agent.ID)
 			available = sessions.Online()
@@ -1345,7 +1379,7 @@ func (s *Service) createRunningRun(
 	// defaults derive from it and therefore never make retries drift.
 	runID := uuid.New()
 	runA2AContext := materializeRunA2AContext(req.A2AContext, runID)
-	if runA2AContext == nil && isQueuedRuntimeMode(agent.ConnectionMode) && coreOwnsRuntimeConversation(req.CreationProtocol) &&
+	if runA2AContext == nil && isQueuedRuntimeMode(agent.ConnectionMode) && (proof.GrantID != nil || coreOwnsRuntimeConversation(req.CreationProtocol)) &&
 		opts.delegation == nil && !isPlaygroundMultiTurnMetadata(req.Metadata) {
 		// These entrypoints do not accept a typed conversation context. Give
 		// each new Runtime invocation a Core-owned context after identity lookup
@@ -1373,10 +1407,13 @@ func (s *Service) createRunningRun(
 		return nil, nil, httpx.Internal("生成 Runtime 调用身份失败")
 	}
 	normalizedReq.A2AContext = runA2AContext
+	if opts.batchRole != "" {
+		normalizedReq.Metadata["_openlinker_runtime_authority"].(map[string]any)["delegation_role"] = opts.batchRole
+	}
 	// A replay copies the source Run's stored input, which already holds any
 	// A2A fields its own creation attached. Re-attaching would add fields to
 	// Runs whose conversation was Core-owned and never part of their input.
-	if req.A2AContext != nil && opts.replayOfRunID == nil {
+	if req.A2AContext != nil && opts.replayOfRunID == nil && opts.workSession == nil && !opts.exactMCPInput {
 		attachRunA2AContextToInput(normalizedReq.Input, runA2AContext, inputSchema)
 	}
 	req = &normalizedReq
@@ -1400,7 +1437,7 @@ func (s *Service) createRunningRun(
 		maxAttempts = 1
 	}
 	dispatchDeadlineAfter, runDeadlineAfter := s.runCreationDeadlineWindows(agent.ConnectionMode)
-	if opts.ownerOfflineWaitWindow && presenceEnabled && isQueuedRuntimeMode(agent.ConnectionMode) &&
+	if (opts.ownerOfflineWaitWindow || opts.workSession != nil) && presenceEnabled && isQueuedRuntimeMode(agent.ConnectionMode) &&
 		waitingReason == RunWaitingReasonOffline {
 		var windowErr error
 		dispatchDeadlineAfter, runDeadlineAfter, windowErr = s.offlineWaitWindows(ctx, agent.ID)
@@ -1418,11 +1455,14 @@ func (s *Service) createRunningRun(
 	var createdRun db.Run
 	var dispatchEvent *db.RunEvent
 	var taskCallbackResp *RunTaskCallbackResponse
-	err = pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{
-		IsoLevel:   pgx.ReadCommitted,
-		AccessMode: pgx.ReadWrite,
-	}, func(tx pgx.Tx) error {
+	err = s.runCreationTransaction(ctx, opts, func(tx pgx.Tx) error {
+		if err := workauthority.CheckWrite(ctx, tx); err != nil {
+			return httpx.ServiceUnavailable("")
+		}
 		q := s.queries.WithTx(tx)
+		if err := proof.lockGrant(ctx, tx, userID, agentID); err != nil {
+			return err
+		}
 		if gateErr := RequireRuntimeClusterOperation(ctx, tx, RuntimeClusterNewRun); gateErr != nil {
 			return gateErr
 		}
@@ -1451,6 +1491,9 @@ func (s *Service) createRunningRun(
 			if declaredBrowser {
 				return httpx.Conflict("Browser 执行策略尚未就绪，请等待匹配的 Runtime Session")
 			}
+		}
+		if err := proof.recheck(ctx, tx, opts.caller, userID, agentID); err != nil {
+			return err
 		}
 		if opts.replayOfRunID != nil {
 			lockedSource, lockErr := q.LockReplaySourceForCreate(ctx, db.LockReplaySourceForCreateParams{
@@ -1508,6 +1551,9 @@ func (s *Service) createRunningRun(
 			); authorityErr != nil {
 				return authorityErr
 			}
+			if opts.batchRole != "" {
+				trustedMetadata["_openlinker_runtime_authority"].(map[string]any)["delegation_role"] = opts.batchRole
+			}
 			trustedMetadata["a2a"] = agentA2AContextMap(s.agentA2AContextForRequest(runID, opts.delegation, req))
 			trustedMetadata["conversation"] = conversationContextBeforeMapping(ctx, q, pendingA2AContextMapping(params))
 			marshaledMetadata, marshalErr := json.Marshal(trustedMetadata)
@@ -1523,6 +1569,12 @@ func (s *Service) createRunningRun(
 			req.Metadata = trustedMetadata
 		}
 
+		if runtimeProfile.Browser {
+			proof.Entry = ""
+		}
+		if err := proof.stage(ctx, tx, runID); err != nil {
+			return err
+		}
 		run, createErr := q.CreateRun(ctx, db.CreateRunParams{
 			ID:                          runID,
 			UserID:                      userID,
@@ -1562,7 +1614,12 @@ func (s *Service) createRunningRun(
 		if createErr != nil {
 			return createErr
 		}
-		if agent.ConnectionMode == connectionModeRuntime {
+		if proof.Entry != "" {
+			if err := countLostOrigin(ctx, tx); err != nil {
+				return err
+			}
+		}
+		if agent.ConnectionMode == connectionModeRuntime && opts.batchRole == "" {
 			if err := mcpbinding.Snapshot(ctx, tx, run.ID, agentID, s.cfg.EffectiveRuntimeMasterSecret()); err != nil {
 				return err
 			}
@@ -1575,6 +1632,14 @@ func (s *Service) createRunningRun(
 		runID = run.ID
 		if opts.afterCreate != nil {
 			if createErr = opts.afterCreate(ctx, tx, runID); createErr != nil {
+				return createErr
+			}
+		}
+		if s.interactions != nil && agent.ConnectionMode == connectionModeRuntime && opts.batchRole == "" {
+			if createErr = s.interactions.Snapshot(ctx, tx, runID, interactionCanWait(ctx, opts, req, source)); createErr != nil {
+				if errors.Is(createErr, interaction.ErrStale) {
+					return httpx.Conflict("交互策略当前不可用")
+				}
 				return createErr
 			}
 		}
@@ -1702,6 +1767,23 @@ func (s *Service) createRunningRun(
 		return nil
 	})
 	if err != nil {
+		if workSessionRootError(err) {
+			return nil, nil, httpx.Conflict("此会话只允许通过会话入口发送消息")
+		}
+		if interaction.PolicyRequired(err) {
+			return nil, nil, httpx.Conflict("交互策略当前不可用")
+		}
+		if opts.workSession != nil {
+			return nil, nil, err
+		}
+		if opts.batchRole != "" || opts.delegation != nil {
+			var transport *RuntimeTransportError
+			var lease *RuntimeLeaseError
+			if errors.As(err, &transport) || errors.As(err, &lease) || errors.Is(err, errBatchDenied) ||
+				errors.Is(err, errBatchExpired) || errors.Is(err, errBatchLimit) || errors.Is(err, errBatchNotFound) {
+				return nil, nil, err
+			}
+		}
 		if errors.Is(err, errReplayInputUnavailable) {
 			return nil, nil, replayInputUnavailableError()
 		}
@@ -1717,16 +1799,27 @@ func (s *Service) createRunningRun(
 		return nil, nil, httpx.Internal("创建调用记录失败")
 	}
 	if replayed {
+		if opts.beforeReplay != nil {
+			if err := opts.beforeReplay(ctx, runID); err != nil {
+				return nil, nil, err
+			}
+			return nil, &RunResponse{RunID: runID.String(), Replayed: true}, nil
+		}
 		resp, replayErr := s.idempotencyReplayResponse(ctx, userID, runID)
 		return nil, resp, replayErr
 	}
 	if !created {
 		return nil, nil, httpx.Internal("创建调用记录失败")
 	}
-	if dispatchEvent != nil {
-		s.triggerTaskCallbackEvent(dispatchEvent)
+	if opts.workSession != nil {
+		opts.workSession.event = dispatchEvent
+		opts.workSession.attachments = attachmentIDs
+	} else {
+		if dispatchEvent != nil {
+			s.triggerTaskCallbackEvent(dispatchEvent)
+		}
+		s.bindRunAttachments(runID, attachmentIDs)
 	}
-	s.bindRunAttachments(runID, attachmentIDs)
 
 	invocation := &runInvocation{
 		runID:            runID,
@@ -1755,7 +1848,9 @@ func (s *Service) createRunningRun(
 		resp.CallerAgentID = opts.delegation.CallerAgentID.String()
 		resp.BillingMode = "free_delegation"
 	}
-	s.attachRunRequirementEvidence(ctx, runID, resp)
+	if opts.workSession == nil {
+		s.attachRunRequirementEvidence(ctx, runID, resp)
+	}
 	decorateNextAction(resp)
 	return invocation, resp, nil
 }
@@ -2042,13 +2137,31 @@ func (s *Service) GetRun(ctx context.Context, userID, runID uuid.UUID) (*RunResp
 
 // GetRunUnprojected 与 GetRun 的权限相同但返回原文，只给内部调用方，不得直接返回给查看者。
 func (s *Service) GetRunUnprojected(ctx context.Context, userID, runID uuid.UUID) (*RunResponse, error) {
-	r, err := s.queries.GetRunByID(ctx, runID)
+	run, err := s.runDetails(ctx, userID, runID, false)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := workauthority.Admit(ctx, s.pool); err != nil {
+		return nil, httpx.ServiceUnavailable("")
+	}
+	return run, nil
+}
+
+func (s *Service) runDetails(ctx context.Context, userID, runID uuid.UUID, engine bool) (*RunResponse, error) {
+	read := s.queries.GetOrdinaryRunByID
+	if engine {
+		read = s.queries.GetRunByID
+	}
+	r, err := read(ctx, runID)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, httpx.NotFound("调用记录不存在")
 		}
 		log.Error().Err(err).Str("run_id", runID.String()).Msg("runtime.GetRun: GetRunByID")
 		return nil, httpx.Internal("查询调用记录失败")
+	}
+	if engine && r.UserID != userID {
+		return nil, httpx.NotFound("调用记录不存在")
 	}
 	agent, agentErr := s.queries.GetAgentByID(ctx, r.AgentID)
 	if agentErr != nil && !errors.Is(agentErr, pgx.ErrNoRows) {
@@ -2060,7 +2173,7 @@ func (s *Service) GetRunUnprojected(ctx context.Context, userID, runID uuid.UUID
 		return nil, httpx.NotFound("调用记录不存在")
 	}
 	resp := runToResponse(&r)
-	resp.CanReplay = runReplayCapability(ctx, s.queries, userID, r)
+	resp.CanReplay = runReplayCapability(ctx, s.queries, userID, r) && s.workSessionReplayAllowed(ctx, runID)
 	if agentErr == nil {
 		resp.AgentSlug = agent.Slug
 		resp.AgentName = agent.Name
@@ -2265,7 +2378,14 @@ func (s *Service) attachRunEvidenceSummary(ctx context.Context, runID uuid.UUID,
 
 // CancelRun cancels an owned Runtime Run through the durable coordinator.
 func (s *Service) CancelRun(ctx context.Context, userID, runID uuid.UUID) (*RunResponse, error) {
-	return s.cancelRuntime(ctx, userID, runID)
+	if err := workFlowOrdinaryRead(ctx, s.queries, runID); err != nil {
+		return nil, err
+	}
+	resp, err := s.cancelRuntime(ctx, userID, runID)
+	if err != nil {
+		return nil, err
+	}
+	return s.ProjectRunForViewer(ctx, userID, resp)
 }
 
 func (s *Service) cancelRuntime(ctx context.Context, userID, runID uuid.UUID) (*RunResponse, error) {
@@ -2289,6 +2409,9 @@ func (s *Service) cancelRuntime(ctx context.Context, userID, runID uuid.UUID) (*
 			return nil, httpx.Internal("取消调用失败")
 		}
 	}
+	if err := s.stopBatchOnCancel(ctx, runID); err != nil {
+		log.Warn().Msg("runtime delegation stop deferred")
+	}
 	// Cancellation makes the Run terminal before the Runtime acknowledges that
 	// its handler stopped. RuntimeContext.Emit deliberately rejects events after
 	// cancellation, so a Browser provider cannot publish its deferred `closed`
@@ -2302,12 +2425,12 @@ func (s *Service) cancelRuntime(ctx context.Context, userID, runID uuid.UUID) (*
 			"run_browser_closed",
 		)
 	}
-	return s.GetRun(ctx, userID, runID)
+	return s.runDetails(ctx, userID, runID, true)
 }
 
 // ListRunEvents 查询单个 run 的事件流；仅 owner 可看。
 func (s *Service) ListRunEvents(ctx context.Context, userID, runID uuid.UUID, afterSequence, limit int32) ([]RunEventResponse, error) {
-	r, err := s.queries.GetRunByID(ctx, runID)
+	r, err := s.queries.GetOrdinaryRunByID(ctx, runID)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, httpx.NotFound("调用记录不存在")
@@ -2372,7 +2495,7 @@ func (s *Service) ListRunArtifactsUnprojected(ctx context.Context, userID, runID
 }
 
 func (s *Service) listRunArtifacts(ctx context.Context, userID, runID uuid.UUID) (db.Run, []RunArtifactResponse, error) {
-	r, err := s.queries.GetRunByID(ctx, runID)
+	r, err := s.queries.GetOrdinaryRunByID(ctx, runID)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return db.Run{}, nil, httpx.NotFound("调用记录不存在")
@@ -2397,7 +2520,7 @@ func (s *Service) listRunArtifacts(ctx context.Context, userID, runID uuid.UUID)
 
 // ListRunMessages returns stable message replay records for a run.
 func (s *Service) ListRunMessages(ctx context.Context, userID, runID uuid.UUID) ([]RunMessageResponse, error) {
-	r, err := s.queries.GetRunByID(ctx, runID)
+	r, err := s.queries.GetOrdinaryRunByID(ctx, runID)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, httpx.NotFound("调用记录不存在")
@@ -2597,6 +2720,7 @@ func decodeAgentEndpointResponse(body []byte) (map[string]interface{}, []AgentEv
 	}
 
 	output, shape := normalizeAgentEndpointOutput(rawMap)
+	inspectEndpointArtifactWire(body, output, envelope.Events)
 	return output, envelope.Events, envelope.Error, shape, nil
 }
 
@@ -2717,6 +2841,11 @@ func (s *Service) callMCPServer(
 		}
 		if linked {
 			err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+				if s.interactions != nil {
+					if err := s.interactions.ClaimDispatch(ctx, tx, runID, agent.ID, req.Input); err != nil {
+						return err
+					}
+				}
 				var parent, parentAgent uuid.UUID
 				var ref mcpbinding.Reference
 				err := tx.QueryRow(ctx, `SELECT c.parent_run_id,s.agent_id,s.binding_id,s.digest FROM run_mcp_tool_calls c
@@ -3116,8 +3245,13 @@ func createRunArtifacts(ctx context.Context, q *db.Queries, runID uuid.UUID, out
 	return nil
 }
 
-func (s *Service) recordArtifactDeltaBestEffort(ctx context.Context, runID uuid.UUID, eventSequence *int32, payload map[string]interface{}) {
+func (s *Service) recordArtifactDeltaBestEffort(ctx context.Context, identity RuntimeAttemptIdentity, eventSequence *int32, payload map[string]interface{}) {
+	runID := identity.RunID
 	if err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, "SELECT 1 FROM runs WHERE id=$1 AND active_attempt_id=$2 AND status='running' FOR UPDATE", runID, identity.AttemptID)
+		if err != nil || tag.RowsAffected() == 0 {
+			return err
+		}
 		return s.upsertRunArtifactDelta(ctx, s.queries.WithTx(tx), runID, eventSequence, payload)
 	}); err != nil {
 		log.Error().Err(err).Str("run_id", runID.String()).Msg("runtime.recordArtifactDeltaBestEffort")
@@ -3141,14 +3275,13 @@ func (s *Service) upsertRunArtifactDelta(ctx context.Context, q *db.Queries, run
 		if marshalErr != nil {
 			return marshalErr
 		}
-		sourceID := draft.SourceArtifactID
 		artifact, err = q.CreateRunArtifact(ctx, db.CreateRunArtifactParams{
 			RunID:            runID,
 			ArtifactType:     draft.ArtifactType,
 			Title:            draft.Title,
 			Content:          emptyContent,
 			Visibility:       draft.Visibility,
-			SourceArtifactID: &sourceID,
+			SourceArtifactID: stringPtrOrNil(draft.SourceArtifactID),
 			MimeType:         stringPtrOrNil(draft.MimeType),
 			FileUri:          stringPtrOrNil(draft.FileURI),
 			FileName:         stringPtrOrNil(draft.FileName),
@@ -3171,10 +3304,14 @@ func (s *Service) upsertRunArtifactDelta(ctx context.Context, q *db.Queries, run
 	partsSHA := sha256Hex(partsJSON)
 	payloadSHA := sha256Hex(payloadJSON)
 	declaredSHA, checksumStatus := artifactChunkChecksum(draft.Payload, partsSHA)
+	chunkID := draft.SourceArtifactID
+	if chunkID == "" {
+		chunkID = artifact.ID.String()
+	}
 	chunk, err := q.CreateRunArtifactChunk(ctx, db.CreateRunArtifactChunkParams{
 		RunID:            runID,
 		RunArtifactID:    artifact.ID,
-		SourceArtifactID: draft.SourceArtifactID,
+		SourceArtifactID: chunkID,
 		EventSequence:    eventSequence,
 		Append:           draft.Append,
 		LastChunk:        draft.LastChunk,
@@ -3270,7 +3407,13 @@ func artifactDraftFromMap(raw map[string]interface{}, fallbackTitle string) runA
 		visibility = "private"
 	}
 	content := map[string]interface{}{}
-	if v, ok := raw["content"].(map[string]interface{}); ok {
+	text, shape := artifactBody(raw, false)
+	if artifactType == "text" {
+		sourceID = artifactStableKey(raw)
+	}
+	if explicitTextArtifact(raw) && shape == "ok" {
+		content["text"] = text
+	} else if v, ok := raw["content"].(map[string]interface{}); ok {
 		content = v
 	} else if v, ok := raw["data"].(map[string]interface{}); ok {
 		content = v
@@ -3356,8 +3499,12 @@ func artifactDeltaDraftFromPayload(payload map[string]interface{}) runArtifactDe
 	if artifactType == "data" && meta.FileURI != "" {
 		artifactType = "file"
 	}
+	sourceID = normalizeArtifactSourceID(sourceID)
+	if artifactType == "text" {
+		sourceID = artifactStableKey(payload)
+	}
 	return runArtifactDeltaDraft{
-		SourceArtifactID: normalizeArtifactSourceID(sourceID),
+		SourceArtifactID: sourceID,
 		ArtifactType:     artifactType,
 		Title:            normalizeArtifactTitle(title),
 		Visibility:       visibility,
@@ -3376,6 +3523,11 @@ func artifactDeltaDraftFromPayload(payload map[string]interface{}) runArtifactDe
 func artifactDeltaPartsFromPayload(payload map[string]interface{}) []interface{} {
 	if raw, ok := payload["parts"].([]interface{}); ok && len(raw) > 0 {
 		return raw
+	}
+	if explicitTextArtifact(payload) {
+		if text, shape := artifactBody(payload, true); shape == "ok" {
+			return []interface{}{map[string]interface{}{"type": "text", "text": text}}
+		}
 	}
 	for _, key := range []string{"text", "content", "message"} {
 		if raw, ok := payload[key]; ok && raw != nil {
@@ -3430,7 +3582,7 @@ func mergeArtifactDeltaContent(content map[string]interface{}, draft runArtifact
 	chunks = append(chunks, chunkItem)
 	content["parts"] = parts
 	content["chunks"] = chunks
-	if text := artifactTextFromParts(parts); text != "" {
+	if text := artifactTextFromParts(parts); text != "" || draft.ArtifactType == "text" {
 		content["text"] = text
 	}
 	if draft.MimeType != "" {
@@ -3477,7 +3629,7 @@ func artifactTextFromParts(parts []interface{}) string {
 			}
 		}
 	}
-	return strings.TrimSpace(b.String())
+	return b.String()
 }
 
 func artifactChunkChecksum(payload map[string]interface{}, partsSHA string) (string, string) {

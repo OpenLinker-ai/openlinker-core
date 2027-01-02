@@ -708,8 +708,19 @@ WHERE r.agent_id = $1
       )
   )
   AND ($5::boolean OR NOT EXISTS (SELECT 1 FROM run_mcp_binding_snapshots ms WHERE ms.run_id=r.id))
+  AND ($6::boolean OR NOT EXISTS (SELECT 1 FROM run_authorization_basis b WHERE b.run_id=r.id AND b.basis='grant'))
+  AND NOT EXISTS (
+      SELECT 1 FROM run_interaction_policies ip
+      LEFT JOIN interaction_policies p ON p.agent_id=ip.agent_id
+      WHERE ip.run_id=r.id AND (NOT COALESCE($7::text[], '{}'::text[]) @> ip.required_features
+          OR p.enabled IS NOT TRUE OR p.version IS DISTINCT FROM ip.version
+          OR NOT EXISTS (SELECT 1 FROM work_mode w WHERE w.singleton AND w.ready AND w.verified AND w.extensions->>'interactions' IN ('on','finishing')))
+  )
   AND NOT EXISTS (SELECT 1 FROM run_skill_package_snapshots sp JOIN skill_package_versions sv ON sv.id=sp.version_id
     WHERE sp.run_id=r.id AND NOT (sv.providers && COALESCE($4::text[], '{}'::text[])))
+  AND (r.request_metadata #>> '{_openlinker_runtime_authority,delegation_role}' IS NULL
+    OR r.request_metadata #>> '{_openlinker_runtime_authority,delegation_role}' = ANY(COALESCE($8::text[], '{}'::text[])))
+  AND NOT (r.id=ANY(COALESCE($9::uuid[], ARRAY[]::uuid[])))
   AND r.status = 'running'
   AND r.runtime_contract_id = 'openlinker.runtime.v2'
   AND r.connection_mode_snapshot = 'runtime'
@@ -734,11 +745,15 @@ FOR NO KEY UPDATE OF r SKIP LOCKED
 `
 
 type LockNextClaimableRuntimeRunForAgentParams struct {
-	MCPBindings             bool      `db:"mcp_bindings" json:"mcp_bindings"`
-	SkillPackageProviders   []string  `db:"skill_package_providers" json:"skill_package_providers"`
-	AgentID                 uuid.UUID `db:"agent_id" json:"agent_id"`
-	BrowserExecutionProfile bool      `db:"browser_execution_profile" json:"browser_execution_profile"`
-	FullBrowserInteraction  bool      `db:"full_browser_interaction" json:"full_browser_interaction"`
+	FreshExcludedRuns       []uuid.UUID `db:"fresh_excluded_runs" json:"fresh_excluded_runs"`
+	DelegationRoles         []string    `db:"delegation_roles" json:"delegation_roles"`
+	InteractionFeatures     []string    `db:"interaction_features" json:"interaction_features"`
+	CollabCallers           bool        `db:"collab_callers" json:"collab_callers"`
+	MCPBindings             bool        `db:"mcp_bindings" json:"mcp_bindings"`
+	SkillPackageProviders   []string    `db:"skill_package_providers" json:"skill_package_providers"`
+	AgentID                 uuid.UUID   `db:"agent_id" json:"agent_id"`
+	BrowserExecutionProfile bool        `db:"browser_execution_profile" json:"browser_execution_profile"`
+	FullBrowserInteraction  bool        `db:"full_browser_interaction" json:"full_browser_interaction"`
 }
 
 type LockNextClaimableRuntimeRunForAgentRow struct {
@@ -770,6 +785,10 @@ func (q *Queries) LockNextClaimableRuntimeRunForAgent(ctx context.Context, arg L
 		arg.FullBrowserInteraction,
 		arg.SkillPackageProviders,
 		arg.MCPBindings,
+		arg.CollabCallers,
+		arg.InteractionFeatures,
+		arg.DelegationRoles,
+		arg.FreshExcludedRuns,
 	)
 	var i LockNextClaimableRuntimeRunForAgentRow
 	err := row.Scan(

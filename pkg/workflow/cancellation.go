@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	db "github.com/OpenLinker-ai/openlinker-core/pkg/db/generated"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/httpx"
 	"github.com/OpenLinker-ai/openlinker-core/pkg/runtime"
 )
@@ -118,11 +119,26 @@ func (s *Service) requestWorkflowCancellation(
 	reasonCode string,
 	requester cancellationRequester,
 ) (CancellationEvidence, error) {
+	if s == nil || s.pool == nil {
+		return CancellationEvidence{}, httpx.BadRequest("workflow cancellation identity 无效")
+	}
+	return s.requestWorkflowCancellationUsing(ctx, s.pool, actorUserID, workflowRunID, reasonCode, requester)
+}
+
+func (s *Service) requestWorkflowCancellationUsing(
+	ctx context.Context,
+	store interface {
+		Begin(context.Context) (pgx.Tx, error)
+	},
+	actorUserID, workflowRunID uuid.UUID,
+	reasonCode string,
+	requester cancellationRequester,
+) (CancellationEvidence, error) {
 	if s == nil || s.pool == nil || actorUserID == uuid.Nil || workflowRunID == uuid.Nil || requester.userID == uuid.Nil {
 		return CancellationEvidence{}, httpx.BadRequest("workflow cancellation identity 无效")
 	}
 	var evidence CancellationEvidence
-	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+	err := pgx.BeginFunc(ctx, store, func(tx pgx.Tx) error {
 		var ownerID uuid.UUID
 		var status string
 		if err := tx.QueryRow(ctx, `
@@ -135,6 +151,11 @@ func (s *Service) requestWorkflowCancellation(
 		}
 		if ownerID != actorUserID {
 			return httpx.NotFound("workflow_run 不存在")
+		}
+		if requester.via == cancellationRequestedViaOwner {
+			if err := publicWorkflowRun(ctx, db.New(tx), workflowRunID); err != nil {
+				return err
+			}
 		}
 		if existing, err := scanWorkflowCancellation(tx.QueryRow(ctx, `
 			SELECT id, workflow_run_id, actor_user_id, reason_code, state, error_code,
